@@ -26,6 +26,9 @@ static bool equals(InputIt1 first1, InputIt1 last1,
 
 CTextLogger::CTextLogger()
 	: m_bAutoScroll(true)
+	, m_bShowErrors(true)
+	, m_bShowWarnings(true)
+	, m_bShowInfo(true)
 	, m_bScrollToCursor(false)
 	, m_bScrollToStart(false)
 	, m_bScrolledToStart(false)
@@ -826,12 +829,20 @@ void CTextLogger::Render(const float alpha)
 				ImU32 color;
 				bool filteredOut = false;
 
-				if (m_itFilter.IsActive())
+				const LineSeverity sev = ClassifyColor(line.color);
+				if ((sev == LineSeverity::Error && !m_bShowErrors) ||
+					(sev == LineSeverity::Warning && !m_bShowWarnings) ||
+					(sev == LineSeverity::Info && !m_bShowInfo))
+				{
+					color = ImGui::ColorConvertFloat4ToU32(ImVec4(0.22f, 0.23f, 0.27f, alpha * 0.45f));
+					filteredOut = true;
+				}
+				else if (m_itFilter.IsActive())
 				{
 					// Make line dark if it isn't found by the filter
 					if (!m_itFilter.PassFilter(text, textEnd))
 					{
-						color = ImGui::ColorConvertFloat4ToU32(ImVec4(0.25f, 0.31f, 0.37f, alpha));
+						color = ImGui::ColorConvertFloat4ToU32(ImVec4(0.22f, 0.23f, 0.27f, alpha * 0.55f));
 						filteredOut = true;
 					}
 				}
@@ -883,6 +894,32 @@ void CTextLogger::Render(const float alpha)
 		ImGui::PopItemFlag();
 
 	ImGui::PopStyleVar();
+}
+
+void CTextLogger::GetSeverityCounts(int& outErrors, int& outWarnings, int& outInfo) const
+{
+	outErrors = 0;
+	outWarnings = 0;
+	outInfo = 0;
+
+	for (const Line& line : m_Lines)
+	{
+		if (line.buffer.empty())
+			continue;
+
+		switch (ClassifyColor(line.color))
+		{
+		case LineSeverity::Error:
+			++outErrors;
+			break;
+		case LineSeverity::Warning:
+			++outWarnings;
+			break;
+		default:
+			++outInfo;
+			break;
+		}
+	}
 }
 
 void CTextLogger::Copy(bool aCopyAll)

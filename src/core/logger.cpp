@@ -24,11 +24,11 @@ ImVec4 CheckForWarnings(LogType_t type, eDLL_T context, const ImVec4& defaultCol
 	ImVec4 color = defaultCol;
 	if (type == LogType_t::LOG_WARNING || context == eDLL_T::SYSTEM_WARNING)
 	{
-		color = ImVec4(1.00f, 1.00f, 0.00f, 0.80f);
+		color = ImVec4(0.96f, 0.78f, 0.30f, 1.00f);
 	}
 	else if (type == LogType_t::LOG_ERROR || context == eDLL_T::SYSTEM_ERROR)
 	{
-		color = ImVec4(1.00f, 0.00f, 0.00f, 0.80f);
+		color = ImVec4(0.96f, 0.34f, 0.36f, 1.00f);
 	}
 
 	return color;
@@ -39,35 +39,35 @@ ImVec4 GetColorForContext(LogType_t type, eDLL_T context)
 	switch (context)
 	{
 	case eDLL_T::SCRIPT_SERVER:
-		return CheckForWarnings(type, context, ImVec4(0.59f, 0.58f, 0.73f, 1.00f));
+		return CheckForWarnings(type, context, ImVec4(0.70f, 0.70f, 0.84f, 1.00f));
 	case eDLL_T::SCRIPT_CLIENT:
-		return CheckForWarnings(type, context, ImVec4(0.59f, 0.58f, 0.63f, 1.00f));
+		return CheckForWarnings(type, context, ImVec4(0.72f, 0.73f, 0.78f, 1.00f));
 	case eDLL_T::SCRIPT_UI:
-		return CheckForWarnings(type, context, ImVec4(0.59f, 0.48f, 0.53f, 1.00f));
+		return CheckForWarnings(type, context, ImVec4(0.76f, 0.66f, 0.72f, 1.00f));
 	case eDLL_T::SERVER:
-		return CheckForWarnings(type, context, ImVec4(0.23f, 0.47f, 0.85f, 1.00f));
+		return CheckForWarnings(type, context, ImVec4(0.56f, 0.74f, 0.92f, 1.00f));
 	case eDLL_T::CLIENT:
-		return CheckForWarnings(type, context, ImVec4(0.46f, 0.46f, 0.46f, 1.00f));
+		return CheckForWarnings(type, context, ImVec4(0.66f, 0.68f, 0.73f, 1.00f));
 	case eDLL_T::UI:
-		return CheckForWarnings(type, context, ImVec4(0.59f, 0.35f, 0.46f, 1.00f));
+		return CheckForWarnings(type, context, ImVec4(0.76f, 0.56f, 0.64f, 1.00f));
 	case eDLL_T::ENGINE:
-		return CheckForWarnings(type, context, ImVec4(0.70f, 0.70f, 0.70f, 1.00f));
+		return CheckForWarnings(type, context, ImVec4(0.76f, 0.78f, 0.82f, 1.00f));
 	case eDLL_T::FS:
-		return CheckForWarnings(type, context, ImVec4(0.32f, 0.64f, 0.72f, 1.00f));
+		return CheckForWarnings(type, context, ImVec4(0.52f, 0.78f, 0.82f, 1.00f));
 	case eDLL_T::RTECH:
-		return CheckForWarnings(type, context, ImVec4(0.36f, 0.70f, 0.35f, 1.00f));
+		return CheckForWarnings(type, context, ImVec4(0.54f, 0.82f, 0.56f, 1.00f));
 	case eDLL_T::MS:
-		return CheckForWarnings(type, context, ImVec4(0.75f, 0.30f, 0.68f, 1.00f));
+		return CheckForWarnings(type, context, ImVec4(0.82f, 0.54f, 0.78f, 1.00f));
 	case eDLL_T::AUDIO:
-		return CheckForWarnings(type, context, ImVec4(0.93f, 0.42f, 0.12f, 1.00f));
+		return CheckForWarnings(type, context, ImVec4(0.92f, 0.60f, 0.36f, 1.00f));
 	case eDLL_T::VIDEO:
-		return CheckForWarnings(type, context, ImVec4(0.73f, 0.00f, 0.92f, 1.00f));
+		return CheckForWarnings(type, context, ImVec4(0.78f, 0.50f, 0.92f, 1.00f));
 	case eDLL_T::NETCON:
-		return CheckForWarnings(type, context, ImVec4(0.81f, 0.81f, 0.81f, 1.00f));
+		return CheckForWarnings(type, context, ImVec4(0.84f, 0.85f, 0.88f, 1.00f));
 	case eDLL_T::COMMON:
-		return CheckForWarnings(type, context, ImVec4(1.00f, 0.80f, 0.60f, 1.00f));
+		return CheckForWarnings(type, context, ImVec4(0.95f, 0.82f, 0.64f, 1.00f));
 	default:
-		return CheckForWarnings(type, context, ImVec4(0.81f, 0.81f, 0.81f, 1.00f));
+		return CheckForWarnings(type, context, ImVec4(0.82f, 0.84f, 0.87f, 1.00f));
 	}
 }
 #endif // !DEDICATED && !_TOOLS

@@ -19,8 +19,8 @@ public:
 	bool Init();
 	void Shutdown();
 
-	void SetupIO() const;
-	void SetupFonts() const;
+	void SetupIO();
+	void SetupFonts();
 
 	void LoadFont(const char* const fontPath, const bool mergeMode, const float sizePixels, ImWchar* const ranges) const;
 
@@ -46,6 +46,10 @@ public:
 	inline bool IsEnabled() const { return m_enabled; };
 	inline bool IsInitialized() const { return m_initialized; };
 
+	inline ImFont* GetUIFont() const { return m_uiFont; }
+	inline ImFont* GetBoldFont() const { return m_boldFont ? m_boldFont : m_uiFont; }
+	inline ImFont* GetMonoFont() const { return m_monoFont ? m_monoFont : m_uiFont; }
+
 	// when explicitly disabled, surfaces such as the console could query
 	// whether to run code that isn't directly tied to rendering, i.e. to
 	// check if we should store logs for rendering.
@@ -54,6 +58,10 @@ public:
 private:
 	ImDrawDataSnapshot m_snapshotData;
 	CUtlVector<CImguiSurface*> m_surfaceList;
+
+	ImFont* m_uiFont;
+	ImFont* m_boldFont;
+	ImFont* m_monoFont;
 
 	// Mutex used during swapping and rendering, we draw the windows in the
 	// main thread, and render it in the render thread. The only place this

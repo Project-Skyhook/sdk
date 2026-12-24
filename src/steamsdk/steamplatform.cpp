@@ -1175,6 +1175,20 @@ namespace SteamPlatform
 		return s_uHostedLobbyId.load(std::memory_order_acquire);
 	}
 
+	bool OpenLobbyInviteDialog()
+	{
+#ifdef USE_STEAMWORKS
+		const uint64_t lobbyId = s_uHostedLobbyId.load(std::memory_order_acquire);
+		if (lobbyId == 0 || !IsInitialized() || !SteamFriends())
+			return false;
+
+		SteamFriends()->ActivateGameOverlayInviteDialog(CSteamID(lobbyId));
+		return true;
+#else
+		return false;
+#endif
+	}
+
 	void UpdateGameServerListing(const HostAdvertise_t& info)
 	{
 #ifndef USE_STEAMWORKS

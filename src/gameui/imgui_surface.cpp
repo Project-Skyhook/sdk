@@ -51,5 +51,36 @@ void CImguiSurface::SetRect(const float width, const float height,
 	ImGui::SetWindowSize(ImVec2(width, height), ImGuiCond_FirstUseEver);
 	ImGui::SetWindowPos(ImVec2(x, y), ImGuiCond_FirstUseEver);
 
+	// Ensure saved windows from imgui.ini remain reachable after resolution changes
+	const ImGuiViewport* const vp = ImGui::GetMainViewport();
+	if (vp && vp->Size.x > 200.0f && vp->Size.y > 200.0f)
+	{
+		ImVec2 curPos = ImGui::GetWindowPos();
+		ImVec2 curSize = ImGui::GetWindowSize();
+		const float maxW = ImMax(480.0f, vp->Size.x - 40.0f);
+		const float maxH = ImMax(320.0f, vp->Size.y - 40.0f);
+
+		bool adjusted = false;
+		if (curSize.x > maxW) { curSize.x = maxW; adjusted = true; }
+		if (curSize.y > maxH) { curSize.y = maxH; adjusted = true; }
+
+		if (curPos.x + curSize.x < vp->Pos.x + 120.0f || curPos.x > vp->Pos.x + vp->Size.x - 120.0f)
+		{
+			curPos.x = vp->Pos.x + ImMax(20.0f, (vp->Size.x - curSize.x) * 0.5f);
+			adjusted = true;
+		}
+		if (curPos.y < vp->Pos.y || curPos.y > vp->Pos.y + vp->Size.y - 80.0f)
+		{
+			curPos.y = vp->Pos.y + ImMax(20.0f, (vp->Size.y - curSize.y) * 0.5f);
+			adjusted = true;
+		}
+
+		if (adjusted)
+		{
+			ImGui::SetWindowSize(curSize, ImGuiCond_Always);
+			ImGui::SetWindowPos(curPos, ImGuiCond_Always);
+		}
+	}
+
 	m_rectSet = true;
 }

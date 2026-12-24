@@ -111,6 +111,7 @@ namespace SteamPlatform
 	void UpdateHostedLobby(const HostAdvertise_t& info);
 	void LeaveHostedLobby();
 	uint64_t GetHostedLobbyID();
+	bool OpenLobbyInviteDialog();
 
 	// Dedicated server Steam Master Server advertisement (ISteamGameServer).
 	void UpdateGameServerListing(const HostAdvertise_t& info);

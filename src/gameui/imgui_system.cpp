@@ -1,6 +1,6 @@
 //=============================================================================//
 // 
-// Purpose: Dear ImGui engine implementation
+// Purpose: Dear ImGui engine implementation (Skyhook Source 2-style overlay)
 // 
 //=============================================================================//
 
@@ -18,7 +18,10 @@
 // Constructors/Destructors.
 //-----------------------------------------------------------------------------
 CImguiSystem::CImguiSystem()
-	: m_enabled(false)
+	: m_uiFont(nullptr)
+	, m_boldFont(nullptr)
+	, m_monoFont(nullptr)
+	, m_enabled(false)
 	, m_initialized(false)
 	, m_isOccluded(false)
 	, m_hasActiveSurfaceThisFrame(false)
@@ -108,6 +111,10 @@ void CImguiSystem::Shutdown()
 	m_snapshotData.Clear();
 	ImGui::DestroyContext();
 
+	m_uiFont = nullptr;
+	m_boldFont = nullptr;
+	m_monoFont = nullptr;
+
 	m_initialized = false;
 	m_hasNewFrame = false;
 
@@ -117,7 +124,7 @@ void CImguiSystem::Shutdown()
 //-----------------------------------------------------------------------------
 // Sets the imgui system IO up.
 //-----------------------------------------------------------------------------
-void CImguiSystem::SetupIO() const
+void CImguiSystem::SetupIO()
 {
 	ImGuiIO& io = ImGui::GetIO();
 	io.ConfigFlags |= ImGuiConfigFlags_IsSRGB;
@@ -155,65 +162,132 @@ static const ImWchar* ImguiSystem_GetGlyphRangeForName(const char* const range, 
 	return nullptr;
 }
 
+static ImFont* LoadSystemFontWithCodicons(ImGuiIO& io, const char* const* candidates, size_t numCandidates, float sizePx, float iconSizePx)
+{
+	char winDir[MAX_PATH]{};
+	if (GetWindowsDirectoryA(winDir, sizeof(winDir)) == 0)
+		return nullptr;
+
+	ImFont* loaded = nullptr;
+	for (size_t i = 0; i < numCandidates; ++i)
+	{
+		char fullPath[MAX_PATH];
+		V_snprintf(fullPath, sizeof(fullPath), "%s\\Fonts\\%s", winDir, candidates[i]);
+		if (GetFileAttributesA(fullPath) != INVALID_FILE_ATTRIBUTES)
+		{
+			ImFontConfig cfg;
+			cfg.OversampleH = 2;
+			cfg.OversampleV = 2;
+			cfg.PixelSnapH = true;
+
+			loaded = io.Fonts->AddFontFromFileTTF(fullPath, sizePx, &cfg);
+			if (loaded)
+				break;
+		}
+	}
+
+	if (loaded)
+	{
+		static const ImWchar kCodiconRanges[] = { ICON_MIN_CI, ICON_MAX_16_CI, 0 };
+		ImFontConfig iconCfg;
+		iconCfg.MergeMode = true;
+		iconCfg.OversampleH = 2;
+		iconCfg.OversampleV = 2;
+		iconCfg.PixelSnapH = true;
+		iconCfg.GlyphMinAdvanceX = iconSizePx;
+		iconCfg.GlyphOffset = ImVec2(0.0f, 2.0f);
+
+		io.Fonts->AddFontFromMemoryCompressedBase85TTF(Codicons_compressed_data, iconSizePx, &iconCfg, kCodiconRanges);
+	}
+
+	return loaded;
+}
+
 //-----------------------------------------------------------------------------
 // Parses the font configuration and sets it up for the imgui system
 //-----------------------------------------------------------------------------
-void CImguiSystem::SetupFonts() const
+void CImguiSystem::SetupFonts()
 {
 	static const char* const configFilePath = "resource/imgui_fonts.txt";
 	KeyValues configKV("ImguiFonts");
-
-	if (!configKV.LoadFromFile(FileSystem(), configFilePath, "GAME"))
-		return;
-
-	ImVector<ImWchar> rangesArray[IMGUI_SYSTEM_MAX_FONTS];
 	ImGuiIO& io = ImGui::GetIO();
 
-	int i = 0;
-	bool ranFirst = false; // First is always the base, subsequent fonts get merged into base.
-
-	for (KeyValues* pSubKey = configKV.GetFirstSubKey(); pSubKey != nullptr; pSubKey = pSubKey->GetNextKey())
+	if (configKV.LoadFromFile(FileSystem(), configFilePath, "GAME"))
 	{
-		if (i >= IMGUI_SYSTEM_MAX_FONTS)
-			Error(eDLL_T::ENGINE, EXIT_FAILURE, "%s: file \"%s\" lists too many fonts; increase IMGUI_SYSTEM_MAX_FONTS!\n", __FUNCTION__);
+		ImVector<ImWchar> rangesArray[IMGUI_SYSTEM_MAX_FONTS];
 
-		const char* const fontFileName = pSubKey->GetName();
-		const float fontSizePixels = pSubKey->GetFloat("size", 13);
+		int i = 0;
+		bool ranFirst = false;
 
-		ImVector<ImWchar>& ranges = rangesArray[i++]; bool hasRange = false;
-		KeyValues* const rangesKV = pSubKey->FindKey("ranges");
-
-		if (rangesKV)
+		for (KeyValues* pSubKey = configKV.GetFirstSubKey(); pSubKey != nullptr; pSubKey = pSubKey->GetNextKey())
 		{
-			ImFontGlyphRangesBuilder builder;
+			if (i >= IMGUI_SYSTEM_MAX_FONTS)
+				Error(eDLL_T::ENGINE, EXIT_FAILURE, "%s: file \"%s\" lists too many fonts; increase IMGUI_SYSTEM_MAX_FONTS!\n", __FUNCTION__, configFilePath);
 
-			for (KeyValues* pSubRange = rangesKV->GetFirstSubKey(); pSubRange != nullptr; pSubRange = pSubRange->GetNextKey())
+			const char* const fontFileName = pSubKey->GetName();
+			const float fontSizePixels = pSubKey->GetFloat("size", 15);
+
+			ImVector<ImWchar>& ranges = rangesArray[i++]; bool hasRange = false;
+			KeyValues* const rangesKV = pSubKey->FindKey("ranges");
+
+			if (rangesKV)
 			{
-				const char* const rangeName = pSubRange->GetString();
-				const ImWchar* const range = ImguiSystem_GetGlyphRangeForName(rangeName, io);
+				ImFontGlyphRangesBuilder builder;
 
-				if (!range)
-					Error(eDLL_T::ENGINE, EXIT_FAILURE, "%s: glyph range \"%s\" doesn't exist!\n", __FUNCTION__, rangeName);
+				for (KeyValues* pSubRange = rangesKV->GetFirstSubKey(); pSubRange != nullptr; pSubRange = pSubRange->GetNextKey())
+				{
+					const char* const rangeName = pSubRange->GetString();
+					const ImWchar* const range = ImguiSystem_GetGlyphRangeForName(rangeName, io);
 
-				builder.AddRanges(range);
-				hasRange = true;
+					if (!range)
+						Error(eDLL_T::ENGINE, EXIT_FAILURE, "%s: glyph range \"%s\" doesn't exist!\n", __FUNCTION__, rangeName);
+
+					builder.AddRanges(range);
+					hasRange = true;
+				}
+
+				if (hasRange)
+					builder.BuildRanges(&ranges);
 			}
 
-			if (hasRange)
-				builder.BuildRanges(&ranges);
+			LoadFont(fontFileName, ranFirst, fontSizePixels, hasRange ? ranges.Data : nullptr);
+			ranFirst = true;
 		}
 
-		LoadFont(fontFileName, ranFirst, fontSizePixels, hasRange ? ranges.Data : nullptr);
-		ranFirst = true;
+		ImFontConfig config;
+		config.MergeMode = true;
+		config.OversampleH = 2;
+		config.OversampleV = 2;
+		io.Fonts->AddFontFromMemoryCompressedBase85TTF(Codicons_compressed_data, 15.f, &config);
+
+		m_uiFont = io.Fonts->Fonts.Size > 0 ? io.Fonts->Fonts[0] : nullptr;
+		m_boldFont = m_uiFont;
+		m_monoFont = m_uiFont;
+		io.Fonts->Build();
+		return;
 	}
 
-	ImFontConfig config;
-	config.MergeMode = true;
-	config.OversampleH = 2;
-	config.OversampleV = 2;
+	// Modern Source 2 / Windows native typography with merged Codicons.
+	static const char* const kUiCandidates[] = { "segoeui.ttf", "arial.ttf" };
+	static const char* const kBoldCandidates[] = { "segoeuib.ttf", "arialbd.ttf" };
+	static const char* const kMonoCandidates[] = { "CascadiaMono.ttf", "consola.ttf", "lucon.ttf" };
 
-	io.Fonts->AddFontFromMemoryCompressedBase85TTF(Codicons_compressed_data, 14.f, &config);
+	m_uiFont = LoadSystemFontWithCodicons(io, kUiCandidates, SDK_ARRAYSIZE(kUiCandidates), 15.5f, 14.5f);
+	if (!m_uiFont)
+	{
+		m_uiFont = io.Fonts->AddFontDefault();
+		static const ImWchar kCodiconRanges[] = { ICON_MIN_CI, ICON_MAX_16_CI, 0 };
+		ImFontConfig iconCfg;
+		iconCfg.MergeMode = true;
+		iconCfg.OversampleH = 2;
+		iconCfg.OversampleV = 2;
+		io.Fonts->AddFontFromMemoryCompressedBase85TTF(Codicons_compressed_data, 14.0f, &iconCfg, kCodiconRanges);
+	}
 
+	m_boldFont = LoadSystemFontWithCodicons(io, kBoldCandidates, SDK_ARRAYSIZE(kBoldCandidates), 15.5f, 14.5f);
+	m_monoFont = LoadSystemFontWithCodicons(io, kMonoCandidates, SDK_ARRAYSIZE(kMonoCandidates), 13.5f, 13.5f);
+
+	io.FontDefault = m_uiFont;
 	io.Fonts->Build();
 }
 
@@ -229,7 +303,7 @@ void CImguiSystem::LoadFont(const char* const fontPath, const bool mergeMode, co
 
 	const ssize_t fontSize = FileSystem()->Size(fontFile);
 
-	if (fontSize <= 100) // See assert in ImFontAtlas::AddFontFromMemoryTTF( ... )
+	if (fontSize <= 100)
 		Error(eDLL_T::ENGINE, EXIT_FAILURE, "%s: font file \"%s\" appears truncated!\n", __FUNCTION__, fontPath);
 
 	// NOTE: shouldn't be deleted! Dear ImGui needs it internally.
@@ -240,6 +314,8 @@ void CImguiSystem::LoadFont(const char* const fontPath, const bool mergeMode, co
 
 	ImFontConfig config;
 	config.MergeMode = mergeMode;
+	config.OversampleH = 2;
+	config.OversampleV = 2;
 
 	ImGuiIO& io = ImGui::GetIO();
 	io.Fonts->AddFontFromMemoryTTF(fontBuf, (int)fontSize, sizePixels, &config, ranges);
@@ -270,23 +346,15 @@ void CImguiSystem::RemoveSurface(CImguiSurface* const surface)
 
 inline void ImGuiSystem_RenderNotifications()
 {
-	// Notifications style setup
-	ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.f); // Disable round borders
-	ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f); // Disable borders
+	ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6.f);
+	ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.f);
+	ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.086f, 0.090f, 0.106f, 0.97f));
+	ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.180f, 0.192f, 0.228f, 0.90f));
 
-	// Notifications color setup
-	//ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.10f, 0.10f, 0.10f, 1.00f)); // Background color
-
-	ImGui::PushFont(NULL, 21.f);
-	// Main rendering function
 	ImGui::RenderNotifications();
-	ImGui::PopFont();
 
-	//——————————————————————————————— WARNING ———————————————————————————————
-	// Argument MUST match the amount of ImGui::PushStyleVar() calls 
+	ImGui::PopStyleColor(2);
 	ImGui::PopStyleVar(2);
-	// Argument MUST match the amount of ImGui::PushStyleColor() calls 
-	//ImGui::PopStyleColor(1);
 }
 
 //-----------------------------------------------------------------------------
@@ -301,8 +369,6 @@ void CImguiSystem::SampleFrame()
 
 	if (m_isOccluded)
 	{
-		// At least update the activity flag as surfaces can still be disabled
-		// while the game window is occluded.
 		bool active = false;
 
 		FOR_EACH_VEC(m_surfaceList, i)
@@ -320,9 +386,6 @@ void CImguiSystem::SampleFrame()
 
 	ImGui_ImplDX11_NewFrame();
 
-	// See https://github.com/ocornut/imgui/issues/6895
-	// Only the following functions modify g.InputEventsQueue[],
-	// so we could get away with scoping the mutex.
 	{
 		AUTO_LOCK(m_inputEventQueueMutex);
 
@@ -332,17 +395,11 @@ void CImguiSystem::SampleFrame()
 
 	ClampActiveWindowToScreenRect();
 
-	const ImGuiIO& io = ImGui::GetIO(); // Check if we clicked outside any window.
+	const ImGuiIO& io = ImGui::GetIO();
 	bool closeAll = false;
 
 	if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
 	{
-		// Make sure that during the time we clicked, that this took
-		// place while Dear ImGui still wants input (this is needed
-		// to avoid events such as clicking on the imgui window, then
-		// dragging the cursor outside of it and releasing as that
-		// would close them too with the old logic of just checking
-		// io.WantCaptureMouse directly after the release event!
 		m_wantsMouseDuringLastClick = io.WantCaptureMouse;
 	}
 	else if (!m_wantsMouseDuringLastClick && ImGui::IsMouseReleased(ImGuiMouseButton_Left))
@@ -387,8 +444,7 @@ void CImguiSystem::SampleFrame()
 
 //-----------------------------------------------------------------------------
 // Copies currently drawn data into the snapshot buffer which is queued to be
-// rendered in the render thread. This should only be called from the same
-// thread SampleFrame() is being called from.
+// rendered in the render thread.
 //-----------------------------------------------------------------------------
 void CImguiSystem::SwapBuffers()
 {
@@ -401,7 +457,6 @@ void CImguiSystem::SwapBuffers()
 	ImDrawData* const drawData = ImGui::GetDrawData();
 	Assert(drawData);
 
-	// Nothing has been drawn, nothing to swap.
 	if (!drawData->CmdListsCount)
 		return;
 
@@ -445,8 +500,7 @@ bool CImguiSystem::IsOccluded() const
 }
 
 //-----------------------------------------------------------------------------
-// Updates the window occlusion state which is used to determine if we can
-// sample frames and swap them later on.
+// Updates the window occlusion state.
 //-----------------------------------------------------------------------------
 void CImguiSystem::UpdateOcclusionStatus()
 {
@@ -461,7 +515,7 @@ void CImguiSystem::UpdateOcclusionStatus()
 void CImguiSystem::ClampActiveWindowToScreenRect() const
 {
 	if (!ImGui::IsAnyItemActive() || !ImGui::IsMouseDragging(ImGuiMouseButton_Left))
-		return; // Not dragging anything.
+		return;
 
 	RECT rect;
 	if (!GetClientRect(g_pGame->GetWindow(), &rect))
@@ -475,7 +529,7 @@ void CImguiSystem::ClampActiveWindowToScreenRect() const
 		return;
 
 	if (pt.x < 0 || pt.y < 0 || pt.x >= rect.right || pt.y >= rect.bottom)
-		ImGui::ClearActiveID(); // Drop it here so we won't drag it outside our game window.
+		ImGui::ClearActiveID();
 }
 
 //-----------------------------------------------------------------------------

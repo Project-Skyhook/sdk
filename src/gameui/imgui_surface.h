@@ -1,7 +1,7 @@
 #ifndef IMGUI_SURFACE_H
 #define IMGUI_SURFACE_H
 
-#define IMGUI_SURFACE_FADE_ANIM_SPEED 5.0f
+#define IMGUI_SURFACE_FADE_ANIM_SPEED 8.0f
 
 #include "imgui/misc/imgui_utility.h"
 
@@ -29,6 +29,8 @@ public:
 	// inlines:
 	inline bool IsActivated() const { return m_activated; }
 	inline bool IsVisible() const { return m_fadeAlpha > 0.0f; }
+	inline const char* GetLabel() const { return m_surfaceLabel; }
+	inline float GetFadeAlpha() const { return m_fadeAlpha; }
 
 protected:
 	const char* m_surfaceLabel;

@@ -51,17 +51,16 @@ void Crash_Callback(const CCrashHandler* handler)
 
 void Show_Emblem()
 {
-    // Logged as 'SYSTEM_ERROR' for its red color.
     for (size_t i = 0; i < SDK_ARRAYSIZE(R5R_EMBLEM); i++)
     {
-        Msg(eDLL_T::SYSTEM_ERROR, "%s\n", R5R_EMBLEM[i]);
+        Msg(eDLL_T::NONE, "%s\n", R5R_EMBLEM[i]);
     }
 
     // Log the SDK's 'build_id' under the emblem.
-    Msg(eDLL_T::SYSTEM_ERROR,
+    Msg(eDLL_T::NONE,
         "+------------------------------------------------[%s%010u%s]-+\n",
-        g_svYellowF.c_str(), g_SDKDll.GetNTHeaders()->FileHeader.TimeDateStamp, g_svRedF.c_str());
-    Msg(eDLL_T::SYSTEM_ERROR, "\n");
+        g_svYellowF.c_str(), g_SDKDll.GetNTHeaders()->FileHeader.TimeDateStamp, g_svReset.c_str());
+    Msg(eDLL_T::NONE, "\n");
 }
 
 //#############################################################################

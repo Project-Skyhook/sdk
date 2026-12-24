@@ -24,6 +24,27 @@ public:
 		Line
 	};
 
+	enum class LineSeverity : uint8_t
+	{
+		Info = 0,
+		Warning = 1,
+		Error = 2
+	};
+
+	static LineSeverity ClassifyColor(const ImU32 color)
+	{
+		const int r = (color >> IM_COL32_R_SHIFT) & 0xFF;
+		const int g = (color >> IM_COL32_G_SHIFT) & 0xFF;
+		const int b = (color >> IM_COL32_B_SHIFT) & 0xFF;
+
+		if (r >= 220 && g < 115 && b < 115)
+			return LineSeverity::Error;
+		if (r >= 220 && g >= 175 && b < 115)
+			return LineSeverity::Warning;
+
+		return LineSeverity::Info;
+	}
+
 	// Represents a character coordinate from the user's point of view,
 	// i. e. consider an uniform grid (assuming fixed-width font) on the
 	// screen as it is rendered, and each cell has its own coordinate, starting from 0.
@@ -135,6 +156,7 @@ public:
 	std::string GetCurrentLineText() const;
 
 	int GetTotalLines() const { return (int)m_Lines.size(); }
+	void GetSeverityCounts(int& outErrors, int& outWarnings, int& outInfo) const;
 	Coordinates GetCursorPosition() const { return GetActualCursorCoordinates(); }
 	void SetCursorPosition(const Coordinates& aPosition);
 
@@ -217,6 +239,9 @@ private:
 
 public:
 	bool m_bAutoScroll;
+	bool m_bShowErrors;
+	bool m_bShowWarnings;
+	bool m_bShowInfo;
 
 private:
 	// Whether to scroll to the cursor

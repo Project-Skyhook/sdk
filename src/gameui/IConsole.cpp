@@ -22,7 +22,9 @@ History:
 #include "windows/resource.h"
 #include "engine/cmd.h"
 #include "gameui/IConsole.h"
+#include "gameui/IBrowser.h"
 #include "imgui_system.h"
+#include "imgui/misc/fonts/codicons.h"
 
 //-----------------------------------------------------------------------------
 // Console variables
@@ -66,7 +68,7 @@ CConsole::CConsole(void)
     , m_autoCompleteActive(false)
     , m_autoCompletePosMoved(false)
 {
-    m_surfaceLabel = "Console";
+    m_surfaceLabel = ICON_CI_TERMINAL "  Console###Console";
 
     memset(m_inputTextBuf, '\0', sizeof(m_inputTextBuf));
     snprintf(m_summaryTextBuf, sizeof(m_summaryTextBuf), "%zu history items", m_vecHistory.size());
@@ -129,18 +131,15 @@ void CConsole::RunFrame(void)
     int baseWindowStyleVars = 0;
     ImVec2 minBaseWindowRect;
 
-    if (m_surfaceStyle == ImGuiStyle_t::MODERN)
+    if (m_surfaceStyle == ImGuiStyle_t::LEGACY)
     {
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{ 8.f, 10.f }); baseWindowStyleVars++;
-        minBaseWindowRect = ImVec2(621.f, 532.f);
+        minBaseWindowRect = ImVec2(619.f, 530.f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{ 6.f, 6.f }); baseWindowStyleVars++;
     }
     else
     {
-        minBaseWindowRect = m_surfaceStyle == ImGuiStyle_t::LEGACY
-            ? ImVec2(619.f, 530.f)
-            : ImVec2(618.f, 524.f);
-
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{ 6.f, 6.f });  baseWindowStyleVars++;
+        minBaseWindowRect = ImVec2(640.f, 380.f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{ 0.f, 0.f }); baseWindowStyleVars++;
     }
 
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, m_fadeAlpha);                     baseWindowStyleVars++;
@@ -158,10 +157,9 @@ void CConsole::RunFrame(void)
      **************************/
     if (RunAutoComplete())
     {
-        if (m_surfaceStyle == ImGuiStyle_t::MODERN)
+        if (m_surfaceStyle != ImGuiStyle_t::LEGACY)
         {
-            const ImGuiStyle& style = ImGui::GetStyle();
-            m_autoCompleteWindowPos.y = m_autoCompleteWindowPos.y + style.WindowPadding.y + 1.5f;
+            m_autoCompleteWindowPos.y += 4.0f;
         }
 
         ImGui::SetNextWindowPos(m_autoCompleteWindowPos);
@@ -170,6 +168,8 @@ void CConsole::RunFrame(void)
         int autoCompleteStyleVars = 0;
 
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);         autoCompleteStyleVars++;
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 4.0f);           autoCompleteStyleVars++;
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.f, 4.f)); autoCompleteStyleVars++;
         ImGui::PushStyleVar(ImGuiStyleVar_Alpha, m_fadeAlpha);             autoCompleteStyleVars++;
 
         DrawAutoCompletePanel();
@@ -179,7 +179,7 @@ void CConsole::RunFrame(void)
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: draws the console's main surface
+// Purpose: draws the console's main surface (minimal Source 2 / s&box layout)
 // Output : true if a frame has been drawn, false otherwise
 //-----------------------------------------------------------------------------
 bool CConsole::DrawSurface(void)
@@ -187,99 +187,226 @@ bool CConsole::DrawSurface(void)
     if (!IsVisible())
         return false;
 
-    if (!ImGui::Begin(m_surfaceLabel, &m_activated, ImGuiWindowFlags_None, &ResetInput))
+    if (!ImGui::Begin(m_surfaceLabel, &m_activated, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse, &ResetInput))
     {
         ImGui::End();
         return false;
     }
 
-    SetRect(1200, 524, 50, 50);
+    SetRect(1140.f, 560.f, 60.f, 44.f);
     m_mainWindow = ImGui::GetCurrentWindow();
 
-    const ImGuiStyle& style = ImGui::GetStyle();
-    const ImVec2 fontSize = ImGui::GetFont()->CalcTextSizeA(ImGui::GetFontSize(), FLT_MAX, -1.0f, "#", nullptr, nullptr);
+    const bool isLegacyStyle = (m_surfaceStyle == ImGuiStyle_t::LEGACY);
+    ImFont* const monoFont = ImguiSystem()->GetMonoFont();
+    const ImVec2 fontSize = monoFont->CalcTextSizeA(monoFont->LegacySize > 0.f ? monoFont->LegacySize : ImGui::GetFontSize(), FLT_MAX, -1.0f, "#", nullptr, nullptr);
+
+    int errorCount = 0;
+    int warningCount = 0;
+    int infoCount = 0;
+    {
+        AUTO_LOCK(m_colorTextLoggerMutex);
+        m_colorTextLogger.GetSeverityCounts(errorCount, warningCount, infoCount);
+    }
+
+    constexpr float kToolbarH = 34.0f;
+    constexpr float kPromptBarH = 32.0f;
+
+    // Stack toolbar, log viewport, and prompt bar flush edge-to-edge (zero vertical gap)
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
 
     ///////////////////////////////////////////////////////////////////////
-    ImGui::Separator();
-    if (ImGui::BeginPopup("Options##Console_DrawSurface"))
+    // Compact Sub-Toolbar (Severity Counters + Filter Pill | Ghost Icons)
+    ///////////////////////////////////////////////////////////////////////
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 5.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.086f, 0.090f, 0.106f, 1.00f));
+
+    if (ImGui::BeginChild("##ConsoleToolbar", ImVec2(0.0f, kToolbarH), ImGuiChildFlags_AlwaysUseWindowPadding,
+        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
     {
-        DrawOptionsPanel();
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 0.0f));
+        // Bottom hairline divider
+        const ImVec2 tbMin = ImGui::GetWindowPos();
+        const ImVec2 tbMax = ImVec2(tbMin.x + ImGui::GetWindowWidth(), tbMin.y + ImGui::GetWindowHeight());
+        ImGui::GetWindowDrawList()->AddLine(
+            ImVec2(tbMin.x, tbMax.y - 1.0f),
+            ImVec2(tbMax.x, tbMax.y - 1.0f),
+            IM_COL32(34, 36, 44, static_cast<int>(m_fadeAlpha * 240.0f)));
+
+        if (ImGui::BeginPopup("Options##Console_DrawSurface"))
+        {
+            DrawOptionsPanel();
+        }
+
+        const float pillH = 22.0f;
+        auto drawSeverityPill = [&](const char* id, const char* icon, int count, const ImVec4& iconCol, bool& enabled, const char* tooltip)
+        {
+            char countBuf[16];
+            V_snprintf(countBuf, sizeof(countBuf), "%d", count);
+
+            const ImVec2 iconSz = ImGui::CalcTextSize(icon);
+            const ImVec2 numSz = ImGui::CalcTextSize(countBuf);
+            constexpr float padX = 5.0f;
+            constexpr float gap = 4.0f;
+            const float w = padX * 2.0f + iconSz.x + gap + numSz.x;
+
+            const ImVec2 pos = ImGui::GetCursorScreenPos();
+            if (ImGui::InvisibleButton(id, ImVec2(w, pillH)))
+                enabled = !enabled;
+
+            const bool hovered = ImGui::IsItemHovered();
+            if (hovered)
+                ImGui::SetTooltip("%s (%s)", tooltip, enabled ? "visible - click to dim" : "dimmed - click to show");
+
+            ImDrawList* const dl = ImGui::GetWindowDrawList();
+            if (hovered)
+                dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + pillH), IM_COL32(38, 41, 50, static_cast<int>(m_fadeAlpha * 230.0f)), 4.0f);
+
+            const float dim = enabled ? 1.0f : 0.32f;
+            const ImU32 ic = ImGui::ColorConvertFloat4ToU32(ImVec4(iconCol.x, iconCol.y, iconCol.z, iconCol.w * dim * m_fadeAlpha));
+            const ImU32 nc = ImGui::ColorConvertFloat4ToU32(ImVec4(0.84f, 0.86f, 0.90f, dim * m_fadeAlpha));
+
+            dl->AddText(ImVec2(pos.x + padX, pos.y + (pillH - iconSz.y) * 0.5f), ic, icon);
+            dl->AddText(ImVec2(pos.x + padX + iconSz.x + gap, pos.y + (pillH - numSz.y) * 0.5f), nc, countBuf);
+        };
+
+        drawSeverityPill("##SevErr", ICON_CI_ERROR, errorCount, ImVec4(0.95f, 0.34f, 0.36f, 1.00f), m_colorTextLogger.m_bShowErrors, "Errors");
+        ImGui::SameLine();
+        drawSeverityPill("##SevWarn", ICON_CI_WARNING, warningCount, ImVec4(0.95f, 0.74f, 0.24f, 1.00f), m_colorTextLogger.m_bShowWarnings, "Warnings");
+        ImGui::SameLine();
+        drawSeverityPill("##SevInfo", ICON_CI_INFO, infoCount, ImVec4(0.68f, 0.72f, 0.80f, 1.00f), m_colorTextLogger.m_bShowInfo, "Info");
+
+        // Compact rounded Filter pill right next to the counters
+        ImGui::SameLine(0.0f, 8.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 11.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(9.0f, 3.0f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.047f, 0.051f, 0.063f, 1.00f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.067f, 0.071f, 0.088f, 1.00f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.082f, 0.088f, 0.110f, 1.00f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.145f, 0.153f, 0.184f, 0.90f));
+        ImGui::SetNextItemWidth(196.0f);
+        if (ImGui::InputTextWithHint("##ConsoleFilter", ICON_CI_SEARCH "  Filter",
+            m_colorTextLogger.GetFilter().InputBuf, IM_ARRAYSIZE(m_colorTextLogger.GetFilter().InputBuf)))
+        {
+            m_colorTextLogger.GetFilter().Build();
+        }
+        ImGui::PopStyleColor(4);
+        ImGui::PopStyleVar(2);
+
+        // Right-aligned ghost icon-only action buttons
+        constexpr int kNumIcons = 5;
+        constexpr float kIconBtnW = 24.0f;
+        constexpr float kIconGap = 3.0f;
+        const float rightBlockW = kNumIcons * kIconBtnW + (kNumIcons - 1) * kIconGap;
+        const float rightStartX = ImGui::GetWindowWidth() - rightBlockW - 8.0f;
+
+        if (rightStartX > ImGui::GetCursorPosX() + 8.0f)
+            ImGui::SameLine(rightStartX);
+        else
+            ImGui::SameLine(0.0f, 8.0f);
+
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.165f, 0.176f, 0.212f, 1.00f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.220f, 0.235f, 0.280f, 1.00f));
+
+        auto drawGhostIcon = [&](const char* iconId, const char* tooltip, bool highlighted = false) -> bool
+        {
+            const ImVec4 textCol = highlighted
+                ? ImVec4(0.92f, 0.93f, 0.96f, 1.00f)
+                : ImVec4(0.56f, 0.59f, 0.66f, 1.00f);
+            ImGui::PushStyleColor(ImGuiCol_Text, textCol);
+            const bool clicked = ImGui::Button(iconId, ImVec2(kIconBtnW, pillH));
+            ImGui::PopStyleColor();
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", tooltip);
+            return clicked;
+        };
+
+        if (drawGhostIcon(ICON_CI_GLOBE "##Console_OpenBrowser", "Toggle Server Browser", g_Browser.IsActivated()))
+        {
+            g_Browser.ToggleActive();
+        }
+        ImGui::SameLine(0.0f, kIconGap);
+
+        if (drawGhostIcon(ICON_CI_COPY "##Console_Copy", "Copy all logs"))
+        {
+            AUTO_LOCK(m_colorTextLoggerMutex);
+            m_colorTextLogger.Copy(true);
+        }
+        ImGui::SameLine(0.0f, kIconGap);
+
+        if (drawGhostIcon(ICON_CI_TRASH "##Console_Clear", "Clear console"))
+        {
+            ClearLog();
+        }
+        ImGui::SameLine(0.0f, kIconGap);
+
+        if (drawGhostIcon(ICON_CI_ARROW_DOWN "##Console_AutoScroll",
+            m_colorTextLogger.m_bAutoScroll ? "Auto-scroll: ON" : "Auto-scroll: OFF",
+            m_colorTextLogger.m_bAutoScroll))
+        {
+            m_colorTextLogger.m_bAutoScroll = !m_colorTextLogger.m_bAutoScroll;
+        }
+        ImGui::SameLine(0.0f, kIconGap);
+
+        if (drawGhostIcon(ICON_CI_SETTINGS_GEAR "##Console_DrawSurface", "Options & Hotkeys"))
+        {
+            ImGui::OpenPopup("Options##Console_DrawSurface");
+        }
+
+        ImGui::PopStyleColor(3);
+        ImGui::PopStyleVar(3);
+        ImGui::PopStyleVar(1); // Inner toolbar ItemSpacing
     }
-    if (ImGui::Button("Options##Console_DrawSurface"))
-    {
-        ImGui::OpenPopup("Options##Console_DrawSurface");
-    }
+    ImGui::EndChild();
+    ImGui::PopStyleColor(1);
+    ImGui::PopStyleVar(2);
 
-    ImGui::SameLine();
-
-    // Reserve enough left-over height and width for 1 separator + 1 input text
-    const float footerWidthReserve = style.ItemSpacing.y + ImGui::GetWindowWidth();
-    m_colorTextLogger.GetFilter().Draw("Filter (inc,-exc)", footerWidthReserve - 350);
-
-    ImGui::Separator();
-
+    ///////////////////////////////////////////////////////////////////////
+    // Full-Bleed Obsidian Monospace Log Viewport
     ///////////////////////////////////////////////////////////////////////
     if (!m_colorTextLogger.IsScrolledToBottom() && m_scrollBackAmount > 0)
     {
         const ImGuiID windowId = m_mainWindow->GetID(m_loggerLabel);
 
         char windowName[128];
-        snprintf(windowName, sizeof(windowName), "%s/%s_%08X", m_surfaceLabel, m_loggerLabel, windowId);
+        snprintf(windowName, sizeof(windowName), "%s/%s_%08X", m_mainWindow->Name, m_loggerLabel, windowId);
 
         ImGui::SetWindowScrollY(windowName, m_lastFrameScrollPos.y - m_scrollBackAmount * fontSize.y);
     }
     m_scrollBackAmount = 0;
 
-    // Reserve enough left-over height for 2 text elements.
-    float footerHeightReserve = ImGui::GetFrameHeight() * 2;
-    ImGuiChildFlags loggerFlags = ImGuiChildFlags_None;
-
-    const bool isLegacyStyle = m_surfaceStyle == ImGuiStyle_t::LEGACY;
-    int numLoggerStyleVars = 0;
-
-    if (isLegacyStyle)
-    {
-        loggerFlags |= ImGuiChildFlags_Borders;
-
-        // Eliminate padding around logger child. This padding gets added when
-        // ImGuiChildFlags_Borders flag gets set.
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{ 1.f, 1.f }); numLoggerStyleVars++;
-
-        // if we use the legacy theme, also account for one extra space as the
-        // legacy theme has an extra separator at the bottom of the logger.
-        footerHeightReserve += style.ItemSpacing.y;
-    }
-
-    const static int colorLoggerWindowFlags = 
+    const static int colorLoggerWindowFlags =
         ImGuiWindowFlags_NoMove                    |
         ImGuiWindowFlags_HorizontalScrollbar       |
         ImGuiWindowFlags_NoNavInputs               |
         ImGuiWindowFlags_OverlayHorizontalScrollbar;
 
-    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, m_fadeAlpha); numLoggerStyleVars++;
-    ImGui::BeginChild(m_loggerLabel, ImVec2(0, -footerHeightReserve), loggerFlags, colorLoggerWindowFlags);
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, m_fadeAlpha);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, isLegacyStyle ? ImVec2{ 1.f, 1.f } : ImVec2{ 10.f, 6.f });
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.047f, 0.051f, 0.063f, 0.99f));
 
-    // NOTE: scoped so the mutex releases after we have rendered.
-    // this is currently the only place the color logger is used
-    // during the drawing of the base panel.
+    ImGui::BeginChild(m_loggerLabel, ImVec2(0.0f, -kPromptBarH), ImGuiChildFlags_AlwaysUseWindowPadding, colorLoggerWindowFlags);
+
+    ImGui::PushFont(monoFont);
     {
         AUTO_LOCK(m_colorTextLoggerMutex);
         m_colorTextLogger.Render(m_fadeAlpha);
     }
+    ImGui::PopFont();
 
     m_lastFrameScrollPos = ImVec2(ImGui::GetScrollX(), ImGui::GetScrollY());
 
     ImGui::EndChild();
+    ImGui::PopStyleColor(1);
+    ImGui::PopStyleVar(3);
 
-    if (numLoggerStyleVars)
-        ImGui::PopStyleVar(numLoggerStyleVars);
-
-    // The legacy theme also has a spacer here.
-    if (isLegacyStyle)
-        ImGui::Separator();
-
-    ImGui::Text("%s", m_summaryTextBuf);
-
+    ///////////////////////////////////////////////////////////////////////
+    // Ultra-Minimal Single-Line Command Prompt Bar
     ///////////////////////////////////////////////////////////////////////
     const static int inputTextFieldFlags =
         ImGuiInputTextFlags_EnterReturnsTrue       |
@@ -290,43 +417,83 @@ bool CConsole::DrawSurface(void)
         ImGuiInputTextFlags_CallbackEdit           |
         ImGuiInputTextFlags_AutoCaretEnd;
 
-    ImGui::PushItemWidth(footerWidthReserve - 80);
-    if (ImGui::InputText("##Console_DrawSurface_Input", m_inputTextBuf, IM_ARRAYSIZE(m_inputTextBuf), inputTextFieldFlags, &TextEditCallbackStub, reinterpret_cast<void*>(this)))
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 4.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.055f, 0.059f, 0.075f, 1.00f));
+
+    if (ImGui::BeginChild("##ConsolePromptBar", ImVec2(0.0f, kPromptBarH), ImGuiChildFlags_AlwaysUseWindowPadding,
+        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
     {
-        // If we selected something in the suggestions window, create the
-        // command from that instead
-        if (m_suggestPos > ConAutoCompletePos_e::kPark)
+        // Top hairline divider
+        const ImVec2 pbMin = ImGui::GetWindowPos();
+        ImGui::GetWindowDrawList()->AddLine(
+            pbMin,
+            ImVec2(pbMin.x + ImGui::GetWindowWidth(), pbMin.y),
+            IM_COL32(34, 36, 44, static_cast<int>(m_fadeAlpha * 240.0f)));
+
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.48f, 0.55f, 1.00f));
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(ICON_CI_CHEVRON_RIGHT);
+        ImGui::PopStyleColor();
+
+        const bool hasConVarHint = (m_inputTextBuf[0] != '\0' && m_summaryTextBuf[0] == '(');
+        const float hintW = hasConVarHint ? (ImGui::CalcTextSize(m_summaryTextBuf).x + 14.0f) : 0.0f;
+
+        ImGui::SameLine(0.0f, 4.0f);
+        ImGui::PushFont(monoFont);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f, 4.0f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+        ImGui::PushItemWidth(ImMax(120.0f, ImGui::GetContentRegionAvail().x - hintW));
+
+        if (ImGui::InputTextWithHint("##Console_DrawSurface_Input", "Run a command",
+            m_inputTextBuf, IM_ARRAYSIZE(m_inputTextBuf), inputTextFieldFlags, &TextEditCallbackStub, reinterpret_cast<void*>(this)))
+        {
+            if (m_suggestPos > ConAutoCompletePos_e::kPark)
+            {
+                HandleSuggest();
+            }
+            else
+            {
+                HandleCommand();
+            }
+        }
+
+        ImGui::PopItemWidth();
+        ImGui::PopStyleColor(3);
+        ImGui::PopStyleVar(2);
+        ImGui::PopFont();
+
+        if (ImGui::IsKeyPressed(ImGuiKey_Tab))
         {
             HandleSuggest();
         }
-        else
+
+        ImGui::SetItemDefaultFocus();
+        if (m_reclaimFocus)
         {
-            HandleCommand();
+            ImGui::SetKeyboardFocusHere(-1);
+            m_reclaimFocus = false;
+        }
+
+        DetermineAutoCompleteWindowPosAndWidth();
+
+        if (hasConVarHint)
+        {
+            ImGui::SameLine();
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.48f, 0.55f, 1.00f));
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(m_summaryTextBuf);
+            ImGui::PopStyleColor();
         }
     }
+    ImGui::EndChild();
+    ImGui::PopStyleColor(1);
+    ImGui::PopStyleVar(2);
 
-    if (ImGui::IsKeyPressed(ImGuiKey_Tab))
-    {
-        HandleSuggest();
-    }
-
-    // Auto-focus input field on window apparition.
-    ImGui::SetItemDefaultFocus();
-
-    // Auto-focus input field if reclaim is demanded.
-    if (m_reclaimFocus)
-    {
-        ImGui::SetKeyboardFocusHere(-1); // -1 means previous widget.
-        m_reclaimFocus = false;
-    }
-
-    DetermineAutoCompleteWindowPosAndWidth();
-
-    ImGui::SameLine();
-    if (ImGui::Button("Submit##Console_DrawSurface"))
-    {
-        HandleCommand();
-    }
+    ImGui::PopStyleVar(1); // Outer flush ItemSpacing
 
     ImGui::End();
     return true;
@@ -523,7 +690,9 @@ void CConsole::DrawAutoCompletePanel(void)
         ImGuiWindowFlags_AlwaysVerticalScrollbar   |
         ImGuiWindowFlags_AlwaysHorizontalScrollbar;
 
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.086f, 0.090f, 0.106f, 0.98f));
     ImGui::Begin("##Console_DrawAutoCompletePanel_Suggest", nullptr, autoCompleteWindowFlags);
+    ImGui::PushFont(ImguiSystem()->GetMonoFont());
     ImGui::PushItemFlag(ImGuiItemFlags_NoTabStop, true);
 
     ImGuiWindow* const autocompleteWindow = ImGui::GetCurrentWindow();
@@ -632,7 +801,9 @@ void CConsole::DrawAutoCompletePanel(void)
     DetermineAutoCompleteWindowHeight(startY);
 
     ImGui::PopItemFlag();
+    ImGui::PopFont();
     ImGui::End();
+    ImGui::PopStyleColor();
 }
 
 //-----------------------------------------------------------------------------
