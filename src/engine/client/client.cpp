@@ -74,8 +74,6 @@ CClientExtended* CClient::GetClientExtended(void) const
 }
 #endif // !CLIENT_DLL
 
-ConVar sv_onlineAuthEnable("sv_onlineAuthEnable", "1", FCVAR_RELEASE, "Enables the server-side Steam authentication system");
-
 static ConVar sv_quota_stringCmdsPerSecond("sv_quota_stringCmdsPerSecond", "32", FCVAR_RELEASE, "How many string commands per second clients are allowed to submit, 0 to disallow all string commands", true, 0.f, false, 0.f);
 //---------------------------------------------------------------------------------
 // Purpose: check whether this client is authorized to join this server
@@ -135,7 +133,7 @@ bool CClient::Authenticate(const char* const playerName, char* const reasonBuf, 
 	constexpr bool kIsDedicated = false;
 #endif
 	std::string steamAuthErr;
-	const uint64_t clientSteamId = reinterpret_cast<uint64_t>(this->m_DataBlock.userData);
+	const uint64_t clientSteamId = static_cast<uint64_t>(this->m_nOobNucleusID);
 	if (!SteamPlatform::BeginAuthSession(
 		reinterpret_cast<const uint8_t*>(decodedTicket.data()),
 		static_cast<int>(decodedTicket.size()),
@@ -167,7 +165,7 @@ bool CClient::Authenticate(const char* const playerName, char* const reasonBuf, 
 // Output : true if connection was successful, false otherwise
 //---------------------------------------------------------------------------------
 bool CClient::Connect(const char* szName, CNetChan* pNetChan, bool bFakePlayer,
-	CUtlVector<NET_SetConVar::cvar_t>* conVars, char* szMessage, int nMessageSize)
+	NET_SetConVar::Vec_t* conVars, char* szMessage, int nMessageSize)
 {
 #ifndef CLIENT_DLL
 	GetClientExtended()->Reset(); // Reset extended data.
@@ -193,7 +191,7 @@ bool CClient::Connect(const char* szName, CNetChan* pNetChan, bool bFakePlayer,
 				const char* const netAdr = pNetChan ? pNetChan->GetAddress() : "<unknown>";
 
 				Warning(eDLL_T::SERVER, "Client '%s' ('%llu') failed online authentication! [%s]\n",
-					netAdr, (NucleusID_t)m_DataBlock.userData, authFailReason);
+					netAdr, m_nOobNucleusID, authFailReason);
 			}
 
 			return false;
@@ -218,7 +216,7 @@ bool CClient::Connect(const char* szName, CNetChan* pNetChan, bool bFakePlayer,
 // Output : true if connection was successful, false otherwise
 //---------------------------------------------------------------------------------
 bool CClient::VConnect(CClient* pClient, const char* szName, CNetChan* pNetChan, bool bFakePlayer,
-	CUtlVector<NET_SetConVar::cvar_t>* conVars, char* szMessage, int nMessageSize)
+	NET_SetConVar::Vec_t* conVars, char* szMessage, int nMessageSize)
 {
 	return pClient->Connect(szName, pNetChan, bFakePlayer, conVars, szMessage, nMessageSize);
 }
@@ -354,7 +352,7 @@ void CClient::WriteDataBlock(CClient* pClient, bf_write& buf)
 		}
 
 		const bool isMultiplayer = gpGlobals->gameMode < GameMode_t::PVE_MODE;
-		pClient->m_DataBlock.sender.WriteDataBlock(buf.GetData(), buf.GetNumBytesWritten(), isMultiplayer, buf.GetDebugName());
+		pClient->m_DataBlockSender.WriteDataBlock(buf.GetData(), buf.GetNumBytesWritten(), isMultiplayer, buf.GetDebugName());
 	}
 	else
 	{
@@ -463,7 +461,7 @@ bool CClient::VProcessSetConVar(CClient* pClient, NET_SetConVar* pMsg)
 	// reads and inserts up to 255 entries in the vector (reads a byte for size).
 	FOR_EACH_VEC(pMsg->m_ConVars, i)
 	{
-		const NET_SetConVar::cvar_t& entry = pMsg->m_ConVars[i];
+		const NET_SetConVar::Cvar_s& entry = pMsg->m_ConVars[i];
 		const char* const name = entry.name;
 		const char* const value = entry.value;
 

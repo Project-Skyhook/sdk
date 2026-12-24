@@ -47,17 +47,17 @@ void SetClientPersonaName(const char* const pszName)
 {
 	const char* pszSafeName = (pszName && pszName[0]) ? pszName : "unnamed";
 
-	if (g_PersonaName)
+	if (g_originState)
 	{
-		V_strncpy(g_PersonaName, pszSafeName, MAX_PERSONA_NAME_LEN);
-		g_PersonaName[MAX_PERSONA_NAME_LEN - 1] = '\0';
+		V_strncpy(g_originState->userName, pszSafeName, sizeof(g_originState->userName));
+		g_originState->userName[sizeof(g_originState->userName) - 1] = '\0';
 	}
 
 	if (g_pCVar)
 	{
 		if (ConVar* const pNameCvar = g_pCVar->FindVar("name"))
 		{
-			pNameCvar->SetValue(g_PersonaName ? g_PersonaName : pszSafeName);
+			pNameCvar->SetValue(g_originState ? g_originState->userName : pszSafeName);
 		}
 	}
 }
@@ -72,16 +72,16 @@ void HEbisuSDK_Init()
 	// Engine code requires these flags to be populated even with -noorigin,
 	// otherwise commands like "map" refuse to run because the inlined
 	// IsOriginInitialized() check fails.
-	*g_EbisuSDKInit = true;
-	*g_EbisuProfileInit = true;
-	*g_OriginErrorLevel = 0;
+	g_originState->isInitialized = true;
+	g_originState->hasProfile = true;
+	g_originState->errorLevel = 0;
 
-	Q_snprintf(g_OriginAuthCode, 256, "%s", "INVALID_OAUTH_CODE");
-	Q_snprintf(g_NucleusToken, 1024, "%s", "INVALID_NUCLEUS_TOKEN");
+	Q_snprintf(g_originState->authCode, sizeof(g_originState->authCode), "%s", "INVALID_OAUTH_CODE");
+	Q_snprintf(g_originState->token, sizeof(g_originState->token), "%s", "INVALID_NUCLEUS_TOKEN");
 
 	if (isDedicated)
 	{
-		*g_NucleusID = FAKE_BASE_NUCLEUD_ID;
+		g_originState->userId = FAKE_BASE_NUCLEUD_ID;
 		return;
 	}
 
@@ -93,7 +93,7 @@ void HEbisuSDK_Init()
 			g_TaskQueue.Dispatch([newName]()
 			{
 				SetClientPersonaName(newName.c_str());
-				Msg(eDLL_T::CLIENT, "Steam persona name updated: '%s'\n", g_PersonaName);
+				Msg(eDLL_T::CLIENT, "Steam persona name updated: '%s'\n", g_originState->userName);
 			}, 0);
 		};
 		callbacks.onTransportLog = [](const std::string& msg)
@@ -111,12 +111,12 @@ void HEbisuSDK_Init()
 		if (SteamPlatform::Init(callbacks))
 		{
 			const uint64_t steamId = SteamPlatform::GetSteamID();
-			*g_NucleusID = steamId ? steamId : FAKE_BASE_NUCLEUD_ID;
+			g_originState->userId = steamId ? steamId : FAKE_BASE_NUCLEUD_ID;
 
 			if (platform_user_id)
 			{
 				char steamIdStr[32];
-				V_snprintf(steamIdStr, sizeof(steamIdStr), "%llu", *g_NucleusID);
+				V_snprintf(steamIdStr, sizeof(steamIdStr), "%llu", g_originState->userId);
 				platform_user_id->SetValue(steamIdStr);
 			}
 
@@ -124,7 +124,7 @@ void HEbisuSDK_Init()
 			SetClientPersonaName(personaName.empty() ? "unnamed" : personaName.c_str());
 			SteamPlatform::SetOverlayNotificationPosition(steam_overlay_pos.GetInt());
 
-			Msg(eDLL_T::CLIENT, "Steam initialized: '%s' (%llu)\n", g_PersonaName, *g_NucleusID);
+			Msg(eDLL_T::CLIENT, "Steam initialized: '%s' (%llu)\n", g_originState->userName, g_originState->userId);
 			return;
 		}
 
@@ -136,14 +136,14 @@ void HEbisuSDK_Init()
 	}
 
 	// Offline / -nosteam fallback.
-	*g_NucleusID = FAKE_BASE_NUCLEUD_ID;
+	g_originState->userId = FAKE_BASE_NUCLEUD_ID;
 
 	if (platform_user_id)
 	{
 		platform_user_id->SetValue(FAKE_BASE_NUCLEUD_ID);
 	}
 
-	if (g_PersonaName && !g_PersonaName[0])
+	if (g_originState && !g_originState->userName[0])
 	{
 		SetClientPersonaName("unnamed");
 	}
@@ -253,10 +253,13 @@ bool IsOriginInitialized()
 	{
 		return true;
 	}
-	else if ((!(*g_OriginErrorLevel)
-		&& (*g_EbisuSDKInit)
-		&& (*g_NucleusID)
-		&& (*g_EbisuProfileInit)))
+	else if (g_originState
+		&& !g_originState->errorLevel
+		&& g_originState->isInitialized
+		&& g_originState->userId
+		&& g_originState->hasProfile
+		&& g_originState->authCode[0]
+		&& g_originState->token[0])
 	{
 		return true;
 	}
@@ -302,8 +305,8 @@ static void Steam_Status_f(const CCommand& args)
 	Msg(eDLL_T::CLIENT, "Compiled with Steamworks : %s\n", SteamPlatform::IsCompiledIn() ? "YES" : "NO");
 	Msg(eDLL_T::CLIENT, "Initialized              : %s\n", IsSteamInitialized() ? "YES" : "NO");
 	Msg(eDLL_T::CLIENT, "Offline / Disabled       : %s\n", IsSteamDisabled() ? "YES" : "NO");
-	Msg(eDLL_T::CLIENT, "User ID                  : %llu\n", g_NucleusID ? *g_NucleusID : 0ULL);
-	Msg(eDLL_T::CLIENT, "Persona Name             : %s\n", (g_PersonaName && g_PersonaName[0]) ? g_PersonaName : "<empty>");
+	Msg(eDLL_T::CLIENT, "User ID                  : %llu\n", g_originState ? g_originState->userId : 0ULL);
+	Msg(eDLL_T::CLIENT, "Persona Name             : %s\n", (g_originState && g_originState->userName[0]) ? g_originState->userName : "<empty>");
 	Msg(eDLL_T::CLIENT, "Language                 : %s\n", HEbisuSDK_GetLanguage());
 
 	if (IsSteamInitialized())
