@@ -23,6 +23,7 @@ History:
 #include "engine/cmd.h"
 #include "gameui/IConsole.h"
 #include "gameui/IBrowser.h"
+#include "gameui/skyhook_ui.h"
 #include "imgui_system.h"
 #include "imgui/misc/fonts/codicons.h"
 
@@ -167,9 +168,9 @@ void CConsole::RunFrame(void)
 
         int autoCompleteStyleVars = 0;
 
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);         autoCompleteStyleVars++;
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 4.0f);           autoCompleteStyleVars++;
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.f, 4.f)); autoCompleteStyleVars++;
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);         autoCompleteStyleVars++;
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f);           autoCompleteStyleVars++;
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.f, 8.f)); autoCompleteStyleVars++;
         ImGui::PushStyleVar(ImGuiStyleVar_Alpha, m_fadeAlpha);             autoCompleteStyleVars++;
 
         DrawAutoCompletePanel();
@@ -187,7 +188,12 @@ bool CConsole::DrawSurface(void)
     if (!IsVisible())
         return false;
 
-    if (!ImGui::Begin(m_surfaceLabel, &m_activated, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse, &ResetInput))
+    const ImGuiWindowFlags winFlags =
+        ImGuiWindowFlags_NoTitleBar |
+        ImGuiWindowFlags_NoScrollbar |
+        ImGuiWindowFlags_NoScrollWithMouse;
+
+    if (!ImGui::Begin(m_surfaceLabel, &m_activated, winFlags, &ResetInput))
     {
         ImGui::End();
         return false;
@@ -208,44 +214,88 @@ bool CConsole::DrawSurface(void)
         m_colorTextLogger.GetSeverityCounts(errorCount, warningCount, infoCount);
     }
 
-    constexpr float kToolbarH = 38.0f;
-    constexpr float kPromptBarH = 34.0f;
+    constexpr float kHeaderH = 38.0f;
+    constexpr float kToolbarH = 42.0f;
+    constexpr float kPromptBarH = 40.0f;
 
-    // Stack toolbar, log viewport, and prompt bar flush edge-to-edge (zero vertical gap)
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
 
     ///////////////////////////////////////////////////////////////////////
-    // Source 2 Sub-Toolbar (Severity Pills + Filter + Channel Chips | Actions)
+    // 1. Custom Borderless Draggable Header (No stock ImGui titlebar!)
     ///////////////////////////////////////////////////////////////////////
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 7.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.063f, 0.075f, 0.098f, 1.00f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, SkyhookUI::kHeaderBg);
+
+    if (ImGui::BeginChild("##ConsoleCustomHeader", ImVec2(0.0f, kHeaderH), ImGuiChildFlags_AlwaysUseWindowPadding,
+        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
+    {
+        const ImVec2 hMin = ImGui::GetWindowPos();
+        const ImVec2 hMax(hMin.x + ImGui::GetWindowWidth(), hMin.y + kHeaderH);
+        ImDrawList* const dl = ImGui::GetWindowDrawList();
+
+        // Crimson terminal badge + bold Console title
+        const ImVec2 badgeMin(hMin.x + 14.0f, hMin.y + 9.0f);
+        const ImVec2 badgeMax(badgeMin.x + 20.0f, badgeMin.y + 20.0f);
+        dl->AddRectFilled(badgeMin, badgeMax, SkyhookUI::ToU32(SkyhookUI::kCrimson, m_fadeAlpha), 5.0f);
+        const ImVec2 icSz = ImGui::CalcTextSize(ICON_CI_TERMINAL);
+        dl->AddText(ImVec2(floorf(badgeMin.x + (20.0f - icSz.x) * 0.5f), floorf(badgeMin.y + (20.0f - icSz.y) * 0.5f)),
+            SkyhookUI::ToU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f), m_fadeAlpha), ICON_CI_TERMINAL);
+
+        ImGui::PushFont(ImguiSystem()->GetBoldFont());
+        const ImVec2 titleSz = ImGui::CalcTextSize("Console");
+        dl->AddText(ImVec2(badgeMax.x + 9.0f, floorf(hMin.y + (kHeaderH - titleSz.y) * 0.5f)),
+            SkyhookUI::ToU32(SkyhookUI::kTextPrimary, m_fadeAlpha), "Console");
+        ImGui::PopFont();
+
+        // Subtle muted "SKYHOOK" tag pill
+        const float pillX = badgeMax.x + 9.0f + titleSz.x + 10.0f;
+        const ImVec2 tagSz = ImGui::CalcTextSize("SKYHOOK");
+        dl->AddRectFilled(ImVec2(pillX, hMin.y + 10.0f), ImVec2(pillX + tagSz.x + 12.0f, hMin.y + 28.0f),
+            SkyhookUI::ToU32(ImVec4(1.0f, 1.0f, 1.0f, 0.05f), m_fadeAlpha), 4.0f);
+        dl->AddText(ImVec2(pillX + 6.0f, floorf(hMin.y + (kHeaderH - tagSz.y) * 0.5f)),
+            SkyhookUI::ToU32(SkyhookUI::kTextDim, m_fadeAlpha), "SKYHOOK");
+
+        // Right-aligned custom close button
+        bool anyHovered = false;
+        ImGui::SetCursorPos(ImVec2(ImGui::GetWindowWidth() - 36.0f, 6.0f));
+        if (SkyhookUI::CloseButton("##ConsoleClose", 26.0f, m_fadeAlpha))
+            m_activated = false;
+        if (ImGui::IsItemHovered()) anyHovered = true;
+
+        SkyhookUI::HandleWindowHeaderDrag(hMin, hMax, anyHovered);
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleColor(1);
+    ImGui::PopStyleVar(3);
+
+    ///////////////////////////////////////////////////////////////////////
+    // 2. Borderless Source 2 Filter Toolbar (Severity Pills + Filter + Channels)
+    ///////////////////////////////////////////////////////////////////////
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 7.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.049f, 0.059f, 0.078f, 1.00f));
 
     if (ImGui::BeginChild("##ConsoleToolbar", ImVec2(0.0f, kToolbarH), ImGuiChildFlags_AlwaysUseWindowPadding,
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
     {
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 0.0f));
-        // Bottom hairline divider
-        const ImVec2 tbMin = ImGui::GetWindowPos();
-        const ImVec2 tbMax = ImVec2(tbMin.x + ImGui::GetWindowWidth(), tbMin.y + ImGui::GetWindowHeight());
-        ImGui::GetWindowDrawList()->AddLine(
-            ImVec2(tbMin.x, tbMax.y - 1.0f),
-            ImVec2(tbMax.x, tbMax.y - 1.0f),
-            IM_COL32(255, 255, 255, static_cast<int>(m_fadeAlpha * 22.0f)));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 0.0f));
 
         if (ImGui::BeginPopup("Options##Console_DrawSurface"))
         {
             DrawOptionsPanel();
         }
 
-        const float pillH = 24.0f;
-        auto drawSeverityPill = [&](const char* id, int count, const ImVec4& dotCol, const ImVec4& bgCol, const ImVec4& borderCol, const ImVec4& textCol, bool& enabled, const char* tooltip)
+        const float pillH = 28.0f;
+        auto drawSeverityPill = [&](const char* id, int count, const ImVec4& dotCol, const ImVec4& bgCol, const ImVec4& textCol, bool& enabled, const char* tooltip)
         {
             char countBuf[16];
             V_snprintf(countBuf, sizeof(countBuf), "%d", count);
 
             const ImVec2 numSz = ImGui::CalcTextSize(countBuf);
-            constexpr float padX = 8.0f;
+            constexpr float padX = 10.0f;
             constexpr float dotR = 3.5f;
             constexpr float gap = 6.0f;
             const float w = padX * 2.0f + dotR * 2.0f + gap + numSz.x;
@@ -254,165 +304,97 @@ bool CConsole::DrawSurface(void)
             if (ImGui::InvisibleButton(id, ImVec2(w, pillH)))
                 enabled = !enabled;
 
-            const bool hovered = ImGui::IsItemHovered();
-            if (hovered)
+            const float hT = SkyhookUI::AnimFloat(ImGui::GetItemID(), ImGui::IsItemHovered() ? 1.0f : 0.0f, 16.0f);
+            if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s (%s)", tooltip, enabled ? "visible - click to dim" : "dimmed - click to show");
 
             ImDrawList* const dl = ImGui::GetWindowDrawList();
-            const float dim = enabled ? 1.0f : 0.35f;
-            const ImVec4 bg = hovered ? ImVec4(bgCol.x, bgCol.y, bgCol.z, ImMin(1.0f, bgCol.w + 0.08f)) : bgCol;
-            dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + pillH),
-                ImGui::ColorConvertFloat4ToU32(ImVec4(bg.x, bg.y, bg.z, bg.w * dim * m_fadeAlpha)), 4.0f);
-            dl->AddRect(pos, ImVec2(pos.x + w, pos.y + pillH),
-                ImGui::ColorConvertFloat4ToU32(ImVec4(borderCol.x, borderCol.y, borderCol.z, borderCol.w * dim * m_fadeAlpha)), 4.0f);
+            const float dim = enabled ? 1.0f : 0.32f;
+            const ImVec4 bg(bgCol.x, bgCol.y, bgCol.z, (bgCol.w + 0.08f * hT) * dim);
+            dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + pillH), SkyhookUI::ToU32(bg, m_fadeAlpha), 6.0f);
 
-            const ImU32 dc = ImGui::ColorConvertFloat4ToU32(ImVec4(dotCol.x, dotCol.y, dotCol.z, dotCol.w * dim * m_fadeAlpha));
-            const ImU32 nc = ImGui::ColorConvertFloat4ToU32(ImVec4(textCol.x, textCol.y, textCol.z, textCol.w * dim * m_fadeAlpha));
-            dl->AddCircleFilled(ImVec2(pos.x + padX + dotR, pos.y + pillH * 0.5f), dotR, dc);
-            dl->AddText(ImVec2(pos.x + padX + dotR * 2.0f + gap, pos.y + (pillH - numSz.y) * 0.5f), nc, countBuf);
+            dl->AddCircleFilled(ImVec2(pos.x + padX + dotR, pos.y + pillH * 0.5f), dotR,
+                SkyhookUI::ToU32(dotCol, dim * m_fadeAlpha));
+            dl->AddText(ImVec2(pos.x + padX + dotR * 2.0f + gap, floorf(pos.y + (pillH - numSz.y) * 0.5f)),
+                SkyhookUI::ToU32(textCol, dim * m_fadeAlpha), countBuf);
         };
 
         drawSeverityPill("##SevErr", errorCount,
             ImVec4(0.941f, 0.267f, 0.220f, 1.00f),
-            ImVec4(0.941f, 0.267f, 0.220f, 0.13f),
-            ImVec4(0.941f, 0.267f, 0.220f, 0.38f),
-            ImVec4(0.992f, 0.635f, 0.608f, 1.00f),
+            ImVec4(0.941f, 0.267f, 0.220f, 0.14f),
+            SkyhookUI::kRoseText,
             m_colorTextLogger.m_bShowErrors, "Errors");
         ImGui::SameLine();
         drawSeverityPill("##SevWarn", warningCount,
-            ImVec4(0.961f, 0.725f, 0.259f, 1.00f),
+            SkyhookUI::kAmber,
             ImVec4(0.961f, 0.725f, 0.259f, 0.13f),
-            ImVec4(0.961f, 0.725f, 0.259f, 0.38f),
             ImVec4(0.988f, 0.827f, 0.478f, 1.00f),
             m_colorTextLogger.m_bShowWarnings, "Warnings");
         ImGui::SameLine();
         drawSeverityPill("##SevInfo", infoCount,
-            ImVec4(0.545f, 0.580f, 0.647f, 1.00f),
+            SkyhookUI::kTextMuted,
             ImVec4(1.00f, 1.00f, 1.00f, 0.06f),
-            ImVec4(1.00f, 1.00f, 1.00f, 0.14f),
-            ImVec4(0.900f, 0.920f, 0.950f, 1.00f),
+            SkyhookUI::kTextPrimary,
             m_colorTextLogger.m_bShowInfo, "Info");
 
-        // Compact Filter input
-        ImGui::SameLine(0.0f, 8.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f, 4.0f));
-        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.055f, 0.063f, 0.082f, 1.00f));
-        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.075f, 0.086f, 0.110f, 1.00f));
-        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.095f, 0.106f, 0.137f, 1.00f));
-        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.00f, 1.00f, 1.00f, 0.10f));
-        ImGui::SetNextItemWidth(176.0f);
-        if (ImGui::InputTextWithHint("##ConsoleFilter", ICON_CI_SEARCH "  Filter...",
-            m_colorTextLogger.GetFilter().InputBuf, IM_ARRAYSIZE(m_colorTextLogger.GetFilter().InputBuf)))
+        // Recessed borderless Filter pill
+        ImGui::SameLine(0.0f, 10.0f);
+        if (SkyhookUI::InputTextWithHint("##ConsoleFilter", ICON_CI_SEARCH "  Filter log...",
+            m_colorTextLogger.GetFilter().InputBuf, IM_ARRAYSIZE(m_colorTextLogger.GetFilter().InputBuf),
+            190.0f, m_fadeAlpha))
         {
             m_colorTextLogger.GetFilter().Build();
         }
-        ImGui::PopStyleColor(4);
-        ImGui::PopStyleVar(2);
 
-        // Channel filter chips (All | Server | Client | UI | Steam) when window is wide enough
-        if (ImGui::GetWindowWidth() >= 760.0f)
+        // Sliding Segmented Channel Control (All | Server | Client | UI | Steam)
+        if (ImGui::GetWindowWidth() >= 820.0f)
         {
             ImGui::SameLine(0.0f, 10.0f);
-            static const struct { const char* label; CTextLogger::ChannelFilter filter; } kChannels[] = {
-                { "All##ConChAll", CTextLogger::ChannelFilter::All },
-                { "Server##ConChSV", CTextLogger::ChannelFilter::Server },
-                { "Client##ConChCL", CTextLogger::ChannelFilter::Client },
-                { "UI##ConChUI", CTextLogger::ChannelFilter::UI },
-                { "Steam##ConChST", CTextLogger::ChannelFilter::Steam },
-            };
-
-            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
-            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f, 4.0f));
-            for (int i = 0; i < 5; ++i)
+            static const char* kChLabels[] = { "All", "Server", "Client", "UI", "Steam" };
+            int curCh = static_cast<int>(m_colorTextLogger.m_ChannelFilter);
+            if (SkyhookUI::SegmentedControl("##ConsoleChSeg", kChLabels, 5, &curCh, 275.0f, pillH, m_fadeAlpha, false))
             {
-                if (i > 0) ImGui::SameLine(0.0f, 3.0f);
-                const bool active = (m_colorTextLogger.m_ChannelFilter == kChannels[i].filter);
-                if (active)
-                {
-                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.882f, 0.255f, 0.255f, 0.18f));
-                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.882f, 0.255f, 0.255f, 0.26f));
-                    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.882f, 0.255f, 0.255f, 0.34f));
-                    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.882f, 0.255f, 0.255f, 0.50f));
-                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.96f, 0.98f, 1.00f));
-                }
-                else
-                {
-                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(1.00f, 1.00f, 1.00f, 0.07f));
-                    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(1.00f, 1.00f, 1.00f, 0.12f));
-                    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.545f, 0.580f, 0.647f, 1.00f));
-                }
-                if (ImGui::Button(kChannels[i].label, ImVec2(0.0f, pillH)))
-                {
-                    m_colorTextLogger.m_ChannelFilter = kChannels[i].filter;
-                }
-                ImGui::PopStyleColor(5);
+                m_colorTextLogger.m_ChannelFilter = static_cast<CTextLogger::ChannelFilter>(curCh);
             }
-            ImGui::PopStyleVar(2);
         }
 
-        // Right-aligned ghost icon action buttons
+        // Right-aligned borderless icon actions
         constexpr int kNumIcons = 5;
-        constexpr float kIconBtnW = 26.0f;
-        constexpr float kIconGap = 3.0f;
+        constexpr float kIconBtnW = 28.0f;
+        constexpr float kIconGap = 4.0f;
         const float rightBlockW = kNumIcons * kIconBtnW + (kNumIcons - 1) * kIconGap;
-        const float rightStartX = ImGui::GetWindowWidth() - rightBlockW - 10.0f;
+        const float rightStartX = ImGui::GetWindowWidth() - rightBlockW - 14.0f;
 
-        if (rightStartX > ImGui::GetCursorPosX() + 8.0f)
+        if (rightStartX > ImGui::GetCursorPosX() + 10.0f)
             ImGui::SameLine(rightStartX);
         else
-            ImGui::SameLine(0.0f, 8.0f);
+            ImGui::SameLine(0.0f, 10.0f);
 
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
-
-        auto drawActionIcon = [&](const char* iconId, const char* tooltip, bool highlighted = false) -> bool
+        auto drawIconBtn = [&](const char* iconId, const char* tooltip, bool active = false) -> bool
         {
-            if (highlighted)
-            {
-                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.882f, 0.255f, 0.255f, 0.18f));
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.882f, 0.255f, 0.255f, 0.28f));
-                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.882f, 0.255f, 0.255f, 0.36f));
-                ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.882f, 0.255f, 0.255f, 0.48f));
-                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.96f, 0.98f, 1.00f));
-            }
-            else
-            {
-                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.102f, 0.118f, 0.149f, 0.85f));
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.149f, 0.173f, 0.220f, 1.00f));
-                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.196f, 0.224f, 0.282f, 1.00f));
-                ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.00f, 1.00f, 1.00f, 0.08f));
-                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.65f, 0.69f, 0.76f, 1.00f));
-            }
-            const bool clicked = ImGui::Button(iconId, ImVec2(kIconBtnW, pillH));
-            ImGui::PopStyleColor(5);
+            const bool clicked = SkyhookUI::Button(iconId, ImVec2(kIconBtnW, pillH),
+                active ? SkyhookUI::ButtonStyle::CrimsonSoft : SkyhookUI::ButtonStyle::Ghost, m_fadeAlpha, 6.0f);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s", tooltip);
             return clicked;
         };
 
-        if (drawActionIcon(ICON_CI_GLOBE "##Console_OpenBrowser", "Toggle Server Browser", g_Browser.IsActivated()))
-        {
+        if (drawIconBtn(ICON_CI_GLOBE "##Console_OpenBrowser", "Toggle Server Browser", g_Browser.IsActivated()))
             g_Browser.ToggleActive();
-        }
         ImGui::SameLine(0.0f, kIconGap);
 
-        if (drawActionIcon(ICON_CI_COPY "##Console_Copy", "Copy all logs"))
+        if (drawIconBtn(ICON_CI_COPY "##Console_Copy", "Copy all logs"))
         {
             AUTO_LOCK(m_colorTextLoggerMutex);
             m_colorTextLogger.Copy(true);
         }
         ImGui::SameLine(0.0f, kIconGap);
 
-        if (drawActionIcon(ICON_CI_TRASH "##Console_Clear", "Clear console"))
-        {
+        if (drawIconBtn(ICON_CI_TRASH "##Console_Clear", "Clear console"))
             ClearLog();
-        }
         ImGui::SameLine(0.0f, kIconGap);
 
-        if (drawActionIcon(ICON_CI_ARROW_DOWN "##Console_AutoScroll",
+        if (drawIconBtn(ICON_CI_ARROW_DOWN "##Console_AutoScroll",
             m_colorTextLogger.m_bAutoScroll ? "Auto-scroll: ON" : "Auto-scroll: OFF",
             m_colorTextLogger.m_bAutoScroll))
         {
@@ -420,20 +402,17 @@ bool CConsole::DrawSurface(void)
         }
         ImGui::SameLine(0.0f, kIconGap);
 
-        if (drawActionIcon(ICON_CI_SETTINGS_GEAR "##Console_DrawSurface", "Options & Hotkeys"))
-        {
+        if (drawIconBtn(ICON_CI_SETTINGS_GEAR "##Console_DrawSurface", "Options & Hotkeys"))
             ImGui::OpenPopup("Options##Console_DrawSurface");
-        }
 
-        ImGui::PopStyleVar(2);
         ImGui::PopStyleVar(1); // Inner toolbar ItemSpacing
     }
     ImGui::EndChild();
     ImGui::PopStyleColor(1);
-    ImGui::PopStyleVar(2);
+    ImGui::PopStyleVar(3);
 
     ///////////////////////////////////////////////////////////////////////
-    // Full-Bleed Obsidian Monospace Log Viewport
+    // 3. Full-Bleed Deep Obsidian Monospace Log Viewport
     ///////////////////////////////////////////////////////////////////////
     if (!m_colorTextLogger.IsScrolledToBottom() && m_scrollBackAmount > 0)
     {
@@ -453,9 +432,10 @@ bool CConsole::DrawSurface(void)
         ImGuiWindowFlags_OverlayHorizontalScrollbar;
 
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, m_fadeAlpha);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, isLegacyStyle ? ImVec2{ 1.f, 1.f } : ImVec2{ 10.f, 6.f });
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, isLegacyStyle ? ImVec2{ 1.f, 1.f } : ImVec2{ 14.f, 8.f });
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.047f, 0.051f, 0.063f, 0.99f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.031f, 0.035f, 0.047f, 0.99f));
 
     ImGui::BeginChild(m_loggerLabel, ImVec2(0.0f, -kPromptBarH), ImGuiChildFlags_AlwaysUseWindowPadding, colorLoggerWindowFlags);
 
@@ -470,10 +450,10 @@ bool CConsole::DrawSurface(void)
 
     ImGui::EndChild();
     ImGui::PopStyleColor(1);
-    ImGui::PopStyleVar(3);
+    ImGui::PopStyleVar(4);
 
     ///////////////////////////////////////////////////////////////////////
-    // Ultra-Minimal Single-Line Command Prompt Bar
+    // 4. Sleek Borderless Bottom Command Prompt Bar
     ///////////////////////////////////////////////////////////////////////
     const static int inputTextFieldFlags =
         ImGuiInputTextFlags_EnterReturnsTrue       |
@@ -484,22 +464,16 @@ bool CConsole::DrawSurface(void)
         ImGuiInputTextFlags_CallbackEdit           |
         ImGuiInputTextFlags_AutoCaretEnd;
 
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 5.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 6.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.063f, 0.075f, 0.098f, 1.00f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, SkyhookUI::kHeaderBg);
 
     if (ImGui::BeginChild("##ConsolePromptBar", ImVec2(0.0f, kPromptBarH), ImGuiChildFlags_AlwaysUseWindowPadding,
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
     {
-        // Top hairline divider
-        const ImVec2 pbMin = ImGui::GetWindowPos();
-        ImGui::GetWindowDrawList()->AddLine(
-            pbMin,
-            ImVec2(pbMin.x + ImGui::GetWindowWidth(), pbMin.y),
-            IM_COL32(255, 255, 255, static_cast<int>(m_fadeAlpha * 22.0f)));
-
         // Apex Crimson prompt chevron
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.882f, 0.255f, 0.255f, 1.00f));
+        ImGui::PushStyleColor(ImGuiCol_Text, SkyhookUI::kCrimson);
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(ICON_CI_CHEVRON_RIGHT);
         ImGui::PopStyleColor();
@@ -507,26 +481,22 @@ bool CConsole::DrawSurface(void)
         const bool hasConVarHint = (m_inputTextBuf[0] != '\0' && m_summaryTextBuf[0] == '(');
         const float hintW = hasConVarHint ? (ImGui::CalcTextSize(m_summaryTextBuf).x + 14.0f) : 0.0f;
 
-        ImGui::SameLine(0.0f, 4.0f);
+        ImGui::SameLine(0.0f, 6.0f);
         ImGui::PushFont(monoFont);
         ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f, 4.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f, 5.0f));
         ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
         ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
         ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
         ImGui::PushItemWidth(ImMax(120.0f, ImGui::GetContentRegionAvail().x - hintW));
 
-        if (ImGui::InputTextWithHint("##Console_DrawSurface_Input", "Run a command",
+        if (ImGui::InputTextWithHint("##Console_DrawSurface_Input", "Run a command...",
             m_inputTextBuf, IM_ARRAYSIZE(m_inputTextBuf), inputTextFieldFlags, &TextEditCallbackStub, reinterpret_cast<void*>(this)))
         {
             if (m_suggestPos > ConAutoCompletePos_e::kPark)
-            {
                 HandleSuggest();
-            }
             else
-            {
                 HandleCommand();
-            }
         }
 
         ImGui::PopItemWidth();
@@ -535,9 +505,7 @@ bool CConsole::DrawSurface(void)
         ImGui::PopFont();
 
         if (ImGui::IsKeyPressed(ImGuiKey_Tab))
-        {
             HandleSuggest();
-        }
 
         ImGui::SetItemDefaultFocus();
         if (m_reclaimFocus)
@@ -551,7 +519,7 @@ bool CConsole::DrawSurface(void)
         if (hasConVarHint)
         {
             ImGui::SameLine();
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.48f, 0.55f, 1.00f));
+            ImGui::PushStyleColor(ImGuiCol_Text, SkyhookUI::kTextDim);
             ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted(m_summaryTextBuf);
             ImGui::PopStyleColor();
@@ -559,7 +527,7 @@ bool CConsole::DrawSurface(void)
     }
     ImGui::EndChild();
     ImGui::PopStyleColor(1);
-    ImGui::PopStyleVar(2);
+    ImGui::PopStyleVar(3);
 
     ImGui::PopStyleVar(1); // Outer flush ItemSpacing
 

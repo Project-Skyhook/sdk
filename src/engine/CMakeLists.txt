@@ -184,6 +184,8 @@ add_sources( SOURCE_GROUP "GameUI"
     "${ENGINE_SOURCE_DIR}/gameui/imgui_system.h"
     "${ENGINE_SOURCE_DIR}/gameui/imgui_surface.cpp"
     "${ENGINE_SOURCE_DIR}/gameui/imgui_surface.h"
+    "${ENGINE_SOURCE_DIR}/gameui/skyhook_ui.cpp"
+    "${ENGINE_SOURCE_DIR}/gameui/skyhook_ui.h"
 )
 endif()
 

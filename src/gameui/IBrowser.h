@@ -65,6 +65,7 @@ private:
     ImGuiTextFilter m_serverBrowserTextFilter;
     string m_serverListMessage;
     string m_selectedServerId;
+    int    m_activeTab;  // 0=Browse, 1=Host Match, 2=Match Settings (when live)
     int    m_modeFilter; // 0=All, 1=BR, 2=TDM, 3=Arenas, 4=Firing Range
 
     ////////////////////
