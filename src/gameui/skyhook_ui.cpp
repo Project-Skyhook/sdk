@@ -30,15 +30,15 @@ namespace SkyhookUI
 
         void DrawFocusUnderline(ImDrawList* dl, const ImVec2& rMin, const ImVec2& rMax, ImGuiID id, bool active, float alpha)
         {
-            const float t = AnimFloat(id ^ 0x51A7F0C5u, active ? 1.0f : 0.0f, 16.0f);
+            const float t = AnimFloat(id ^ 0x51A7F0C5u, active ? 1.0f : 0.0f, 18.0f);
             if (t <= 0.01f)
                 return;
             const float midX = (rMin.x + rMax.x) * 0.5f;
-            const float halfW = ((rMax.x - rMin.x) * 0.5f - 6.0f) * t;
+            const float halfW = ((rMax.x - rMin.x) * 0.5f) * t;
             dl->AddRectFilled(
-                ImVec2(midX - halfW, rMax.y - 2.0f),
+                ImVec2(midX - halfW, rMax.y - 1.5f),
                 ImVec2(midX + halfW, rMax.y),
-                ToU32(kCrimson, 0.90f * t * alpha), 1.0f);
+                ToU32(kAccent, 0.85f * t * alpha), 0.0f);
         }
     }
 
@@ -94,7 +94,6 @@ namespace SkyhookUI
         const float pT = AnimFloat(id ^ 0xA11CEu, held ? 1.0f : 0.0f, 22.0f);
 
         ImVec4 baseBg, hoverBg, pressBg, textCol = kTextPrimary;
-        bool useGradient = false;
 
         switch (style)
         {
@@ -102,37 +101,36 @@ namespace SkyhookUI
             baseBg  = kCrimson;
             hoverBg = kCrimsonHover;
             pressBg = kCrimsonDark;
-            useGradient = true;
             break;
         case ButtonStyle::CrimsonSoft:
-            baseBg  = ImVec4(kCrimson.x, kCrimson.y, kCrimson.z, 0.16f);
-            hoverBg = ImVec4(kCrimson.x, kCrimson.y, kCrimson.z, 0.26f);
-            pressBg = ImVec4(kCrimson.x, kCrimson.y, kCrimson.z, 0.34f);
-            textCol = ImVec4(0.98f, 0.90f, 0.90f, 1.00f);
+            // Clean Valve neutral elevated active state (no pink/red SaaS pills)
+            baseBg  = kAccentFill;
+            hoverBg = ImVec4(0.322f, 0.341f, 0.365f, 1.00f);
+            pressBg = ImVec4(0.365f, 0.384f, 0.412f, 1.00f);
+            textCol = kTextPrimary;
             break;
         case ButtonStyle::Danger:
-            baseBg  = ImVec4(0.710f, 0.173f, 0.165f, 1.00f);
-            hoverBg = ImVec4(0.835f, 0.220f, 0.208f, 1.00f);
-            pressBg = ImVec4(0.560f, 0.133f, 0.125f, 1.00f);
-            useGradient = true;
+            baseBg  = ImVec4(0.600f, 0.200f, 0.196f, 1.00f);
+            hoverBg = ImVec4(0.710f, 0.243f, 0.239f, 1.00f);
+            pressBg = ImVec4(0.490f, 0.160f, 0.157f, 1.00f);
             break;
         case ButtonStyle::SuccessSoft:
-            baseBg  = ImVec4(kGreen.x, kGreen.y, kGreen.z, 0.14f);
-            hoverBg = ImVec4(kGreen.x, kGreen.y, kGreen.z, 0.24f);
-            pressBg = ImVec4(kGreen.x, kGreen.y, kGreen.z, 0.32f);
+            baseBg  = ImVec4(0.220f, 0.302f, 0.255f, 1.00f);
+            hoverBg = ImVec4(0.263f, 0.365f, 0.306f, 1.00f);
+            pressBg = ImVec4(0.200f, 0.275f, 0.231f, 1.00f);
             textCol = kGreenSoftText;
             break;
         case ButtonStyle::Ghost:
             baseBg  = ImVec4(1.0f, 1.0f, 1.0f, 0.00f);
-            hoverBg = ImVec4(1.0f, 1.0f, 1.0f, 0.07f);
-            pressBg = ImVec4(1.0f, 1.0f, 1.0f, 0.12f);
+            hoverBg = ImVec4(1.0f, 1.0f, 1.0f, 0.08f);
+            pressBg = ImVec4(1.0f, 1.0f, 1.0f, 0.14f);
             textCol = LerpCol(kTextMuted, kTextPrimary, hT);
             break;
         case ButtonStyle::Neutral:
         default:
-            baseBg  = ImVec4(0.114f, 0.137f, 0.184f, 1.00f); // #1D232F
-            hoverBg = ImVec4(0.153f, 0.184f, 0.247f, 1.00f); // #272F3F
-            pressBg = ImVec4(0.184f, 0.220f, 0.294f, 1.00f);
+            baseBg  = ImVec4(0.208f, 0.220f, 0.235f, 1.00f); // #35383C
+            hoverBg = ImVec4(0.259f, 0.275f, 0.294f, 1.00f); // #42464B
+            pressBg = ImVec4(0.302f, 0.322f, 0.345f, 1.00f); // #4D5258
             break;
         }
 
@@ -142,17 +140,6 @@ namespace SkyhookUI
         if (bg.w > 0.001f)
         {
             dl->AddRectFilled(pos, maxPos, ToU32(bg, alpha), rounding);
-            if (useGradient)
-            {
-                // Subtle top highlight sheen for primary CTAs
-                dl->AddRectFilledMultiColor(
-                    ImVec2(pos.x + 1.0f, pos.y + 1.0f),
-                    ImVec2(maxPos.x - 1.0f, pos.y + size.y * 0.45f),
-                    ToU32(ImVec4(1.0f, 1.0f, 1.0f, 0.10f), alpha),
-                    ToU32(ImVec4(1.0f, 1.0f, 1.0f, 0.10f), alpha),
-                    ToU32(ImVec4(1.0f, 1.0f, 1.0f, 0.00f), alpha),
-                    ToU32(ImVec4(1.0f, 1.0f, 1.0f, 0.00f), alpha));
-            }
         }
 
         DrawTextCentered(dl, pos, maxPos, ToU32(textCol, alpha), label, textEnd);
@@ -170,15 +157,15 @@ namespace SkyhookUI
         ImDrawList* const dl = ImGui::GetWindowDrawList();
         if (hT > 0.01f)
         {
-            dl->AddRectFilled(pos, maxPos, ToU32(ImVec4(kCrimson.x, kCrimson.y, kCrimson.z, 0.22f * hT), alpha), 6.0f);
+            dl->AddRectFilled(pos, maxPos, ToU32(ImVec4(1.0f, 1.0f, 1.0f, 0.12f * hT), alpha), 2.0f);
         }
 
-        const ImVec4 xCol = LerpCol(kTextMuted, ImVec4(1.0f, 0.95f, 0.95f, 1.0f), hT);
+        const ImVec4 xCol = LerpCol(kTextMuted, kTextPrimary, hT);
         const ImVec2 center((pos.x + maxPos.x) * 0.5f, (pos.y + maxPos.y) * 0.5f);
-        const float r = 4.2f;
+        const float r = 3.8f;
         const ImU32 ucol = ToU32(xCol, alpha);
-        dl->AddLine(ImVec2(center.x - r, center.y - r), ImVec2(center.x + r, center.y + r), ucol, 1.5f);
-        dl->AddLine(ImVec2(center.x + r, center.y - r), ImVec2(center.x - r, center.y + r), ucol, 1.5f);
+        dl->AddLine(ImVec2(center.x - r, center.y - r), ImVec2(center.x + r, center.y + r), ucol, 1.35f);
+        dl->AddLine(ImVec2(center.x + r, center.y - r), ImVec2(center.x - r, center.y + r), ucol, 1.35f);
         return clicked;
     }
 
@@ -268,9 +255,9 @@ namespace SkyhookUI
             if (hT > 0.01f && !isActive)
             {
                 dl->AddRectFilled(
-                    ImVec2(pos.x + 2.0f, pos.y + 6.0f),
-                    ImVec2(maxPos.x - 2.0f, maxPos.y - 6.0f),
-                    ToU32(ImVec4(1.0f, 1.0f, 1.0f, 0.05f * hT), alpha), 6.0f);
+                    ImVec2(pos.x, pos.y + 4.0f),
+                    ImVec2(maxPos.x, maxPos.y - 4.0f),
+                    ToU32(ImVec4(1.0f, 1.0f, 1.0f, 0.06f * hT), alpha), 2.0f);
             }
 
             const ImVec4 col = isActive ? kTextPrimary : LerpCol(kTextMuted, kTextPrimary, hT);
@@ -281,22 +268,21 @@ namespace SkyhookUI
             {
                 const float dotCx = contentStartX + 4.0f;
                 const float dotCy = pos.y + height * 0.5f;
-                dl->AddCircleFilled(ImVec2(dotCx, dotCy), 6.5f, ToU32(ImVec4(kGreen.x, kGreen.y, kGreen.z, 0.22f), alpha));
-                dl->AddCircleFilled(ImVec2(dotCx, dotCy), 3.5f, ToU32(kGreen, alpha));
+                dl->AddCircleFilled(ImVec2(dotCx, dotCy), 3.2f, ToU32(kGreen, alpha));
             }
 
             dl->AddText(ImVec2(floorf(contentStartX + dotExtra), textY), ToU32(col, alpha), labels[i], textEnd);
         }
 
-        // Smooth sliding crimson bottom indicator bar
-        const float curX = AnimFloat(stripId ^ 0x11u, targetX, 18.0f);
-        const float curW = AnimFloat(stripId ^ 0x22u, targetW, 18.0f);
+        // Crisp CS2-style white-silver sliding bottom indicator bar
+        const float curX = AnimFloat(stripId ^ 0x11u, targetX, 20.0f);
+        const float curW = AnimFloat(stripId ^ 0x22u, targetW, 20.0f);
         if (curW > 2.0f)
         {
             dl->AddRectFilled(
-                ImVec2(curX, stripY - 2.5f),
+                ImVec2(curX, stripY - 2.0f),
                 ImVec2(curX + curW, stripY),
-                ToU32(kCrimson, alpha), 1.5f);
+                ToU32(kAccent, alpha), 0.0f);
         }
 
         ImGui::PopID();
@@ -319,24 +305,24 @@ namespace SkyhookUI
         const ImVec2 maxPos(pos.x + width, pos.y + height);
         ImDrawList* const dl = ImGui::GetWindowDrawList();
 
-        // Single recessed track (no borders between items!)
-        dl->AddRectFilled(pos, maxPos, ToU32(kRecessedBg, alpha), 7.0f);
+        // Single recessed neutral track (crisp 2px CS2 geometry)
+        dl->AddRectFilled(pos, maxPos, ToU32(kRecessedBg, alpha), 2.0f);
 
-        constexpr float inset = 3.0f;
+        constexpr float inset = 2.0f;
         const float innerW = width - inset * 2.0f;
         const float segW = innerW / static_cast<float>(count);
 
-        // Smooth sliding active pill
+        // Smooth sliding neutral active bar
         const ImGuiID slideId = ImGui::GetID("##SegSlide");
         const float targetIdx = static_cast<float>(*currentIdx);
-        const float animIdx = AnimFloat(slideId, targetIdx, 18.0f);
+        const float animIdx = AnimFloat(slideId, targetIdx, 20.0f);
 
         const ImVec2 pillMin(pos.x + inset + animIdx * segW, pos.y + inset);
         const ImVec2 pillMax(pillMin.x + segW, maxPos.y - inset);
         const ImVec4 pillCol = solidCrimson
-            ? kCrimson
-            : ImVec4(kCrimson.x, kCrimson.y, kCrimson.z, 0.22f);
-        dl->AddRectFilled(pillMin, pillMax, ToU32(pillCol, alpha), 5.0f);
+            ? ImVec4(0.325f, 0.345f, 0.369f, 1.00f)
+            : kAccentFill;
+        dl->AddRectFilled(pillMin, pillMax, ToU32(pillCol, alpha), 2.0f);
 
         bool changed = false;
         for (int i = 0; i < count; ++i)
@@ -361,7 +347,7 @@ namespace SkyhookUI
 
             if (!selected && hT > 0.01f)
             {
-                dl->AddRectFilled(sMin, sMax, ToU32(ImVec4(1.0f, 1.0f, 1.0f, 0.05f * hT), alpha), 5.0f);
+                dl->AddRectFilled(sMin, sMax, ToU32(ImVec4(1.0f, 1.0f, 1.0f, 0.06f * hT), alpha), 2.0f);
             }
 
             const ImVec4 tCol = selected ? kTextPrimary : LerpCol(kTextMuted, kTextPrimary, hT);
@@ -414,32 +400,28 @@ namespace SkyhookUI
 
         ImDrawList* const dl = ImGui::GetWindowDrawList();
 
-        // Recessed track
+        // Recessed neutral track
         dl->AddRectFilled(
             ImVec2(trackX0, midY - trackH * 0.5f),
             ImVec2(trackX1, midY + trackH * 0.5f),
-            ToU32(ImVec4(0.145f, 0.173f, 0.224f, 1.00f), alpha), trackH * 0.5f);
+            ToU32(kRecessedBg, alpha), 2.0f);
 
-        // Filled crimson progress bar
+        // Filled clean silver-white progress bar
         if (knobX > trackX0 + 1.0f)
         {
             dl->AddRectFilled(
                 ImVec2(trackX0, midY - trackH * 0.5f),
                 ImVec2(knobX, midY + trackH * 0.5f),
-                ToU32(kCrimson, alpha), trackH * 0.5f);
+                ToU32(ImVec4(0.760f, 0.780f, 0.804f, 1.00f), alpha), 2.0f);
         }
 
-        // Animated soft halo on hover/drag
-        if (focusT > 0.01f)
-        {
-            dl->AddCircleFilled(ImVec2(knobX, midY), 7.5f + 4.5f * focusT,
-                ToU32(ImVec4(kCrimson.x, kCrimson.y, kCrimson.z, 0.24f * focusT), alpha));
-        }
-
-        // Crisp circular knob (crimson ring + bright inner core)
-        const float knobR = 6.2f + 0.8f * focusT;
-        dl->AddCircleFilled(ImVec2(knobX, midY), knobR, ToU32(kCrimson, alpha));
-        dl->AddCircleFilled(ImVec2(knobX, midY), knobR - 2.3f, ToU32(kTextPrimary, alpha));
+        // Crisp tactical square-rounded thumb (CS2 Panorama style)
+        const float kw = 5.5f + 0.5f * focusT;
+        const float kh = 7.5f + 0.5f * focusT;
+        dl->AddRectFilled(
+            ImVec2(knobX - kw, midY - kh),
+            ImVec2(knobX + kw, midY + kh),
+            ToU32(LerpCol(kAccent, ImVec4(1.0f, 1.0f, 1.0f, 1.0f), focusT), alpha), 2.0f);
 
         return changed;
     }
@@ -495,8 +477,8 @@ namespace SkyhookUI
         const float onT = AnimFloat(wid ^ 0x5017C4u, *value ? 1.0f : 0.0f, 16.0f);
 
         ImDrawList* const dl = ImGui::GetWindowDrawList();
-        const ImVec4 rowBg = LerpCol(kRecessedBg, kRecessedHover, hT);
-        dl->AddRectFilled(pos, maxPos, ToU32(rowBg, alpha), 7.0f);
+        const ImVec4 rowBg = LerpCol(ImVec4(0.133f, 0.141f, 0.153f, 1.00f), ImVec4(0.184f, 0.196f, 0.212f, 1.00f), hT);
+        dl->AddRectFilled(pos, maxPos, ToU32(rowBg, alpha), 2.0f);
 
         const ImVec2 lblSz = ImGui::CalcTextSize(label);
         const float textY = floorf(pos.y + (h - lblSz.y) * 0.5f);
@@ -507,23 +489,24 @@ namespace SkyhookUI
             dl->AddText(ImVec2(pos.x + 12.0f + lblSz.x + 6.0f, textY), ToU32(kTextDim, alpha), sublabel);
         }
 
-        // Smoothly animated 36x20 pill toggle (zero border)
-        constexpr float swW = 36.0f;
-        constexpr float swH = 20.0f;
+        // Clean Source 2 style toggle switch (neutral charcoal -> muted green/silver)
+        constexpr float swW = 34.0f;
+        constexpr float swH = 18.0f;
         const ImVec2 swMin(maxPos.x - swW - 12.0f, pos.y + (h - swH) * 0.5f);
         const ImVec2 swMax(swMin.x + swW, swMin.y + swH);
 
-        const ImVec4 trackOff(0.145f, 0.173f, 0.224f, 1.00f);
-        const ImVec4 trackOn(kCrimson.x, kCrimson.y, kCrimson.z, 0.88f);
-        dl->AddRectFilled(swMin, swMax, ToU32(LerpCol(trackOff, trackOn, onT), alpha), swH * 0.5f);
+        const ImVec4 trackOff(0.220f, 0.231f, 0.247f, 1.00f);
+        const ImVec4 trackOn(0.322f, 0.620f, 0.435f, 1.00f);
+        dl->AddRectFilled(swMin, swMax, ToU32(LerpCol(trackOff, trackOn, onT), alpha), 2.0f);
 
-        const float knobR = 7.0f;
-        const float xOff = swMin.x + 3.0f + knobR;
-        const float xOn  = swMax.x - 3.0f - knobR;
-        const float knobX = xOff + (xOn - xOff) * onT;
-        const float knobY = swMin.y + swH * 0.5f;
-        const ImVec4 knobCol = LerpCol(ImVec4(0.68f, 0.72f, 0.79f, 1.0f), ImVec4(1.0f, 1.0f, 1.0f, 1.0f), onT);
-        dl->AddCircleFilled(ImVec2(knobX, knobY), knobR, ToU32(knobCol, alpha));
+        constexpr float knobW = 12.0f;
+        constexpr float knobH = 12.0f;
+        const float xOff = swMin.x + 3.0f;
+        const float xOn  = swMax.x - 3.0f - knobW;
+        const float kx = xOff + (xOn - xOff) * onT;
+        const float ky = swMin.y + 3.0f;
+        const ImVec4 knobCol = LerpCol(ImVec4(0.68f, 0.70f, 0.73f, 1.0f), ImVec4(0.96f, 0.97f, 0.98f, 1.0f), onT);
+        dl->AddRectFilled(ImVec2(kx, ky), ImVec2(kx + knobW, ky + knobH), ToU32(knobCol, alpha), 1.5f);
 
         return changed;
     }
@@ -550,7 +533,7 @@ namespace SkyhookUI
 
         ImDrawList* const dl = ImGui::GetWindowDrawList();
         const ImVec4 bg = LerpCol(kRecessedBg, kRecessedHover, hT);
-        dl->AddRectFilled(pos, maxPos, ToU32(bg, alpha), 6.0f);
+        dl->AddRectFilled(pos, maxPos, ToU32(bg, alpha), 2.0f);
         DrawFocusUnderline(dl, pos, maxPos, wid, popupOpen, alpha);
 
         // Clipped preview text
@@ -562,17 +545,17 @@ namespace SkyhookUI
         dl->AddText(textPos, ToU32(kTextPrimary, alpha), previewValue);
         dl->PopClipRect();
 
-        // Thin clean Codicon chevron (no ugly ImGui arrow box!)
+        // Thin clean Codicon chevron
         const char* chev = popupOpen ? ICON_CI_CHEVRON_UP : ICON_CI_CHEVRON_DOWN;
         const ImVec2 chevSz = ImGui::CalcTextSize(chev);
         dl->AddText(
             ImVec2(maxPos.x - chevSz.x - 10.0f, floorf(pos.y + (h - chevSz.y) * 0.5f)),
             ToU32(LerpCol(kTextDim, kTextPrimary, hT), alpha), chev);
 
-        ImGui::SetNextWindowPos(ImVec2(pos.x, maxPos.y + 4.0f));
+        ImGui::SetNextWindowPos(ImVec2(pos.x, maxPos.y + 2.0f));
         ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.0f), ImVec2(ImMax(width, 280.0f), 260.0f));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 6.0f));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(4.0f, 4.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 2.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
         ImGui::PushStyleColor(ImGuiCol_PopupBg, ToU32(kPopupBg, alpha));
 
@@ -599,18 +582,18 @@ namespace SkyhookUI
         ImDrawList* const dl = ImGui::GetWindowDrawList();
         if (selected)
         {
-            dl->AddRectFilled(pos, maxPos, ToU32(ImVec4(kCrimson.x, kCrimson.y, kCrimson.z, 0.18f), alpha), 5.0f);
-            dl->AddCircleFilled(ImVec2(pos.x + 10.0f, pos.y + h * 0.5f), 3.0f, ToU32(kCrimson, alpha));
+            dl->AddRectFilled(pos, maxPos, ToU32(ImVec4(1.0f, 1.0f, 1.0f, 0.14f), alpha), 2.0f);
+            dl->AddRectFilled(ImVec2(pos.x, pos.y + 4.0f), ImVec2(pos.x + 2.0f, maxPos.y - 4.0f), ToU32(kAccent, alpha), 0.0f);
         }
         else if (hT > 0.01f)
         {
-            dl->AddRectFilled(pos, maxPos, ToU32(ImVec4(1.0f, 1.0f, 1.0f, 0.06f * hT), alpha), 5.0f);
+            dl->AddRectFilled(pos, maxPos, ToU32(ImVec4(1.0f, 1.0f, 1.0f, 0.08f * hT), alpha), 2.0f);
         }
 
         const char* textEnd = FindDisplayEnd(label);
         const ImVec2 textSz = ImGui::CalcTextSize(label, textEnd, false);
         const ImVec4 tCol = selected ? kTextPrimary : LerpCol(kTextMuted, kTextPrimary, hT);
-        dl->AddText(ImVec2(pos.x + 20.0f, floorf(pos.y + (h - textSz.y) * 0.5f)), ToU32(tCol, alpha), label, textEnd);
+        dl->AddText(ImVec2(pos.x + 12.0f, floorf(pos.y + (h - textSz.y) * 0.5f)), ToU32(tCol, alpha), label, textEnd);
 
         if (clicked)
             ImGui::CloseCurrentPopup();
@@ -626,9 +609,9 @@ namespace SkyhookUI
 
     bool InputTextWithHint(const char* id, const char* hint, char* buf, size_t bufSize, float width, float alpha, ImGuiInputTextFlags flags)
     {
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 2.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(11.0f, 7.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 6.0f));
         ImGui::PushStyleColor(ImGuiCol_FrameBg, kRecessedBg);
         ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, kRecessedHover);
         ImGui::PushStyleColor(ImGuiCol_FrameBgActive, kRecessedHover);
@@ -644,9 +627,9 @@ namespace SkyhookUI
 
     bool InputTextWithHint(const char* id, const char* hint, std::string* str, float width, float alpha, ImGuiInputTextFlags flags)
     {
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 2.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(11.0f, 7.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 6.0f));
         ImGui::PushStyleColor(ImGuiCol_FrameBg, kRecessedBg);
         ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, kRecessedHover);
         ImGui::PushStyleColor(ImGuiCol_FrameBgActive, kRecessedHover);
@@ -667,19 +650,19 @@ namespace SkyhookUI
         ImDrawList* const dl = ImGui::GetWindowDrawList();
 
         dl->AddRectFilled(pos, ImVec2(pos.x + width, pos.y + height),
-            ToU32(ImVec4(1.0f, 1.0f, 1.0f, 0.08f), alpha), height * 0.5f);
+            ToU32(ImVec4(1.0f, 1.0f, 1.0f, 0.10f), alpha), 1.5f);
         if (frac > 0.0f)
         {
-            const ImVec4 fill = isFull ? ImVec4(0.941f, 0.267f, 0.220f, 1.0f) : kCrimson;
+            const ImVec4 fill = isFull ? kCrimson : kAccent;
             dl->AddRectFilled(pos, ImVec2(pos.x + ImMax(height, width * frac), pos.y + height),
-                ToU32(fill, alpha), height * 0.5f);
+                ToU32(fill, alpha), 1.5f);
         }
     }
 
     bool BeginCard(const char* id, const ImVec2& size, float alpha, ImVec2 padding, ImVec4 bg)
     {
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(bg.x, bg.y, bg.z, bg.w * alpha));
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 8.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 3.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 0.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, padding);
         return ImGui::BeginChild(id, size, ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);

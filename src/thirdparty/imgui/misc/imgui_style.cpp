@@ -70,70 +70,70 @@ void ImGui_SetStyle(const ImGuiStyle_t imguiStyle)
 	case ImGuiStyle_t::MODERN:
 	default:
 	{
-		// Skyhook Borderless Tonal Elevation / Apex Crimson Theme (Zero Hard Lines)
-		colors[ImGuiCol_Text]                   = ImVec4(0.941f, 0.953f, 0.973f, 1.00f);
-		colors[ImGuiCol_TextDisabled]           = ImVec4(0.557f, 0.600f, 0.678f, 1.00f);
-		colors[ImGuiCol_TextSelectedBg]         = ImVec4(0.882f, 0.255f, 0.255f, 0.30f);
+		// Skyhook CS2 / Source 2 Panorama Matte Neutral Charcoal-Grey Theme (Zero Hard Lines)
+		colors[ImGuiCol_Text]                   = ImVec4(0.910f, 0.918f, 0.925f, 1.00f);
+		colors[ImGuiCol_TextDisabled]           = ImVec4(0.560f, 0.580f, 0.604f, 1.00f);
+		colors[ImGuiCol_TextSelectedBg]         = ImVec4(0.480f, 0.510f, 0.550f, 0.40f);
 
-		colors[ImGuiCol_WindowBg]               = ImVec4(0.043f, 0.051f, 0.067f, 1.00f);
-		colors[ImGuiCol_ChildBg]                = ImVec4(0.075f, 0.090f, 0.122f, 1.00f);
-		colors[ImGuiCol_PopupBg]                = ImVec4(0.086f, 0.106f, 0.145f, 1.00f);
+		colors[ImGuiCol_WindowBg]               = ImVec4(0.129f, 0.137f, 0.145f, 1.00f); // #212325
+		colors[ImGuiCol_ChildBg]                = ImVec4(0.165f, 0.173f, 0.184f, 1.00f); // #2A2C2F
+		colors[ImGuiCol_PopupBg]                = ImVec4(0.208f, 0.220f, 0.235f, 0.99f); // #35383C
 
 		// Zero hard borders anywhere
 		colors[ImGuiCol_Border]                 = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
 		colors[ImGuiCol_BorderShadow]           = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
 
-		colors[ImGuiCol_FrameBg]                = ImVec4(0.039f, 0.047f, 0.067f, 1.00f);
-		colors[ImGuiCol_FrameBgHovered]         = ImVec4(0.059f, 0.071f, 0.098f, 1.00f);
-		colors[ImGuiCol_FrameBgActive]          = ImVec4(0.075f, 0.090f, 0.125f, 1.00f);
+		colors[ImGuiCol_FrameBg]                = ImVec4(0.090f, 0.098f, 0.106f, 1.00f); // #17191B
+		colors[ImGuiCol_FrameBgHovered]         = ImVec4(0.118f, 0.125f, 0.137f, 1.00f); // #1E2023
+		colors[ImGuiCol_FrameBgActive]          = ImVec4(0.145f, 0.153f, 0.165f, 1.00f);
 
-		colors[ImGuiCol_TitleBg]                = ImVec4(0.055f, 0.067f, 0.090f, 1.00f);
-		colors[ImGuiCol_TitleBgActive]          = ImVec4(0.055f, 0.067f, 0.090f, 1.00f);
-		colors[ImGuiCol_TitleBgCollapsed]       = ImVec4(0.055f, 0.067f, 0.090f, 0.90f);
-		colors[ImGuiCol_MenuBarBg]              = ImVec4(0.055f, 0.067f, 0.090f, 1.00f);
+		colors[ImGuiCol_TitleBg]                = ImVec4(0.220f, 0.227f, 0.239f, 1.00f); // #383A3D
+		colors[ImGuiCol_TitleBgActive]          = ImVec4(0.220f, 0.227f, 0.239f, 1.00f);
+		colors[ImGuiCol_TitleBgCollapsed]       = ImVec4(0.220f, 0.227f, 0.239f, 0.92f);
+		colors[ImGuiCol_MenuBarBg]              = ImVec4(0.220f, 0.227f, 0.239f, 1.00f);
 
 		colors[ImGuiCol_ScrollbarBg]            = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
-		colors[ImGuiCol_ScrollbarGrab]          = ImVec4(1.00f, 1.00f, 1.00f, 0.14f);
-		colors[ImGuiCol_ScrollbarGrabHovered]   = ImVec4(1.00f, 1.00f, 1.00f, 0.24f);
-		colors[ImGuiCol_ScrollbarGrabActive]    = ImVec4(0.882f, 0.255f, 0.255f, 0.85f);
+		colors[ImGuiCol_ScrollbarGrab]          = ImVec4(1.00f, 1.00f, 1.00f, 0.22f);
+		colors[ImGuiCol_ScrollbarGrabHovered]   = ImVec4(1.00f, 1.00f, 1.00f, 0.34f);
+		colors[ImGuiCol_ScrollbarGrabActive]    = ImVec4(1.00f, 1.00f, 1.00f, 0.48f);
 
-		colors[ImGuiCol_CheckMark]              = ImVec4(0.949f, 0.329f, 0.329f, 1.00f);
-		colors[ImGuiCol_CheckboxSelectedBg]     = ImVec4(0.882f, 0.255f, 0.255f, 0.20f);
-		colors[ImGuiCol_SliderGrab]             = ImVec4(0.882f, 0.255f, 0.255f, 1.00f);
-		colors[ImGuiCol_SliderGrabActive]       = ImVec4(0.949f, 0.329f, 0.329f, 1.00f);
+		colors[ImGuiCol_CheckMark]              = ImVec4(0.910f, 0.918f, 0.925f, 1.00f);
+		colors[ImGuiCol_CheckboxSelectedBg]     = ImVec4(1.00f, 1.00f, 1.00f, 0.14f);
+		colors[ImGuiCol_SliderGrab]             = ImVec4(0.840f, 0.855f, 0.870f, 1.00f);
+		colors[ImGuiCol_SliderGrabActive]       = ImVec4(0.960f, 0.970f, 0.980f, 1.00f);
 
-		colors[ImGuiCol_Button]                 = ImVec4(0.114f, 0.137f, 0.184f, 1.00f);
-		colors[ImGuiCol_ButtonHovered]          = ImVec4(0.153f, 0.184f, 0.247f, 1.00f);
-		colors[ImGuiCol_ButtonActive]           = ImVec4(0.184f, 0.220f, 0.294f, 1.00f);
+		colors[ImGuiCol_Button]                 = ImVec4(0.208f, 0.220f, 0.235f, 1.00f); // #35383C
+		colors[ImGuiCol_ButtonHovered]          = ImVec4(0.259f, 0.275f, 0.294f, 1.00f); // #42464B
+		colors[ImGuiCol_ButtonActive]           = ImVec4(0.302f, 0.322f, 0.345f, 1.00f); // #4D5258
 
-		colors[ImGuiCol_Header]                 = ImVec4(0.882f, 0.255f, 0.255f, 0.16f);
-		colors[ImGuiCol_HeaderHovered]          = ImVec4(1.00f, 1.00f, 1.00f, 0.06f);
-		colors[ImGuiCol_HeaderActive]           = ImVec4(0.882f, 0.255f, 0.255f, 0.26f);
+		colors[ImGuiCol_Header]                 = ImVec4(1.00f, 1.00f, 1.00f, 0.12f);
+		colors[ImGuiCol_HeaderHovered]          = ImVec4(1.00f, 1.00f, 1.00f, 0.08f);
+		colors[ImGuiCol_HeaderActive]           = ImVec4(1.00f, 1.00f, 1.00f, 0.18f);
 
-		colors[ImGuiCol_Separator]              = ImVec4(1.00f, 1.00f, 1.00f, 0.05f);
-		colors[ImGuiCol_SeparatorHovered]       = ImVec4(0.882f, 0.255f, 0.255f, 0.45f);
-		colors[ImGuiCol_SeparatorActive]        = ImVec4(0.882f, 0.255f, 0.255f, 0.80f);
+		colors[ImGuiCol_Separator]              = ImVec4(1.00f, 1.00f, 1.00f, 0.07f);
+		colors[ImGuiCol_SeparatorHovered]       = ImVec4(1.00f, 1.00f, 1.00f, 0.20f);
+		colors[ImGuiCol_SeparatorActive]        = ImVec4(1.00f, 1.00f, 1.00f, 0.35f);
 
 		colors[ImGuiCol_ResizeGrip]             = ImVec4(1.00f, 1.00f, 1.00f, 0.00f);
-		colors[ImGuiCol_ResizeGripHovered]      = ImVec4(0.882f, 0.255f, 0.255f, 0.45f);
-		colors[ImGuiCol_ResizeGripActive]       = ImVec4(0.882f, 0.255f, 0.255f, 0.80f);
+		colors[ImGuiCol_ResizeGripHovered]      = ImVec4(1.00f, 1.00f, 1.00f, 0.25f);
+		colors[ImGuiCol_ResizeGripActive]       = ImVec4(1.00f, 1.00f, 1.00f, 0.45f);
 
-		colors[ImGuiCol_Tab]                    = ImVec4(0.055f, 0.067f, 0.090f, 1.00f);
-		colors[ImGuiCol_TabHovered]             = ImVec4(0.114f, 0.137f, 0.184f, 1.00f);
-		colors[ImGuiCol_TabActive]              = ImVec4(0.114f, 0.137f, 0.184f, 1.00f);
-		colors[ImGuiCol_TabUnfocused]           = ImVec4(0.055f, 0.067f, 0.090f, 1.00f);
-		colors[ImGuiCol_TabUnfocusedActive]     = ImVec4(0.094f, 0.114f, 0.153f, 1.00f);
+		colors[ImGuiCol_Tab]                    = ImVec4(0.165f, 0.173f, 0.184f, 1.00f);
+		colors[ImGuiCol_TabHovered]             = ImVec4(0.259f, 0.275f, 0.294f, 1.00f);
+		colors[ImGuiCol_TabActive]              = ImVec4(0.259f, 0.275f, 0.294f, 1.00f);
+		colors[ImGuiCol_TabUnfocused]           = ImVec4(0.165f, 0.173f, 0.184f, 1.00f);
+		colors[ImGuiCol_TabUnfocusedActive]     = ImVec4(0.220f, 0.227f, 0.239f, 1.00f);
 
-		colors[ImGuiCol_TableHeaderBg]          = ImVec4(0.059f, 0.071f, 0.098f, 1.00f);
+		colors[ImGuiCol_TableHeaderBg]          = ImVec4(0.176f, 0.188f, 0.200f, 1.00f); // #2D3033
 		colors[ImGuiCol_TableBorderStrong]      = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
-		colors[ImGuiCol_TableBorderLight]       = ImVec4(1.00f, 1.00f, 1.00f, 0.04f);
+		colors[ImGuiCol_TableBorderLight]       = ImVec4(1.00f, 1.00f, 1.00f, 0.05f);
 		colors[ImGuiCol_TableRowBg]             = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
-		colors[ImGuiCol_TableRowBgAlt]          = ImVec4(1.00f, 1.00f, 1.00f, 0.015f);
+		colors[ImGuiCol_TableRowBgAlt]          = ImVec4(1.00f, 1.00f, 1.00f, 0.020f);
 
-		colors[ImGuiCol_NavHighlight]           = ImVec4(0.882f, 0.255f, 0.255f, 0.70f);
-		colors[ImGuiCol_ModalWindowDimBg]       = ImVec4(0.02f, 0.02f, 0.03f, 0.65f);
+		colors[ImGuiCol_NavHighlight]           = ImVec4(0.863f, 0.875f, 0.890f, 0.60f);
+		colors[ImGuiCol_ModalWindowDimBg]       = ImVec4(0.02f, 0.02f, 0.02f, 0.55f);
 
-		// Zero hard borders on windows, frames, cards, popups, tabs
+		// Zero hard borders; crisp Source 2 / CS2 subtle 2-3px corner geometry
 		style.WindowBorderSize   = 0.0f;
 		style.FrameBorderSize    = 0.0f;
 		style.ChildBorderSize    = 0.0f;
@@ -141,20 +141,20 @@ void ImGui_SetStyle(const ImGuiStyle_t imguiStyle)
 		style.TabBorderSize      = 0.0f;
 		style.TabBarBorderSize   = 0.0f;
 
-		style.WindowRounding     = 10.0f;
-		style.ChildRounding      = 8.0f;
-		style.FrameRounding      = 6.0f;
-		style.PopupRounding      = 8.0f;
-		style.ScrollbarRounding  = 6.0f;
-		style.GrabRounding       = 6.0f;
-		style.TabRounding        = 6.0f;
+		style.WindowRounding     = 3.0f;
+		style.ChildRounding      = 3.0f;
+		style.FrameRounding      = 2.0f;
+		style.PopupRounding      = 2.0f;
+		style.ScrollbarRounding  = 2.0f;
+		style.GrabRounding       = 2.0f;
+		style.TabRounding        = 2.0f;
 
 		style.WindowPadding      = ImVec2(0.0f, 0.0f);
-		style.FramePadding       = ImVec2(10.0f, 7.0f);
+		style.FramePadding       = ImVec2(10.0f, 6.0f);
 		style.ItemSpacing        = ImVec2(8.0f, 8.0f);
 		style.ItemInnerSpacing   = ImVec2(6.0f, 4.0f);
-		style.CellPadding        = ImVec2(10.0f, 7.0f);
-		style.ScrollbarSize      = 7.0f;
+		style.CellPadding        = ImVec2(10.0f, 6.0f);
+		style.ScrollbarSize      = 8.0f;
 		style.GrabMinSize        = 12.0f;
 		style.WindowTitleAlign   = ImVec2(0.0f, 0.5f);
 		style.WindowMenuButtonPosition = ImGuiDir_None;

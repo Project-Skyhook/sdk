@@ -84,7 +84,7 @@ namespace
     void DrawSectionTitle(const char* icon, const char* title, const char* rightHint)
     {
         ImGui::PushFont(ImguiSystem()->GetBoldFont());
-        ImGui::TextColored(SkyhookUI::kCrimson, "%s", icon);
+        ImGui::TextColored(SkyhookUI::kTextMuted, "%s", icon);
         ImGui::SameLine(0.0f, 7.0f);
         ImGui::TextColored(SkyhookUI::kTextPrimary, "%s", title);
         ImGui::PopFont();
@@ -275,11 +275,11 @@ bool CBrowser::DrawSurface(void)
     if (m_activeTab > maxTab)
         m_activeTab = isLiveHostMatch ? 2 : 1;
 
-    constexpr float kHeaderH = 50.0f;
+    constexpr float kHeaderH = 42.0f;
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
 
     // =========================================================================
-    // 1. Single Unified 50px Integrated Header (Transparent ChildBg + Top-Rounded Fill)
+    // 1. CS2 Matte Grey Integrated Header (Uppercase Title + Flat Tabs + Close)
     // =========================================================================
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
@@ -296,35 +296,28 @@ bool CBrowser::DrawSurface(void)
         dl->AddRectFilled(hMin, hMax, SkyhookUI::ToU32(SkyhookUI::kHeaderBg, m_fadeAlpha), winRounding, ImDrawFlags_RoundCornersTop);
         bool anyHeaderHovered = false;
 
-        // Brand Mark: Rounded crimson SH badge + bold "Skyhook"
-        const ImVec2 badgeMin(hMin.x + 16.0f, hMin.y + 12.0f);
-        const ImVec2 badgeMax(badgeMin.x + 26.0f, badgeMin.y + 26.0f);
-        dl->AddRectFilled(badgeMin, badgeMax, SkyhookUI::ToU32(SkyhookUI::kCrimson, m_fadeAlpha), 6.0f);
-
+        // Clean CS2 uppercase tracked title (no red app icon badge)
         ImGui::PushFont(ImguiSystem()->GetBoldFont());
-        const ImVec2 shSz = ImGui::CalcTextSize("SH");
-        dl->AddText(ImVec2(floorf(badgeMin.x + (26.0f - shSz.x) * 0.5f), floorf(badgeMin.y + (26.0f - shSz.y) * 0.5f)),
-            SkyhookUI::ToU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f), m_fadeAlpha), "SH");
-
-        const ImVec2 brandSz = ImGui::CalcTextSize("Skyhook");
-        dl->AddText(ImVec2(badgeMax.x + 10.0f, floorf(hMin.y + (kHeaderH - brandSz.y) * 0.5f)),
-            SkyhookUI::ToU32(SkyhookUI::kTextPrimary, m_fadeAlpha), "Skyhook");
+        const char* brandTxt = "S K Y H O O K";
+        const ImVec2 brandSz = ImGui::CalcTextSize(brandTxt);
+        dl->AddText(ImVec2(hMin.x + 14.0f, floorf(hMin.y + (kHeaderH - brandSz.y) * 0.5f)),
+            SkyhookUI::ToU32(SkyhookUI::kTextPrimary, m_fadeAlpha), brandTxt);
         ImGui::PopFont();
 
-        // Integrated Animated Underline TabStrip right inside the header!
+        // Integrated Sliding Underline TabStrip
         char browseLbl[48];
-        V_snprintf(browseLbl, sizeof(browseLbl), ICON_CI_GLOBE "  Browse (%zu)", serverCount);
+        V_snprintf(browseLbl, sizeof(browseLbl), "BROWSE (%zu)", serverCount);
 
         const char* tabLabels[3];
         int tabCount = 0;
         int liveDotIdx = -1;
         tabLabels[tabCount++] = browseLbl;
 #ifndef CLIENT_DLL
-        tabLabels[tabCount++] = ICON_CI_SERVER_ENVIRONMENT "  Host Match";
+        tabLabels[tabCount++] = "HOST MATCH";
         if (isLiveHostMatch)
         {
             liveDotIdx = tabCount;
-            tabLabels[tabCount++] = "Match Settings";
+            tabLabels[tabCount++] = "MATCH SETTINGS";
         }
 #endif
 
@@ -333,31 +326,28 @@ bool CBrowser::DrawSurface(void)
         if (ImGui::IsMouseHoveringRect(ImVec2(hMin.x + 140.0f, hMin.y), ImVec2(hMin.x + 560.0f, hMax.y)))
             anyHeaderHovered = true;
 
-        // Right cluster: Live SDR Pill + Console button + Close button
+        // Right cluster: understated plain-text SDR status + flat Console button + Close
         const bool steamReady = SteamPlatform::IsInitialized();
         const char* sdrLabel = steamReady ? "Steam SDR Ready" : "Steam Offline";
         const ImVec4 sdrDotCol = steamReady ? SkyhookUI::kGreen : SkyhookUI::kAmber;
         const ImVec2 sdrTextSz = ImGui::CalcTextSize(sdrLabel);
-        const float sdrPillW = sdrTextSz.x + 30.0f;
-        const float consoleBtnW = 92.0f;
-        const float closeBtnSz = 28.0f;
+        const float sdrW = sdrTextSz.x + 16.0f;
+        const float consoleBtnW = 86.0f;
+        const float closeBtnSz = 26.0f;
 
-        const float rightEnd = ImGui::GetWindowWidth() - 14.0f;
+        const float rightEnd = ImGui::GetWindowWidth() - 10.0f;
         const float closeX = rightEnd - closeBtnSz;
         const float consoleX = closeX - 8.0f - consoleBtnW;
-        const float sdrX = consoleX - 10.0f - sdrPillW;
+        const float sdrX = consoleX - 14.0f - sdrW;
 
         if (sdrX > 490.0f)
         {
-            const ImVec2 pillMin(hMin.x + sdrX, hMin.y + 11.0f);
-            const ImVec2 pillMax(pillMin.x + sdrPillW, hMin.y + 39.0f);
-            dl->AddRectFilled(pillMin, pillMax, SkyhookUI::ToU32(SkyhookUI::kRecessedBg, m_fadeAlpha), 14.0f);
-            dl->AddCircleFilled(ImVec2(pillMin.x + 12.0f, hMin.y + kHeaderH * 0.5f), 3.8f, SkyhookUI::ToU32(sdrDotCol, m_fadeAlpha));
-            dl->AddText(ImVec2(pillMin.x + 21.0f, floorf(hMin.y + (kHeaderH - sdrTextSz.y) * 0.5f)),
+            dl->AddCircleFilled(ImVec2(hMin.x + sdrX + 4.0f, hMin.y + kHeaderH * 0.5f), 3.0f, SkyhookUI::ToU32(sdrDotCol, m_fadeAlpha));
+            dl->AddText(ImVec2(hMin.x + sdrX + 12.0f, floorf(hMin.y + (kHeaderH - sdrTextSz.y) * 0.5f)),
                 SkyhookUI::ToU32(SkyhookUI::kTextMuted, m_fadeAlpha), sdrLabel);
 
-            ImGui::SetCursorPos(ImVec2(sdrX, 11.0f));
-            ImGui::InvisibleButton("##HeaderSDRTooltip", ImVec2(sdrPillW, 28.0f));
+            ImGui::SetCursorPos(ImVec2(sdrX, 8.0f));
+            ImGui::InvisibleButton("##HeaderSDRTooltip", ImVec2(sdrW, 26.0f));
             if (ImGui::IsItemHovered())
             {
                 anyHeaderHovered = true;
@@ -368,15 +358,15 @@ bool CBrowser::DrawSurface(void)
             }
         }
 
-        ImGui::SetCursorPos(ImVec2(consoleX, 10.0f));
-        if (SkyhookUI::Button(ICON_CI_TERMINAL "  Console##HdrConsole", ImVec2(consoleBtnW, 30.0f),
-            g_Console.IsActivated() ? SkyhookUI::ButtonStyle::CrimsonSoft : SkyhookUI::ButtonStyle::Ghost, m_fadeAlpha, 6.0f))
+        ImGui::SetCursorPos(ImVec2(consoleX, 8.0f));
+        if (SkyhookUI::Button(ICON_CI_TERMINAL "  Console##HdrConsole", ImVec2(consoleBtnW, 26.0f),
+            g_Console.IsActivated() ? SkyhookUI::ButtonStyle::CrimsonSoft : SkyhookUI::ButtonStyle::Ghost, m_fadeAlpha, 2.0f))
         {
             g_Console.ToggleActive();
         }
         if (ImGui::IsItemHovered()) anyHeaderHovered = true;
 
-        ImGui::SetCursorPos(ImVec2(closeX, 11.0f));
+        ImGui::SetCursorPos(ImVec2(closeX, 8.0f));
         if (SkyhookUI::CloseButton("##BrowserClose", closeBtnSz, m_fadeAlpha))
             m_activated = false;
         if (ImGui::IsItemHovered()) anyHeaderHovered = true;
@@ -542,9 +532,9 @@ void CBrowser::DrawBrowserPanel(void)
         ImGui::TableSetupColumn("Inspector", ImGuiTableColumnFlags_WidthStretch, 34.0f);
         ImGui::TableNextRow();
 
-        // Left: Borderless Server List Card
+        // Left: Neutral Charcoal Server List Panel
         ImGui::TableNextColumn();
-        if (SkyhookUI::BeginCard("##ServerListCard", ImVec2(0.0f, bodyH), m_fadeAlpha, ImVec2(0.0f, 0.0f), ImVec4(0.059f, 0.071f, 0.094f, 1.00f)))
+        if (SkyhookUI::BeginCard("##ServerListCard", ImVec2(0.0f, bodyH), m_fadeAlpha, ImVec2(0.0f, 0.0f), ImVec4(0.110f, 0.118f, 0.125f, 1.00f)))
         {
             const ImGuiTableFlags tblFlags = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_PadOuterX;
             if (ImGui::BeginTable("##ServerListTable", 5, tblFlags, ImVec2(0.0f, bodyH)))
@@ -585,8 +575,8 @@ void CBrowser::DrawBrowserPanel(void)
                         {
                             ImGui::GetWindowDrawList()->AddRectFilled(
                                 ImVec2(rowStart.x - style.CellPadding.x, rowStart.y - 2.0f),
-                                ImVec2(rowStart.x - style.CellPadding.x + 3.0f, rowStart.y + 26.0f),
-                                SkyhookUI::ToU32(SkyhookUI::kCrimson, m_fadeAlpha), 1.5f);
+                                ImVec2(rowStart.x - style.CellPadding.x + 2.5f, rowStart.y + 26.0f),
+                                SkyhookUI::ToU32(SkyhookUI::kAccent, m_fadeAlpha), 0.0f);
                         }
 
                         ImGui::SameLine(0.0f, 0.0f);
@@ -912,9 +902,8 @@ void CBrowser::DrawHostPanel(void)
         ImDrawList* const dl = ImGui::GetWindowDrawList();
         const ImVec2 cpos = ImGui::GetCursorScreenPos();
         const float cy = cpos.y + ImGui::GetFrameHeight() * 0.5f;
-        dl->AddCircleFilled(ImVec2(cpos.x + 5.0f, cy), 7.0f, SkyhookUI::ToU32(ImVec4(dotCol.x, dotCol.y, dotCol.z, 0.20f), m_fadeAlpha));
-        dl->AddCircleFilled(ImVec2(cpos.x + 5.0f, cy), 4.0f, SkyhookUI::ToU32(dotCol, m_fadeAlpha));
-        ImGui::Dummy(ImVec2(14.0f, 0.0f));
+        dl->AddCircleFilled(ImVec2(cpos.x + 4.0f, cy), 3.5f, SkyhookUI::ToU32(dotCol, m_fadeAlpha));
+        ImGui::Dummy(ImVec2(12.0f, 0.0f));
         ImGui::SameLine(0.0f, 6.0f);
 
         ImGui::PushFont(ImguiSystem()->GetBoldFont());
@@ -1090,34 +1079,34 @@ void CBrowser::DrawHostPanel(void)
                 constexpr float ph = 28.0f;
                 const ImVec2 ppos = ImGui::GetCursorScreenPos();
                 ImDrawList* const dl = ImGui::GetWindowDrawList();
-                dl->AddRectFilled(ppos, ImVec2(ppos.x + pw, ppos.y + ph), SkyhookUI::ToU32(SkyhookUI::kRecessedBg, m_fadeAlpha), 6.0f);
+                dl->AddRectFilled(ppos, ImVec2(ppos.x + pw, ppos.y + ph), SkyhookUI::ToU32(SkyhookUI::kRecessedBg, m_fadeAlpha), 2.0f);
 
-                const float segW = (pw - 6.0f) / 6.0f;
+                const float segW = (pw - 4.0f) / 6.0f;
                 for (int i = 0; i < 6; ++i)
                 {
-                    const ImVec2 sMin(ppos.x + 3.0f + i * segW, ppos.y + 3.0f);
-                    const ImVec2 sMax(sMin.x + segW, ppos.y + ph - 3.0f);
+                    const ImVec2 sMin(ppos.x + 2.0f + i * segW, ppos.y + 2.0f);
+                    const ImVec2 sMax(sMin.x + segW, ppos.y + ph - 2.0f);
                     ImGui::SetCursorScreenPos(sMin);
                     char pid[24];
                     V_snprintf(pid, sizeof(pid), "##PP_%d", i);
-                    if (ImGui::InvisibleButton(pid, ImVec2(segW, ph - 6.0f)))
+                    if (ImGui::InvisibleButton(pid, ImVec2(segW, ph - 4.0f)))
                         m_maxPlayers = kPresets[i];
 
                     const bool sel = (i == presetIdx);
                     const float hT = SkyhookUI::AnimFloat(ImGui::GetItemID(), ImGui::IsItemHovered() ? 1.0f : 0.0f, 16.0f);
                     if (sel)
-                        dl->AddRectFilled(sMin, sMax, SkyhookUI::ToU32(ImVec4(SkyhookUI::kCrimson.x, SkyhookUI::kCrimson.y, SkyhookUI::kCrimson.z, 0.24f), m_fadeAlpha), 4.0f);
+                        dl->AddRectFilled(sMin, sMax, SkyhookUI::ToU32(SkyhookUI::kAccentFill, m_fadeAlpha), 2.0f);
                     else if (hT > 0.01f)
-                        dl->AddRectFilled(sMin, sMax, SkyhookUI::ToU32(ImVec4(1.0f, 1.0f, 1.0f, 0.06f * hT), m_fadeAlpha), 4.0f);
+                        dl->AddRectFilled(sMin, sMax, SkyhookUI::ToU32(ImVec4(1.0f, 1.0f, 1.0f, 0.07f * hT), m_fadeAlpha), 2.0f);
 
                     const ImVec2 tsz = ImGui::CalcTextSize(kPresetLbls[i]);
                     dl->AddText(
-                        ImVec2(floorf(sMin.x + (segW - tsz.x) * 0.5f), floorf(sMin.y + (ph - 6.0f - tsz.y) * 0.5f)),
+                        ImVec2(floorf(sMin.x + (segW - tsz.x) * 0.5f), floorf(sMin.y + (ph - 4.0f - tsz.y) * 0.5f)),
                         SkyhookUI::ToU32(sel ? SkyhookUI::kTextPrimary : SkyhookUI::LerpCol(SkyhookUI::kTextMuted, SkyhookUI::kTextPrimary, hT), m_fadeAlpha),
                         kPresetLbls[i]);
                 }
-                ImGui::SetCursorScreenPos(ImVec2(ppos.x, ppos.y + ph));
-                ImGui::Dummy(ImVec2(0.0f, 0.0f));
+                ImGui::SetCursorScreenPos(ppos);
+                ImGui::Dummy(ImVec2(pw, ph));
             }
 
             ImGui::Dummy(ImVec2(0.0f, 6.0f));

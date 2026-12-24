@@ -6,26 +6,31 @@
 
 namespace SkyhookUI
 {
-    // Tonal surface hierarchy (zero hard borders)
-    inline constexpr ImVec4 kWindowBg       = ImVec4(0.043f, 0.051f, 0.067f, 1.00f); // #0B0D11
-    inline constexpr ImVec4 kHeaderBg       = ImVec4(0.055f, 0.067f, 0.090f, 1.00f); // #0E1117
-    inline constexpr ImVec4 kCardBg         = ImVec4(0.075f, 0.090f, 0.122f, 1.00f); // #13171F
-    inline constexpr ImVec4 kCardHoverBg    = ImVec4(0.094f, 0.114f, 0.153f, 1.00f); // #181D27
-    inline constexpr ImVec4 kRecessedBg     = ImVec4(0.039f, 0.047f, 0.067f, 1.00f); // #0A0C11
-    inline constexpr ImVec4 kRecessedHover  = ImVec4(0.059f, 0.071f, 0.098f, 1.00f); // #0F1219
-    inline constexpr ImVec4 kPopupBg        = ImVec4(0.086f, 0.106f, 0.145f, 1.00f); // #161B25
+    // CS2 / Source 2 Panorama neutral matte charcoal-grey surface hierarchy (zero hard borders)
+    inline constexpr ImVec4 kWindowBg       = ImVec4(0.129f, 0.137f, 0.145f, 1.00f); // #212325 matte charcoal body
+    inline constexpr ImVec4 kHeaderBg       = ImVec4(0.220f, 0.227f, 0.239f, 1.00f); // #383A3D CS2 title bar grey
+    inline constexpr ImVec4 kToolbarBg      = ImVec4(0.169f, 0.176f, 0.188f, 1.00f); // #2B2D30 subtle sub-bar grey
+    inline constexpr ImVec4 kCardBg         = ImVec4(0.165f, 0.173f, 0.184f, 1.00f); // #2A2C2F elevated panel
+    inline constexpr ImVec4 kCardHoverBg    = ImVec4(0.200f, 0.212f, 0.227f, 1.00f); // #33363A hover / highlight panel
+    inline constexpr ImVec4 kRecessedBg     = ImVec4(0.090f, 0.098f, 0.106f, 1.00f); // #17191B recessed input / prompt
+    inline constexpr ImVec4 kRecessedHover  = ImVec4(0.118f, 0.125f, 0.137f, 1.00f); // #1E2023 hovered input
+    inline constexpr ImVec4 kPopupBg        = ImVec4(0.208f, 0.220f, 0.235f, 0.99f); // #35383C CS2 dropdown grey
 
-    inline constexpr ImVec4 kTextPrimary    = ImVec4(0.941f, 0.953f, 0.973f, 1.00f); // #F0F3F8
-    inline constexpr ImVec4 kTextMuted      = ImVec4(0.557f, 0.600f, 0.678f, 1.00f); // #8E99AD
-    inline constexpr ImVec4 kTextDim        = ImVec4(0.376f, 0.412f, 0.482f, 1.00f); // #60697B
+    inline constexpr ImVec4 kTextPrimary    = ImVec4(0.910f, 0.918f, 0.925f, 1.00f); // #E8EAEC
+    inline constexpr ImVec4 kTextMuted      = ImVec4(0.612f, 0.631f, 0.659f, 1.00f); // #9CA1A8
+    inline constexpr ImVec4 kTextDim        = ImVec4(0.455f, 0.475f, 0.502f, 1.00f); // #747980
 
-    inline constexpr ImVec4 kCrimson        = ImVec4(0.882f, 0.255f, 0.255f, 1.00f); // #E14141
-    inline constexpr ImVec4 kCrimsonHover   = ImVec4(0.949f, 0.329f, 0.329f, 1.00f); // #F25454
-    inline constexpr ImVec4 kCrimsonDark    = ImVec4(0.710f, 0.180f, 0.180f, 1.00f); // #B52E2E
-    inline constexpr ImVec4 kGreen          = ImVec4(0.196f, 0.835f, 0.514f, 1.00f); // #32D583
-    inline constexpr ImVec4 kGreenSoftText  = ImVec4(0.424f, 0.914f, 0.651f, 1.00f); // #6CE9A6
-    inline constexpr ImVec4 kAmber          = ImVec4(0.961f, 0.725f, 0.259f, 1.00f); // #F5B942
-    inline constexpr ImVec4 kRoseText       = ImVec4(0.992f, 0.635f, 0.608f, 1.00f); // #FDA29B
+    inline constexpr ImVec4 kAccent         = ImVec4(0.863f, 0.875f, 0.890f, 1.00f); // #DCDFE3 crisp white-silver active line
+    inline constexpr ImVec4 kAccentFill     = ImVec4(0.267f, 0.282f, 0.302f, 1.00f); // #44484D neutral active pill/tab fill
+
+    // Restrained semantic colors (only for high-signal actions & status)
+    inline constexpr ImVec4 kCrimson        = ImVec4(0.722f, 0.231f, 0.231f, 1.00f); // #B83B3B muted tactical crimson
+    inline constexpr ImVec4 kCrimsonHover   = ImVec4(0.800f, 0.278f, 0.278f, 1.00f); // #CC4747
+    inline constexpr ImVec4 kCrimsonDark    = ImVec4(0.580f, 0.180f, 0.180f, 1.00f); // #942E2E
+    inline constexpr ImVec4 kGreen          = ImVec4(0.322f, 0.718f, 0.471f, 1.00f); // #52B778 muted sage green
+    inline constexpr ImVec4 kGreenSoftText  = ImVec4(0.561f, 0.847f, 0.659f, 1.00f); // #8FD8A8
+    inline constexpr ImVec4 kAmber          = ImVec4(0.878f, 0.686f, 0.278f, 1.00f); // #E0AF47
+    inline constexpr ImVec4 kRoseText       = ImVec4(0.925f, 0.533f, 0.510f, 1.00f); // #EC8882
 
     enum class ButtonStyle
     {
@@ -45,7 +50,7 @@ namespace SkyhookUI
     ImVec4 LerpCol(const ImVec4& a, const ImVec4& b, float t);
 
     // Draws a sleek borderless rounded button with smooth hover/press animation
-    bool Button(const char* label, const ImVec2& size = ImVec2(0, 0), ButtonStyle style = ButtonStyle::Neutral, float alpha = 1.0f, float rounding = 6.0f);
+    bool Button(const char* label, const ImVec2& size = ImVec2(0, 0), ButtonStyle style = ButtonStyle::Neutral, float alpha = 1.0f, float rounding = 3.0f);
 
     // Draws a circular/rounded close button (typically in top-right of integrated header)
     bool CloseButton(const char* id, float size, float alpha = 1.0f);
