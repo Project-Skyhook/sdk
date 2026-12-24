@@ -1400,7 +1400,7 @@ SQRESULT ScriptRetailUiInputs(HSQUIRRELVM vm)
     const bool clear=ok && index==0 && encoded==0;
     if(ok && !clear)ok=ResolveScript(Side::Client,index,encoded,player) && IsPlayer(Side::Client,player.pointer)
         && std::isfinite(fov) && fov>=1.0f && fov<179.0f;
-    const HMODULE module=GetModuleHandleA("arenas_retail_pistols_ui_runtime.dll");
+    const HMODULE module=GetModuleHandleA("ui_sdk.dll");
     using Setter=bool (*)(float,int,bool);
     const auto setter=module?reinterpret_cast<Setter>(GetProcAddress(module,"ArenasRetailUI_SetLocalInputs")):nullptr;
     HMODULE pinned{};
