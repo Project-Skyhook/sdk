@@ -18,6 +18,20 @@ ConVar ssl_verify_peer("ssl_verify_peer", "1", FCVAR_DEVELOPMENTONLY, "Verify th
 // note(kawe): put it here so client dll compiles, as this cvar is used in the networksystem lib. Maybe reconsider?
 ConVar sv_onlineAuthEnable("sv_onlineAuthEnable", "1", FCVAR_RELEASE, "Enables the server-side online authentication system");
 
+#ifndef DEDICATED
+// Core client UI ConVars (migrated natively from the legacy sdk_core mod)
+ConVar enable_motd("enable_motd", "1", FCVAR_ARCHIVE | FCVAR_RELEASE, "Controls whether to show the server message of the day dialog on join.", true, 0.f, true, 1.f);
+ConVar open_motd_once_per_server("open_motd_once_per_server", "1", FCVAR_ARCHIVE | FCVAR_RELEASE, "Controls whether to show the server message of the day only once per server.", true, 0.f, true, 1.f);
+
+ConVar serverbrowser_hideEmptyServers("serverbrowser_hideEmptyServers", "0", FCVAR_RELEASE, "Hide empty servers in the server browser.", true, 0.f, true, 1.f);
+ConVar serverbrowser_mapFilter("serverbrowser_mapFilter", "0", FCVAR_RELEASE, "Filter servers by map in the server browser.", true, 0.f, true, 1.f);
+ConVar serverbrowser_gameModeFilter("serverbrowser_gameModeFilter", "0", FCVAR_RELEASE, "Filter servers by game mode in the server browser.", true, 0.f, true, 1.f);
+
+ConVar cl_showpos_archived("cl_showpos_archived", "0", FCVAR_ARCHIVE | FCVAR_RELEASE, "Stores preference for cl_showpos.", true, 0.f, true, 1.f);
+ConVar cl_showfps_archived("cl_showfps_archived", "0", FCVAR_ARCHIVE | FCVAR_RELEASE, "Stores preference for cl_showfps.", true, 0.f, true, 1.f);
+ConVar show_dev_warning_dialogue("show_dev_warning_dialogue", "1", FCVAR_ARCHIVE | FCVAR_RELEASE, "Whether or not to show warning when launching game if in developer mode.", true, 0.f, true, 1.f);
+#endif // !DEDICATED
+
 //-----------------------------------------------------------------------------
 // ENGINE                                                                     |
 ConVar* single_frame_shutdown_for_reload   = nullptr;
