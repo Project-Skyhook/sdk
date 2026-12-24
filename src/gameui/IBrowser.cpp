@@ -63,6 +63,14 @@ static void PushPrimaryButtonColors()
 }
 
 #ifndef CLIENT_DLL
+static void PushAccentButtonColors()
+{
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.215f, 0.385f, 0.670f, 0.94f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.265f, 0.460f, 0.780f, 1.00f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.175f, 0.320f, 0.560f, 1.00f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.360f, 0.570f, 0.910f, 0.85f));
+}
+
 static void PushDangerButtonColors()
 {
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.560f, 0.165f, 0.185f, 0.92f));
@@ -99,6 +107,13 @@ CBrowser::CBrowser(void)
 
     m_levelName = "mp_rr_canyonlands_mu1";
     m_modeName = "survival";
+
+    m_maxPlayers = 60;
+    m_squadSize = 0;
+    m_infiniteAmmo = false;
+    m_doubleJump = false;
+    m_botCount = 0;
+    m_showServerTools = false;
 }
 
 //-----------------------------------------------------------------------------
@@ -163,7 +178,7 @@ void CBrowser::RunFrame(void)
     }
     else
     {
-        minBaseWindowRect = ImVec2(760.f, 480.f);
+        minBaseWindowRect = ImVec2(800.f, 520.f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{ 14.f, 12.f }); baseWindowStyleVars++;
     }
 
@@ -248,13 +263,13 @@ bool CBrowser::DrawSurface(void)
         }
 #endif // !CLIENT_DLL
 
-        if (ImGui::TabItemButton(ICON_CI_TERMINAL "##ServerBrowser_OpenConsole", ImGuiTabItemFlags_Trailing | ImGuiTabItemFlags_NoTooltip))
+        if (ImGui::TabItemButton(ICON_CI_TERMINAL " Console##ServerBrowser_OpenConsole", ImGuiTabItemFlags_Trailing | ImGuiTabItemFlags_NoTooltip))
         {
             g_Console.ToggleActive();
         }
         if (ImGui::IsItemHovered())
         {
-            ImGui::SetTooltip("Toggle Console");
+            ImGui::SetTooltip("Toggle Developer Console");
         }
 
         ImGui::EndTabBar();
@@ -554,6 +569,74 @@ void CBrowser::HandleInvalidFields(const bool offline)
 }
 
 //-----------------------------------------------------------------------------
+// Purpose: reads default max_players / rules when switching playlists
+//-----------------------------------------------------------------------------
+void CBrowser::SyncPlaylistDefaults(const char* pszPlaylist)
+{
+#ifndef CLIENT_DLL
+    if (!pszPlaylist || !pszPlaylist[0] || !g_pPlaylistKeyValues || !*g_pPlaylistKeyValues)
+        return;
+
+    KeyValues* pPlaylists = (*g_pPlaylistKeyValues)->FindKey("Playlists");
+    if (!pPlaylists)
+        return;
+
+    KeyValues* pMode = pPlaylists->FindKey(pszPlaylist);
+    if (!pMode)
+        return;
+
+    KeyValues* pVars = pMode->FindKey("vars");
+    if (!pVars)
+        return;
+
+    const int playlistMaxPlayers = pVars->GetInt("max_players", 60);
+    m_maxPlayers = clamp(playlistMaxPlayers, 1, 60);
+    m_infiniteAmmo = pVars->GetBool("survival_infinite_ammo", false);
+    m_doubleJump = pVars->GetBool("survival_jumpkit_enabled", false);
+#endif // !CLIENT_DLL
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: pushes host match settings onto the selected playlist & server cvars
+//-----------------------------------------------------------------------------
+void CBrowser::ApplyHostMatchSettings(void)
+{
+#ifndef CLIENT_DLL
+    m_maxPlayers = clamp(m_maxPlayers, 1, 60);
+
+    if (hostname && !m_serverName.empty())
+        hostname->SetValue(m_serverName.c_str());
+
+    hostdesc.SetValue(m_serverDescription.c_str());
+
+    if (g_pPlaylistKeyValues && *g_pPlaylistKeyValues && !m_modeName.empty())
+    {
+        KeyValues* pPlaylists = (*g_pPlaylistKeyValues)->FindKey("Playlists");
+        if (pPlaylists)
+        {
+            KeyValues* pMode = pPlaylists->FindKey(m_modeName.c_str());
+            if (pMode)
+            {
+                KeyValues* pVars = pMode->FindKey("vars", true);
+                if (pVars)
+                {
+                    pVars->SetInt("max_players", m_maxPlayers);
+                    pVars->SetInt("survival_infinite_ammo", m_infiniteAmmo ? 1 : 0);
+                    pVars->SetInt("survival_jumpkit_enabled", m_doubleJump ? 1 : 0);
+
+                    if (m_squadSize > 0)
+                    {
+                        const int maxTeams = ImMax(1, (m_maxPlayers + m_squadSize - 1) / m_squadSize);
+                        pVars->SetInt("max_teams", maxTeams);
+                    }
+                }
+            }
+        }
+    }
+#endif // !CLIENT_DLL
+}
+
+//-----------------------------------------------------------------------------
 // Purpose: draws the Steam Lobby & Match Host panel
 //-----------------------------------------------------------------------------
 void CBrowser::DrawHostPanel(void)
@@ -562,97 +645,227 @@ void CBrowser::DrawHostPanel(void)
     const ImGuiStyle& style = ImGui::GetStyle();
     const bool serverActive = g_pServer->IsActive();
     const bool clientActive = g_pClientState->IsActive();
+    const bool activeMatch = g_pHostState->m_bActiveGame;
     const bool isOffline = pylon_host_visibility.GetInt() == (int)ServerVisibility_e::OFFLINE;
     const bool hasName = isOffline ? true : !m_serverName.empty();
 
+    const bool steamReady = SteamPlatform::IsInitialized();
+    const uint64_t mySteamId = SteamPlatform::GetSteamID();
+    const uint64_t lobbyId = SteamPlatform::GetHostedLobbyID();
+    const std::string sdrStatus = SteamPlatform::GetRelayNetworkStatusString(false);
+
+    const ImVec4 cardBg(0.055f, 0.059f, 0.075f, 0.98f);
+    const ImVec4 labelCol(0.58f, 0.63f, 0.72f, 1.00f);
+
+    // =========================================================================
+    // 1. Compact Live Status Banner (single clean row, zero overflow)
+    // =========================================================================
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, cardBg);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 8.0f));
+    if (ImGui::BeginChild("##HostStatusBanner", ImVec2(0.0f, 42.0f), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
+    {
+        const bool isLiveMap = serverActive && g_pHostState->m_levelName[0] && V_stricmp(g_pHostState->m_levelName, "mp_lobby") != 0;
+
+        ImGui::AlignTextToFramePadding();
+
+        // Status indicator dot + state text
+        ImVec4 dotColor = ImVec4(0.95f, 0.72f, 0.26f, 1.00f);
+        const char* statusText = "Steam Offline";
+        if (isLiveMap)
+        {
+            dotColor = ImVec4(0.24f, 0.86f, 0.54f, 1.00f);
+            statusText = (lobbyId != 0) ? "LIVE (Steam Lobby)" : "LIVE (Local)";
+        }
+        else if (steamReady)
+        {
+            dotColor = ImVec4(0.24f, 0.86f, 0.54f, 1.00f);
+            statusText = "Steam SDR Ready";
+        }
+
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 curPos = ImGui::GetCursorScreenPos();
+        const float dotY = curPos.y + ImGui::GetFrameHeight() * 0.5f;
+        dl->AddCircleFilled(ImVec2(curPos.x + 5.0f, dotY), 4.5f, ImGui::ColorConvertFloat4ToU32(dotColor));
+        ImGui::Dummy(ImVec2(14.0f, 0.0f));
+        ImGui::SameLine(0.0f, 4.0f);
+
+        ImGui::PushFont(ImguiSystem()->GetBoldFont());
+        ImGui::TextColored(dotColor, "%s", statusText);
+        ImGui::PopFont();
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::BeginTooltip();
+            ImGui::TextUnformatted("Steam Datagram Relay");
+            ImGui::Separator();
+            ImGui::TextUnformatted(sdrStatus.c_str());
+            if (lobbyId != 0)
+                ImGui::Text("Lobby ID: %llu", static_cast<unsigned long long>(lobbyId));
+            ImGui::EndTooltip();
+        }
+
+        // Live match telemetry pill (map + players)
+        if (isLiveMap)
+        {
+            const int curPlayers = g_pServer->GetNumClients();
+            const int maxPlayers = gpGlobals ? gpGlobals->maxClients : m_maxPlayers;
+            ImGui::SameLine(0.0f, 12.0f);
+            ImGui::PushStyleColor(ImGuiCol_Text, labelCol);
+            ImGui::Text("|  %s  |  %d / %d Players", g_pHostState->m_levelName, curPlayers, maxPlayers);
+            ImGui::PopStyleColor();
+        }
+
+        // Right-aligned SteamID copy & Invite buttons
+        if (steamReady && mySteamId != 0)
+        {
+            char idText[48];
+            V_snprintf(idText, sizeof(idText), "ID: %llu", static_cast<unsigned long long>(mySteamId));
+
+            const float copyBtnW = 68.0f;
+            const float inviteBtnW = (lobbyId != 0) ? 108.0f : 0.0f;
+            const float idTextW = ImGui::CalcTextSize(idText).x;
+            float rightBlockW = idTextW + style.ItemSpacing.x + copyBtnW;
+            if (lobbyId != 0)
+                rightBlockW += style.ItemSpacing.x + inviteBtnW;
+
+            const float targetX = ImGui::GetWindowContentRegionMax().x - rightBlockW;
+            if (targetX > ImGui::GetCursorPosX() + 12.0f)
+            {
+                ImGui::SameLine(targetX);
+                ImGui::PushStyleColor(ImGuiCol_Text, labelCol);
+                ImGui::TextUnformatted(idText);
+                ImGui::PopStyleColor();
+
+                ImGui::SameLine();
+                if (ImGui::Button(ICON_CI_COPY " Copy##CopyMySteamId", ImVec2(copyBtnW, 0.0f)))
+                {
+                    char rawId[32];
+                    V_snprintf(rawId, sizeof(rawId), "%llu", static_cast<unsigned long long>(mySteamId));
+                    ImGui::SetClipboardText(rawId);
+                    ImGui::InsertNotification({ ImGuiToastType::Success, 2500, "Copied SteamID (%s)", rawId });
+                }
+
+                if (lobbyId != 0)
+                {
+                    ImGui::SameLine();
+                    PushSuccessButtonColors();
+                    if (ImGui::Button(ICON_CI_PERSON " Invite##InviteSteamFriends", ImVec2(inviteBtnW, 0.0f)))
+                    {
+                        SteamPlatform::OpenLobbyInviteDialog();
+                    }
+                    ImGui::PopStyleColor(4);
+                }
+            }
+        }
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+
+    ImGui::Spacing();
+
+    // =========================================================================
+    // 2. Balanced Two-Column Cards (Match Setup | Lobby & Gameplay Rules)
+    // =========================================================================
+    const float footerReserve = m_showServerTools ? 128.0f : 52.0f;
+    const float cardHeight = ImMax(268.0f, ImGui::GetContentRegionAvail().y - footerReserve);
+
     if (ImGui::BeginTable("##HostSplitLayout", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoBordersInBody))
     {
-        ImGui::TableSetupColumn("Config", ImGuiTableColumnFlags_WidthStretch, 56.0f);
-        ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthStretch, 44.0f);
+        ImGui::TableSetupColumn("Setup", ImGuiTableColumnFlags_WidthStretch, 52.0f);
+        ImGui::TableSetupColumn("Rules", ImGuiTableColumnFlags_WidthStretch, 48.0f);
         ImGui::TableNextRow();
 
         // -----------------------------------------------------------------
-        // Left Column: Match & Steam Lobby Configuration
+        // Left Card: Match Setup (Name, Description, Map, Mode, Visibility)
         // -----------------------------------------------------------------
         ImGui::TableNextColumn();
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.055f, 0.059f, 0.075f, 0.98f));
-        if (ImGui::BeginChild("##HostConfigCard", ImVec2(0.0f, 272.0f), ImGuiChildFlags_Borders))
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, cardBg);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 12.0f));
+        if (ImGui::BeginChild("##HostSetupCard", ImVec2(0.0f, cardHeight), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
         {
             ImGui::PushFont(ImguiSystem()->GetBoldFont());
-            ImGui::TextUnformatted(ICON_CI_SETTINGS_GEAR "  Match Configuration");
+            ImGui::TextUnformatted(ICON_CI_SETTINGS_GEAR "  Match Setup");
             ImGui::PopFont();
             ImGui::Separator();
             ImGui::Spacing();
 
+            // Match Name
+            ImGui::TextColored(labelCol, "Match Name");
             ImGui::SetNextItemWidth(-FLT_MIN);
-            if (ImGui::InputTextWithHint("##HostServerName", "Match name (shown in Steam browser)", &m_serverName))
+            if (ImGui::InputTextWithHint("##HostServerName", "Shown in Steam Server Browser", &m_serverName))
             {
                 hostname->SetValue(m_serverName.c_str());
             }
 
+            ImGui::Spacing();
+
+            // Description
+            ImGui::TextColored(labelCol, "Description");
             ImGui::SetNextItemWidth(-FLT_MIN);
-            if (ImGui::InputTextWithHint("##HostServerDesc", "Description (optional)", &m_serverDescription))
+            if (ImGui::InputTextWithHint("##HostServerDesc", "Optional server details or rules", &m_serverDescription))
             {
                 hostdesc.SetValue(m_serverDescription.c_str());
             }
 
             ImGui::Spacing();
 
-            const float comboW = (ImGui::GetContentRegionAvail().x - style.ItemSpacing.x) * 0.5f;
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 6.0f));
-
-            ImGui::BeginGroup();
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.58f, 0.64f, 0.72f, 1.00f));
-            ImGui::TextUnformatted("Map");
-            ImGui::PopStyleColor();
-            ImGui::SetNextItemWidth(comboW);
-            if (ImGui::BeginCombo("##HostMapCombo", m_levelName.c_str()))
+            // Map & Playlist in a pixel-aligned 2-column inner table
+            if (ImGui::BeginTable("##MapModeGrid", 2, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoBordersInBody))
             {
-                g_InstalledMapsMutex.Lock();
-                for (const CUtlString& mapName : g_InstalledMaps)
-                {
-                    const char* const cachedMapName = mapName.String();
-                    if (ImGui::Selectable(cachedMapName, mapName.IsEqual_CaseInsensitive(m_levelName.c_str())))
-                        m_levelName = cachedMapName;
-                }
-                g_InstalledMapsMutex.Unlock();
-                ImGui::EndCombo();
-            }
-            ImGui::EndGroup();
+                ImGui::TableNextRow();
 
-            ImGui::SameLine();
-
-            ImGui::BeginGroup();
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.58f, 0.64f, 0.72f, 1.00f));
-            ImGui::TextUnformatted("Playlist / Mode");
-            ImGui::PopStyleColor();
-            ImGui::SetNextItemWidth(comboW);
-            if (ImGui::BeginCombo("##HostModeCombo", m_modeName.c_str()))
-            {
-                for (const CUtlString& playlist : g_vecAllPlaylists)
+                ImGui::TableNextColumn();
+                ImGui::TextColored(labelCol, "Map");
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 6.0f));
+                if (ImGui::BeginCombo("##HostMapCombo", m_levelName.c_str()))
                 {
-                    const char* const cachedPlaylists = playlist.String();
-                    if (ImGui::Selectable(cachedPlaylists, playlist.IsEqual_CaseInsensitive(m_modeName.c_str())))
-                        m_modeName = cachedPlaylists;
+                    g_InstalledMapsMutex.Lock();
+                    for (const CUtlString& mapName : g_InstalledMaps)
+                    {
+                        const char* const cachedMapName = mapName.String();
+                        if (ImGui::Selectable(cachedMapName, mapName.IsEqual_CaseInsensitive(m_levelName.c_str())))
+                            m_levelName = cachedMapName;
+                    }
+                    g_InstalledMapsMutex.Unlock();
+                    ImGui::EndCombo();
                 }
-                ImGui::EndCombo();
+                ImGui::PopStyleVar();
+
+                ImGui::TableNextColumn();
+                ImGui::TextColored(labelCol, "Playlist / Mode");
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 6.0f));
+                if (ImGui::BeginCombo("##HostModeCombo", m_modeName.c_str()))
+                {
+                    for (const CUtlString& playlist : g_vecAllPlaylists)
+                    {
+                        const char* const cachedPlaylist = playlist.String();
+                        if (ImGui::Selectable(cachedPlaylist, playlist.IsEqual_CaseInsensitive(m_modeName.c_str())))
+                        {
+                            m_modeName = cachedPlaylist;
+                            SyncPlaylistDefaults(cachedPlaylist);
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+                ImGui::PopStyleVar();
+
+                ImGui::EndTable();
             }
-            ImGui::EndGroup();
-            ImGui::PopStyleVar();
 
             ImGui::Spacing();
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.58f, 0.64f, 0.72f, 1.00f));
-            ImGui::TextUnformatted("Steam Lobby Visibility");
-            ImGui::PopStyleColor();
 
+            // Visibility Segmented Control
+            ImGui::TextColored(labelCol, "Lobby Visibility");
             const int curVis = pylon_host_visibility.GetInt();
             const float segW = (ImGui::GetContentRegionAvail().x - style.ItemSpacing.x * 2.0f) / 3.0f;
 
             auto drawVisButton = [&](const char* label, int visVal)
             {
                 const bool active = (curVis == visVal);
-                if (active) PushPrimaryButtonColors();
-                if (ImGui::Button(label, ImVec2(segW, 0.0f)))
+                if (active) PushAccentButtonColors();
+                if (ImGui::Button(label, ImVec2(segW, 28.0f)))
                     pylon_host_visibility.SetValue(visVal);
                 if (active) ImGui::PopStyleColor(4);
             };
@@ -664,194 +877,263 @@ void CBrowser::DrawHostPanel(void)
             drawVisButton(ICON_CI_GLOBE " Public##VisPublic", ServerVisibility_e::PUBLIC);
         }
         ImGui::EndChild();
+        ImGui::PopStyleVar();
         ImGui::PopStyleColor();
 
         // -----------------------------------------------------------------
-        // Right Column: Live Steam SDR / Lobby Status & Primary Controls
+        // Right Card: Lobby Capacity & Gameplay Rules
         // -----------------------------------------------------------------
         ImGui::TableNextColumn();
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.055f, 0.059f, 0.075f, 0.98f));
-        if (ImGui::BeginChild("##HostStatusCard", ImVec2(0.0f, 272.0f), ImGuiChildFlags_Borders))
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, cardBg);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 12.0f));
+        if (ImGui::BeginChild("##HostRulesCard", ImVec2(0.0f, cardHeight), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
         {
             ImGui::PushFont(ImguiSystem()->GetBoldFont());
-            ImGui::TextUnformatted(ICON_CI_RADIO_TOWER "  Steam Network & Controls");
+            ImGui::TextUnformatted(ICON_CI_ORGANIZATION "  Players & Match Rules");
             ImGui::PopFont();
             ImGui::Separator();
             ImGui::Spacing();
 
-            const bool steamReady = SteamPlatform::IsInitialized();
-            const uint64_t mySteamId = SteamPlatform::GetSteamID();
-            const uint64_t lobbyId = SteamPlatform::GetHostedLobbyID();
-            const std::string sdrStatus = SteamPlatform::GetRelayNetworkStatusString(false);
+            // Max Players Slider + Quick Presets
+            ImGui::TextColored(labelCol, "Max Players");
+            ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - 76.0f);
+            ImGui::Text("%d / 60", m_maxPlayers);
 
-            // Live status pill
-            if (lobbyId != 0)
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            ImGui::SliderInt("##HostMaxPlayersSlider", &m_maxPlayers, 1, 60, "%d players");
+
+            static const int kPlayerPresets[] = { 2, 6, 12, 20, 30, 60 };
+            const float presetW = (ImGui::GetContentRegionAvail().x - style.ItemSpacing.x * 5.0f) / 6.0f;
+            for (int i = 0; i < 6; ++i)
             {
-                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.24f, 0.84f, 0.55f, 1.00f));
-                ImGui::TextUnformatted(ICON_CI_CHECK "  Steam Lobby Live");
+                if (i > 0) ImGui::SameLine();
+                const int val = kPlayerPresets[i];
+                const bool selected = (m_maxPlayers == val);
+                if (selected) PushAccentButtonColors();
+                char btnLabel[24];
+                V_snprintf(btnLabel, sizeof(btnLabel), "%d##PresetP%d", val, val);
+                if (ImGui::Button(btnLabel, ImVec2(presetW, 22.0f)))
+                    m_maxPlayers = val;
+                if (selected) ImGui::PopStyleColor(4);
+            }
+
+            ImGui::Spacing();
+
+            // Squad Size Segmented Selector
+            ImGui::TextColored(labelCol, "Squad Size");
+            if (m_squadSize > 0)
+            {
+                const int maxTeams = ImMax(1, (m_maxPlayers + m_squadSize - 1) / m_squadSize);
+                ImGui::SameLine();
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.50f, 0.58f, 1.00f));
+                ImGui::Text("(%d %s)", maxTeams, maxTeams == 1 ? "squad" : "squads");
                 ImGui::PopStyleColor();
             }
-            else if (steamReady)
-            {
-                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.84f, 0.86f, 0.90f, 1.00f));
-                ImGui::TextUnformatted(ICON_CI_SHIELD "  Steam Ready");
-                ImGui::PopStyleColor();
-            }
-            else
-            {
-                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.72f, 0.26f, 1.00f));
-                ImGui::TextUnformatted(ICON_CI_WARNING "  Steam Offline");
-                ImGui::PopStyleColor();
-            }
 
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.65f, 0.70f, 0.78f, 1.00f));
-            ImGui::TextWrapped("Relay: %s", sdrStatus.c_str());
-            if (mySteamId != 0)
+            static const char* kSquadLabels[] = { "Auto##Sq0", "Solo##Sq1", "Duo##Sq2", "Trio##Sq3", "Quad##Sq4" };
+            const float sqW = (ImGui::GetContentRegionAvail().x - style.ItemSpacing.x * 4.0f) / 5.0f;
+            for (int i = 0; i < 5; ++i)
             {
-                ImGui::PushFont(ImguiSystem()->GetMonoFont());
-                ImGui::Text("SteamID: %llu", static_cast<unsigned long long>(mySteamId));
-                if (lobbyId != 0)
-                    ImGui::Text("LobbyID: %llu", static_cast<unsigned long long>(lobbyId));
-                ImGui::PopFont();
-            }
-            ImGui::PopStyleColor();
-
-            if (!m_hostMessage.empty())
-            {
-                ImGui::Spacing();
-                ImGui::TextColored(m_hostMessageColor, "%s", m_hostMessage.c_str());
-            }
-
-            // Invite & Copy quick actions
-            if (steamReady && mySteamId != 0)
-            {
-                ImGui::Spacing();
-                const float halfW = (ImGui::GetContentRegionAvail().x - style.ItemSpacing.x) * 0.5f;
-
-                if (lobbyId != 0)
-                {
-                    PushSuccessButtonColors();
-                    if (ImGui::Button(ICON_CI_PERSON " Invite Friends", ImVec2(halfW, 0.0f)))
-                    {
-                        SteamPlatform::OpenLobbyInviteDialog();
-                    }
-                    ImGui::PopStyleColor(4);
-                    ImGui::SameLine();
-                }
-
-                if (ImGui::Button(ICON_CI_COPY " Copy SteamID", ImVec2(lobbyId != 0 ? halfW : -FLT_MIN, 0.0f)))
-                {
-                    char idBuf[32];
-                    V_snprintf(idBuf, sizeof(idBuf), "%llu", static_cast<unsigned long long>(mySteamId));
-                    ImGui::SetClipboardText(idBuf);
-                    ImGui::InsertNotification({ ImGuiToastType::Success, 2500, "Copied SteamID (%s) to clipboard", idBuf });
-                }
+                if (i > 0) ImGui::SameLine();
+                const bool selected = (m_squadSize == i);
+                if (selected) PushAccentButtonColors();
+                if (ImGui::Button(kSquadLabels[i], ImVec2(sqW, 24.0f)))
+                    m_squadSize = i;
+                if (selected) ImGui::PopStyleColor(4);
             }
 
             ImGui::Spacing();
             ImGui::Separator();
             ImGui::Spacing();
 
-            // Primary Start / Stop / Change Level buttons
-            if (!g_pHostState->m_bActiveGame)
+            // Gameplay Toggles (2x2 clean grid)
+            if (ImGui::BeginTable("##HostRulesToggles", 2, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoBordersInBody))
             {
-                PushPrimaryButtonColors();
-                if (ImGui::Button(ICON_CI_PLAY "  Start Match##ServerBrowser_Start", ImVec2(-FLT_MIN, 38.0f)))
-                {
-                    m_hostMessage.clear();
-                    if (hasName && !m_levelName.empty() && !m_modeName.empty())
-                    {
-                        g_ServerHostManager.LaunchServer(m_levelName.c_str(), m_modeName.c_str());
-                    }
-                    else
-                    {
-                        HandleInvalidFields(isOffline);
-                    }
-                }
-                ImGui::PopStyleColor(4);
-            }
-            else
-            {
-                PushDangerButtonColors();
-                if (ImGui::Button(ICON_CI_DEBUG_STOP "  Stop Server##ServerBrowser_Stop", ImVec2(-FLT_MIN, 36.0f)))
-                {
-                    ProcessCommand("LeaveMatch");
-                    g_pHostState->m_iNextState = HostStates_t::HS_GAME_SHUTDOWN;
-                }
-                ImGui::PopStyleColor(4);
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                bool cheatsOn = sv_cheats ? sv_cheats->GetBool() : false;
+                if (ImGui::Checkbox("Cheats (sv_cheats)", &cheatsOn) && sv_cheats)
+                    sv_cheats->SetValue(cheatsOn);
 
+                ImGui::TableNextColumn();
+                bool allTalkOn = sv_alltalk ? sv_alltalk->GetBool() : false;
+                if (ImGui::Checkbox("All-Talk Voice", &allTalkOn) && sv_alltalk)
+                    sv_alltalk->SetValue(allTalkOn);
+
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::Checkbox("Infinite Ammo", &m_infiniteAmmo);
+
+                ImGui::TableNextColumn();
+                ImGui::Checkbox("Double-Jump", &m_doubleJump);
+
+                ImGui::EndTable();
+            }
+
+            // Live Practice Bots Row (when match is running)
+            if (serverActive)
+            {
                 ImGui::Spacing();
-                PushPrimaryButtonColors();
-                if (ImGui::Button(ICON_CI_REFRESH "  Change Level##ServerBrowser_ChangeLevel", ImVec2(-FLT_MIN, 34.0f)))
+                ImGui::TextColored(labelCol, "Bots");
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(80.0f);
+                ImGui::InputInt("##HostBotCount", &m_botCount, 1, 5);
+                m_botCount = clamp(m_botCount, 0, ImMax(0, m_maxPlayers - 1));
+
+                ImGui::SameLine();
+                if (ImGui::Button("Spawn##SpawnBotsBtn", ImVec2(64.0f, 0.0f)) && m_botCount > 0)
                 {
-                    if (!m_levelName.empty() && !m_modeName.empty())
-                    {
-                        g_ServerHostManager.ChangeLevel(m_levelName.c_str(), m_modeName.c_str());
-                    }
-                    else
-                    {
-                        HandleInvalidFields(isOffline);
-                    }
+                    char botCmd[48];
+                    V_snprintf(botCmd, sizeof(botCmd), "bot_add %d\n", m_botCount);
+                    ProcessCommand(botCmd);
                 }
-                ImGui::PopStyleColor(4);
+                ImGui::SameLine();
+                if (ImGui::Button("Kick All##KickBotsBtn", ImVec2(68.0f, 0.0f)))
+                {
+                    ProcessCommand("kick_all_bots\n");
+                }
             }
         }
         ImGui::EndChild();
+        ImGui::PopStyleVar();
         ImGui::PopStyleColor();
 
         ImGui::EndTable();
     }
 
-    // Collapsible Developer & Server Maintenance Tools
-    ImGui::Spacing();
-    if (ImGui::CollapsingHeader(ICON_CI_TOOLS "  Developer & Server Tools"))
+    // =========================================================================
+    // 3. Optional Dark Server Tools Drawer (replaces jarring grey CollapsingHeader)
+    // =========================================================================
+    if (m_showServerTools)
     {
         ImGui::Spacing();
-        const float colW = (ImGui::GetContentRegionAvail().x - style.ItemSpacing.x * 2.0f) / 3.0f;
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, cardBg);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 8.0f));
+        if (ImGui::BeginChild("##HostServerToolsDrawer", ImVec2(0.0f, serverActive ? 74.0f : 42.0f), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar))
+        {
+            const float btnW = (ImGui::GetContentRegionAvail().x - style.ItemSpacing.x * 3.0f) / 4.0f;
 
-        if (ImGui::Button("Reparse Scripts", ImVec2(colW, 30.0f)))
-        {
-            Msg(eDLL_T::ENGINE, "Reparsing all scripts on %s\n", serverActive ? "server and client" : "client");
-            Host_ReparseAllScripts();
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Reload Playlists", ImVec2(colW, 30.0f)))
-        {
-            v_Playlists_Download_f();
-            Playlists_SDKInit();
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Reload Banlist", ImVec2(colW, 30.0f)))
-        {
-            g_BanSystem.Clear();
-            g_BanSystem.LoadList();
-        }
-
-        if (serverActive)
-        {
-            if (ImGui::Button("Reparse Weapons", ImVec2(colW, 30.0f)))
+            if (ImGui::Button("Reparse Scripts", ImVec2(btnW, 24.0f)))
             {
-                Msg(eDLL_T::ENGINE, "Reparsing weapon data on %s\n", clientActive ? "server and client" : "server");
-                ProcessCommand("weapon_reparse");
+                Msg(eDLL_T::ENGINE, "Reparsing all scripts on %s\n", serverActive ? "server and client" : "client");
+                Host_ReparseAllScripts();
             }
             ImGui::SameLine();
-            if (ImGui::Button("Reparse AI", ImVec2(colW, 30.0f)))
+            if (ImGui::Button("Reload Playlists", ImVec2(btnW, 24.0f)))
             {
-                ProcessCommand("aisettings_reparse");
-                if (g_pClientState->IsActive())
-                    ProcessCommand("aisettings_reparse_client");
+                v_Playlists_Download_f();
+                Playlists_SDKInit();
             }
             ImGui::SameLine();
-            if (ImGui::Button("Reload NavMesh", ImVec2(colW, 30.0f)))
+            if (ImGui::Button("Reload Banlist", ImVec2(btnW, 24.0f)))
             {
-                ProcessCommand("navmesh_hotswap");
+                g_BanSystem.Clear();
+                g_BanSystem.LoadList();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Open Console", ImVec2(btnW, 24.0f)))
+            {
+                g_Console.ToggleActive();
             }
 
-            if (ImGui::Button("Rebuild AI Network", ImVec2(colW, 30.0f)))
+            if (serverActive)
             {
-                ProcessCommand("BuildAINFile");
+                if (ImGui::Button("Reparse Weapons", ImVec2(btnW, 24.0f)))
+                {
+                    ProcessCommand("weapon_reparse\n");
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Reparse AI", ImVec2(btnW, 24.0f)))
+                {
+                    ProcessCommand("aisettings_reparse\n");
+                    if (clientActive)
+                        ProcessCommand("aisettings_reparse_client\n");
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Reload NavMesh", ImVec2(btnW, 24.0f)))
+                {
+                    ProcessCommand("navmesh_hotswap\n");
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Rebuild AIN", ImVec2(btnW, 24.0f)))
+                {
+                    ProcessCommand("BuildAINFile\n");
+                }
             }
         }
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
+    }
+
+    // =========================================================================
+    // 4. Clean Action Footer Bar
+    // =========================================================================
+    ImGui::Spacing();
+
+    const char* toolsLabel = m_showServerTools ? (ICON_CI_TOOLS " Server Tools " ICON_CI_CHEVRON_UP) : (ICON_CI_TOOLS " Server Tools " ICON_CI_CHEVRON_DOWN);
+    if (ImGui::Button(toolsLabel, ImVec2(142.0f, 34.0f)))
+    {
+        m_showServerTools = !m_showServerTools;
+    }
+
+    if (!m_hostMessage.empty())
+    {
+        ImGui::SameLine(0.0f, 14.0f);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(m_hostMessageColor, "%s", m_hostMessage.c_str());
+    }
+
+    if (!activeMatch)
+    {
+        const float startW = 168.0f;
+        ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - startW);
+        PushAccentButtonColors();
+        if (ImGui::Button(ICON_CI_PLAY "  Launch Match##ServerBrowser_Start", ImVec2(startW, 34.0f)))
+        {
+            m_hostMessage.clear();
+            if (hasName && !m_levelName.empty() && !m_modeName.empty())
+            {
+                ApplyHostMatchSettings();
+                g_ServerHostManager.LaunchServer(m_levelName.c_str(), m_modeName.c_str());
+            }
+            else
+            {
+                HandleInvalidFields(isOffline);
+            }
+        }
+        ImGui::PopStyleColor(4);
+    }
+    else
+    {
+        const float changeW = 148.0f;
+        const float stopW = 136.0f;
+        ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - changeW - stopW - style.ItemSpacing.x);
+
+        PushPrimaryButtonColors();
+        if (ImGui::Button(ICON_CI_REFRESH "  Change Level##ServerBrowser_ChangeLevel", ImVec2(changeW, 34.0f)))
+        {
+            if (!m_levelName.empty() && !m_modeName.empty())
+            {
+                ApplyHostMatchSettings();
+                g_ServerHostManager.ChangeLevel(m_levelName.c_str(), m_modeName.c_str());
+            }
+            else
+            {
+                HandleInvalidFields(isOffline);
+            }
+        }
+        ImGui::PopStyleColor(4);
+
+        ImGui::SameLine();
+
+        PushDangerButtonColors();
+        if (ImGui::Button(ICON_CI_DEBUG_STOP "  Stop Server##ServerBrowser_Stop", ImVec2(stopW, 34.0f)))
+        {
+            ProcessCommand("LeaveMatch\n");
+            g_pHostState->m_iNextState = HostStates_t::HS_GAME_SHUTDOWN;
+        }
+        ImGui::PopStyleColor(4);
     }
 #endif // !CLIENT_DLL
 }

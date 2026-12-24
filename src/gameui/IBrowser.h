@@ -28,6 +28,8 @@ public:
     void HiddenServersModal(void);
 
     void HandleInvalidFields(const bool offline);
+    void SyncPlaylistDefaults(const char* pszPlaylist);
+    void ApplyHostMatchSettings(void);
     void DrawHostPanel(void);
 
     void UpdateHostingStatus(void);
@@ -80,6 +82,13 @@ private:
 
     string m_levelName;
     string m_modeName;
+
+    int  m_maxPlayers;
+    int  m_squadSize;     // 0 = Auto, 1 = Solo, 2 = Duo, 3 = Trio, 4 = Quad
+    bool m_infiniteAmmo;
+    bool m_doubleJump;
+    int  m_botCount;
+    bool m_showServerTools;
 };
 
 extern CBrowser g_Browser;
