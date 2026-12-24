@@ -833,6 +833,7 @@ static void Script_RegisterServerWeaponClassFuncs()
         return;
 
     initialized = true;
+    PluginSystem()->WeaponClassReady(g_serverScriptWeaponStruct, true);
 }
 //---------------------------------------------------------------------------------
 static void Script_RegisterServerProjectileClassFuncs()

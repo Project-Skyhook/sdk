@@ -7,6 +7,7 @@
 #include "core/stdafx.h"
 
 #include "rui.h"
+#include "pluginsystem/pluginsystem.h"
 #include "tier1/cvar.h"
 #include <gameui/IRUIDebugger.h>
 #include <vscript/languages/squirrel_re/include/squirrel.h>
@@ -24,7 +25,14 @@ static bool Rui_Draw(__int64* a1, __m128* a2, const __m128i* a3, __int64 a4, __m
 	if (!rui_drawEnable.GetBool())
 		return false;
 
-	return v_Rui_Draw(a1, a2, a3, a4, a5);
+	const bool drawn = v_Rui_Draw(a1, a2, a3, a4, a5);
+    if (drawn)
+    {
+        if (const auto callbacks = PluginSystem()->GetRuiDrawCallbacks().Snapshot())
+            for (const auto& cb : *callbacks)
+                cb.Function()(reinterpret_cast<RuiInstance_s*>(a2));
+    }
+    return drawn;
 }
 
 static void Rui_CodeAssert(RuiInstance_s* const ruiInstance, const char* const errorMsg)

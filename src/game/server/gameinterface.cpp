@@ -87,6 +87,7 @@ void CServerGameDLL::PrecompileScriptsJob(void)
 //-----------------------------------------------------------------------------
 void CServerGameDLL::LevelShutdown(void)
 {
+	CALL_PLUGIN_CALLBACKS(PluginSystem()->GetLevelShutdownCallbacks(), true);
 	const static int index = 8;
 	CallVFunc<void>(index, this);
 }

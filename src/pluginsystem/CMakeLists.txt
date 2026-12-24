@@ -6,8 +6,13 @@ start_sources()
 add_sources( SOURCE_GROUP "Private"
     "modsystem.cpp"
     "modsystem.h"
+    "customcharacters.h"
+    "characterpak.h"
+    "pdefcache.h"
     "pluginsystem.cpp"
     "pluginsystem.h"
+    "plugin_lifecycle.h"
+    "modplugin_file.h"
 )
 
 add_sources( SOURCE_GROUP "Public"
@@ -15,3 +20,5 @@ add_sources( SOURCE_GROUP "Public"
 )
 
 end_sources()
+
+target_include_directories( pluginsystem PRIVATE "${THIRDPARTY_SOURCE_DIR}/mbedtls/include" )

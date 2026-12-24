@@ -6,9 +6,11 @@
 #include "tier0/commandline.h"
 #include "rtech/pak/pakstate.h"
 #include "particles.h"
+#include "pluginsystem/pluginsystem.h"
 
 static void ParticleSystem_Init()
 {
+	CALL_PLUGIN_CALLBACKS(PluginSystem()->GetParticleSystemInitCallbacks());
 	// Call the original function to load the core particle files, and then
 	// load our effects rpak afterwards to we can patch what is loaded in the
 	// effects.rpak loaded by the engine.

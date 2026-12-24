@@ -23,6 +23,7 @@
 #include "tier1/fmtstr.h"
 #endif
 #include "game/server/gameinterface.h"
+#include "pluginsystem/modsystem.h"
 
 // Absolute max string cmd length, any character past this will be NULLED.
 #define STRINGCMD_MAX_LEN 512
@@ -177,6 +178,16 @@ bool CClient::Connect(const char* szName, CNetChan* pNetChan, bool bFakePlayer,
 #ifndef CLIENT_DLL
 
 #define REJECT_CONNECTION(fmt, ...) V_snprintf(szMessage, nMessageSize, fmt, ##__VA_ARGS__);
+
+	if (!bFakePlayer)
+	{
+		// Client userinfo carries a fingerprint of enabled required mod IDs,
+		// versions, and script contents for the server sign-on check. Check it before
+		// authenticating, so a rejected client never leaves a Steam session open.
+		KeyValues* fingerprint = m_ConVars ? m_ConVars->FindKey(MOD_MANIFEST_FINGERPRINT_CVAR_NAME) : nullptr;
+		if (!ModSystem()->CheckClientCompatibility(fingerprint ? fingerprint->GetString() : "", szMessage, nMessageSize))
+			return false;
+	}
 
 	if (sv_onlineAuthEnable.GetBool())
 	{

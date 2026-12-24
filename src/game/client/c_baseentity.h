@@ -16,6 +16,7 @@ class C_BaseEntity : public IClientEntity, public IClientModelRenderable
 {
 public:
 	const HSCRIPT GetScriptInstance();
+	const CBaseHandle& GetRefEHandle() const { return m_RefEHandle; }
 
 protected:
 	char pad0[16];

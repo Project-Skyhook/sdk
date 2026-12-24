@@ -629,7 +629,7 @@ static SQRESULT UIScript_DestroyServer(HSQUIRRELVM v)
 
 //---------------------------------------------------------------------------------
 // Purpose: registers script functions in CLIENT context
-// Input  : *s - 
+// Input  : *s - client Squirrel VM
 //---------------------------------------------------------------------------------
 void Script_RegisterClientFunctions(CSquirrelVM* s)
 {
@@ -661,7 +661,7 @@ void Script_RegisterCoreClientFunctions(CSquirrelVM* s)
 
 //---------------------------------------------------------------------------------
 // Purpose: registers script functions in UI context
-// Input  : *s - 
+// Input  : *s - UI Squirrel VM
 //---------------------------------------------------------------------------------
 void Script_RegisterUIFunctions(CSquirrelVM* s)
 {
@@ -760,6 +760,7 @@ static void Script_RegisterClientWeaponClassFuncs()
         return;
 
     initialized = true;
+    PluginSystem()->WeaponClassReady(g_clientScriptWeaponStruct, false);
 }
 //---------------------------------------------------------------------------------
 static void Script_RegisterClientProjectileClassFuncs()

@@ -50,9 +50,6 @@ static SQRESULT SharedScript_GetAvailableMaps(HSQUIRRELVM v)
 {
     AUTO_LOCK(g_InstalledMapsMutex);
 
-    if (g_InstalledMaps.IsEmpty())
-        SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
-
     sq_newarray(v, 0);
 
     FOR_EACH_VEC(g_InstalledMaps, i)

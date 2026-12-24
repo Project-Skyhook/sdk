@@ -13,6 +13,22 @@
 
 class C_BaseCombatCharacter : public C_BaseAnimatingOverlay
 {
+public:
+	bool HasInventoryWeapon(const CBaseHandle& weapon) const
+	{
+		for (const CBaseHandle& equipped : m_inventory.weapons)
+		{
+			if (equipped == weapon)
+				return true;
+		}
+		for (const CBaseHandle& equipped : m_inventory.offhandWeapons)
+		{
+			if (equipped == weapon)
+				return true;
+		}
+		return false;
+	}
+
 protected:
 	float m_flNextAttack;
 	float m_lastFiredTime;

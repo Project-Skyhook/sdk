@@ -222,6 +222,26 @@ void Mod_GetAllInstalledMaps()
     CUtlVector<CUtlString> fileList;
     AddFilesToList(fileList, "vpk", "vpk", "GAME", '/');
 
+    // Parsed mods keep their GAME search paths even when disabled. Their VPKs
+    // must not enter map selectors/rotation until the owning mod is enabled.
+    CUtlVector<CUtlString> disabledRoots;
+    ModSystem()->LockModList();
+    FOR_EACH_VEC(ModSystem()->GetModList(), i)
+    {
+        const CModSystem::ModInstance_t* const mod = ModSystem()->GetModList()[i];
+        if (mod->IsEnabled())
+            continue;
+        const CUtlString directory = mod->GetBasePath() + "vpk";
+        char fullPath[MAX_OSPATH]{};
+        if (!FileSystem()->RelativePathToFullPath(directory.String(), "GAME", fullPath, sizeof(fullPath)))
+            continue;
+        V_FixSlashes(fullPath, '/');
+        CUtlString root(fullPath);
+        root.AppendSlash('/');
+        disabledRoots.AddToTail(root);
+    }
+    ModSystem()->UnlockModList();
+
     boost::cmatch regexMatches;
     AUTO_LOCK(g_InstalledMapsMutex);
 
@@ -230,6 +250,19 @@ void Mod_GetAllInstalledMaps()
     FOR_EACH_VEC(fileList, i)
     {
         const CUtlString& filePath = fileList[i];
+
+        bool disabled = false;
+        FOR_EACH_VEC(disabledRoots, rootIndex)
+        {
+            const CUtlString& root = disabledRoots[rootIndex];
+            if (V_strnicmp(filePath.String(), root.String(), root.Length()) == 0)
+            {
+                disabled = true;
+                break;
+            }
+        }
+        if (disabled)
+            continue;
 
         const char* const pathBase = filePath.String();
         const ssize_t pathLength = filePath.Length();
@@ -573,7 +606,11 @@ static KeyValues* Mod_GetLevelSettings(const char* const levelName, const char* 
     char pathBuf[MAX_OSPATH];
     snprintf(pathBuf, sizeof(pathBuf), "%s%s%s.kv", rootPath, MOD_LEVEL_SETTINGS_PATH, levelName);
 
-    return FileSystem()->LoadKeyValues(IFileSystem::TYPE_LEVELSETTINGS, pathBuf, "GAME");
+    // Enabled mods are GAME search paths. A missing core settings file must
+    // not fall through to a mod's PakList before its playlist filter runs.
+    // PLATFORM retains the native core disk path and the VPK/cache lookup.
+    const char* const pathId = *rootPath ? "GAME" : "PLATFORM";
+    return FileSystem()->LoadKeyValues(IFileSystem::TYPE_LEVELSETTINGS, pathBuf, pathId);
 }
 
 //-----------------------------------------------------------------------------

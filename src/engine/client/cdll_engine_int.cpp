@@ -18,6 +18,7 @@
 #include "cdll_engine_int.h"
 #ifndef DEDICATED
 #include "materialsystem/cmaterialsystem.h"
+#include "pluginsystem/pluginsystem.h"
 #endif // !DEDICATED
 /*****************************************************************************/
 
@@ -39,6 +40,13 @@ int CHLClient::PostInit(CHLClient* thisptr)
 {
 	g_randomStream = (IUniformRandomStream*)GetFactorySystem()->GetFactory(VENGINE_RANDOM_INTERFACE_VERSION);
 	return CHLClient__PostInit(thisptr);
+}
+
+//-----------------------------------------------------------------------------
+static void* CHLClient_LevelShutdown(CHLClient* thisptr)
+{
+    CALL_PLUGIN_CALLBACKS(PluginSystem()->GetLevelShutdownCallbacks(), false);
+    return CHLClient__LevelShutdown(thisptr);
 }
 
 //-----------------------------------------------------------------------------
@@ -72,6 +80,9 @@ void FrameStageNotify_Pre(const ClientFrameStage_t frameStage)
 //-----------------------------------------------------------------------------
 void FrameStageNotify_Post(const ClientFrameStage_t frameStage)
 {
+    if (const auto callbacks = PluginSystem()->GetClientFrameStageCallbacks().Snapshot())
+        for (const auto& cb : *callbacks)
+            cb.Function()(static_cast<int>(frameStage));
 	switch (frameStage)
 	{
 	case ClientFrameStage_t::FRAME_START:
@@ -121,6 +132,7 @@ void VDll_Engine_Int::Detour(const bool bAttach) const
 #ifndef DEDICATED
 	DetourSetup(&CHLClient__Init, &CHLClient::Init, bAttach);
 	DetourSetup(&CHLClient__PostInit, &CHLClient::PostInit, bAttach);
+	DetourSetup(&CHLClient__LevelShutdown, &CHLClient_LevelShutdown, bAttach);
 	DetourSetup(&CHLClient__FrameStageNotify, &CHLClient::FrameStageNotify, bAttach);
 #endif // !DEDICATED
 }

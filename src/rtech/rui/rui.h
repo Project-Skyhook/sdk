@@ -197,7 +197,7 @@ inline void*(*v_Rui_LoadAsset)(const char* szRuiAssetName);
 inline int16_t(*v_Rui_GetFontFace)(void);
 inline u32(*v_Rui_CreateClientScriptInstance)(RuiHeader_s* asset, RuiDrawGroup_e drawGroup, u16 hash, i32 a4, i32 a5);
 inline int(*v_Script_Rui_Create)(void* sqvm); // i know this is in the wrong place but idc rn
-inline void(*v_Rui_Destroy)(u16 handle);
+inline void(*v_Rui_Destroy)(u32 handle);
 
 inline bool(*v_Rui_LoadAssetForVGuiPanel)(void* a1, void* panel);
 inline void(*v_sub_140937E40)(void* a1, void* panel);
