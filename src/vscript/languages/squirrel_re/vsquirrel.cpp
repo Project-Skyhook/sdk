@@ -4,12 +4,23 @@
 //
 //===============================================================================//
 #include "tier0/fasttimer.h"
+#include "tier0/commandline.h"
 #include "vscript/vscript.h"
 #include "pluginsystem/modsystem.h"
 #include "sqclosure.h"
 #include "sqfuncproto.h"
 #include "sqstring.h"
+#include "sqtable.h"
+#include "sqclass.h"
 #include "vsquirrel.h"
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <set>
+#include <string>
+#include <vector>
+#include "rapidjson/prettywriter.h"
+#include "rapidjson/stringbuffer.h"
 
 //---------------------------------------------------------------------------------
 // Console variables
@@ -35,12 +46,16 @@ void(*UiAdminPanelScriptRegister_Callback)(CSquirrelVM* const s) = nullptr;
 // Registering constants in scripts.
 void(*ScriptConstantRegister_Callback)(CSquirrelVM* const s) = nullptr;
 
+static void Script_ResetApiDumpForContext(SQCONTEXT context);
+
 //---------------------------------------------------------------------------------
 // Purpose: Initialises a Squirrel VM instance
 // Output : True on success, false on failure
 //---------------------------------------------------------------------------------
 bool CSquirrelVM::Init(CSquirrelVM* s, SQCONTEXT context, SQFloat curTime)
 {
+	Script_ResetApiDumpForContext(context);
+
 	// original func always returns true, added check just in case.
 	if (!CSquirrelVM__Init(s, context, curTime))
 	{
@@ -362,10 +377,419 @@ SQBool Script_WarningFunc(HSQUIRRELVM v, SQInteger nformatstringidx)
 }
 
 //---------------------------------------------------------------------------------
+// Native Squirrel API Dumper (-dumpscriptapi)
+// Captures exact functions, classes/methods, root globals, constants & enums
+// per VM (SERVER / CLIENT / UI) for the standalone skyhook-sqc compiler.
+//---------------------------------------------------------------------------------
+namespace
+{
+	struct NativeFuncRecord_t
+	{
+		std::string name;
+		std::string returnType;
+		std::string parameters;
+		bool variadic = false;
+	};
+
+	struct NativeClassRecord_t
+	{
+		std::string name;
+		std::string classname;
+		std::string baseName;
+		std::map<std::string, NativeFuncRecord_t> methods;
+	};
+
+	struct VMApiDump_t
+	{
+		std::map<std::string, NativeFuncRecord_t> functions;
+		std::map<std::string, NativeClassRecord_t> classes;
+	};
+
+	std::mutex s_apiDumpMutex;
+	VMApiDump_t s_apiDumps[(int)SQCONTEXT::COUNT];
+
+	static bool IsApiDumpEnabled()
+	{
+		static int s_cached = -1;
+		if (s_cached < 0)
+			s_cached = (CommandLine() && CommandLine()->CheckParm("-dumpscriptapi")) ? 1 : 0;
+		return s_cached == 1;
+	}
+}
+
+static void Script_ResetApiDumpForContext(SQCONTEXT context)
+{
+	if (IsApiDumpEnabled() && (int)context >= 0 && (int)context < (int)SQCONTEXT::COUNT)
+	{
+		std::lock_guard<std::mutex> lock(s_apiDumpMutex);
+		s_apiDumps[(int)context].functions.clear();
+		s_apiDumps[(int)context].classes.clear();
+	}
+}
+
+namespace
+{
+
+	static const char* FieldTypeToSquirrelName(const ScriptDataType_t eType)
+	{
+		switch (eType)
+		{
+		case FIELD_VOID:      return "void";
+		case FIELD_FLOAT:     return "float";
+		case FIELD_CSTRING:   return "string";
+		case FIELD_VECTOR:    return "vector";
+		case FIELD_INTEGER:   return "int";
+		case FIELD_EHANDLE:   return "entity";
+		case FIELD_BOOLEAN:   return "bool";
+		case FIELD_CHARACTER: return "int";
+		case FIELD_HSCRIPT:   return "var";
+		case FIELD_VARIANT:   return "var";
+		case FIELD_ARRAY:     return "array";
+		case FIELD_TABLE:     return "table";
+		case FIELD_ASSET:     return "asset";
+		case FIELD_OSTRING:   return "string ornull";
+		case FIELD_NULL:      return "void";
+		default:              return "var";
+		}
+	}
+
+	static const char* SqObjTypeName(const SQObjectType t)
+	{
+		switch (t)
+		{
+		case OT_NULL:           return "null";
+		case OT_INTEGER:        return "int";
+		case OT_FLOAT:          return "float";
+		case OT_BOOL:           return "bool";
+		case OT_STRING:         return "string";
+		case OT_TABLE:          return "table";
+		case OT_ARRAY:          return "array";
+		case OT_USERDATA:       return "userdata";
+		case OT_CLOSURE:        return "closure";
+		case OT_NATIVECLOSURE:  return "nativeclosure";
+		case OT_ASSET:          return "asset";
+		case OT_USERPOINTER:    return "userpointer";
+		case OT_THREAD:         return "thread";
+		case OT_CLASS:          return "class";
+		case OT_INSTANCE:       return "instance";
+		case OT_WEAKREF:        return "weakref";
+		case OT_VECTOR:         return "vector";
+		case OT_STRUCTDEF:      return "structdef";
+		case OT_STRUCTINSTANCE: return "structinstance";
+		case OT_ENTITY:         return "entity";
+		default:                return "var";
+		}
+	}
+
+	static bool Hook_RegisterClass(CSquirrelVM* s, ScriptClassDescriptor_t* pClassDesc)
+	{
+		if (IsApiDumpEnabled() && s && pClassDesc && pClassDesc->m_ScriptName && pClassDesc->m_ScriptName[0])
+		{
+			const SQCONTEXT ctx = s->GetContext();
+			if ((int)ctx >= 0 && (int)ctx < (int)SQCONTEXT::COUNT)
+			{
+				std::lock_guard<std::mutex> lock(s_apiDumpMutex);
+				NativeClassRecord_t& rec = s_apiDumps[(int)ctx].classes[pClassDesc->m_ScriptName];
+				rec.name = pClassDesc->m_ScriptName;
+				rec.classname = pClassDesc->m_Classname ? pClassDesc->m_Classname : "";
+				rec.baseName = (pClassDesc->m_BaseDesc && pClassDesc->m_BaseDesc->m_ScriptName)
+					? pClassDesc->m_BaseDesc->m_ScriptName : "";
+			}
+		}
+		return CSquirrelVM__RegisterClass(s, pClassDesc);
+	}
+
+	static SQRESULT Hook_RegisterFunctionGuts(CSquirrelVM* s, ScriptFunctionBinding_t* binding, ScriptClassDescriptor_t* pClassDesc, const bool useTypeCompiler, const bool unk)
+	{
+		if (IsApiDumpEnabled() && s && binding && binding->m_Descriptor.m_ScriptName && binding->m_Descriptor.m_ScriptName[0])
+		{
+			const SQCONTEXT ctx = s->GetContext();
+			if ((int)ctx >= 0 && (int)ctx < (int)SQCONTEXT::COUNT)
+			{
+				NativeFuncRecord_t fn;
+				fn.name = binding->m_Descriptor.m_ScriptName;
+				fn.variadic = binding->m_bHasVariadicArgs;
+
+				if (binding->m_Descriptor.m_ReturnType && binding->m_Descriptor.m_ReturnType[0])
+					fn.returnType = binding->m_Descriptor.m_ReturnType;
+				else
+					fn.returnType = FieldTypeToSquirrelName(binding->m_ReturnType);
+
+				if (binding->m_Descriptor.m_Parameters && binding->m_Descriptor.m_Parameters[0])
+				{
+					fn.parameters = binding->m_Descriptor.m_Parameters;
+				}
+				else if (!useTypeCompiler && binding->m_Parameters.Count() > 0)
+				{
+					std::string paramStr;
+					for (int i = 0; i < binding->m_Parameters.Count(); ++i)
+					{
+						if (i > 0) paramStr += ", ";
+						paramStr += FieldTypeToSquirrelName(binding->m_Parameters[i]);
+						paramStr += " arg" + std::to_string(i);
+					}
+					fn.parameters = paramStr;
+				}
+
+				std::lock_guard<std::mutex> lock(s_apiDumpMutex);
+				VMApiDump_t& dump = s_apiDumps[(int)ctx];
+				if (pClassDesc && pClassDesc->m_ScriptName && pClassDesc->m_ScriptName[0])
+				{
+					NativeClassRecord_t& cls = dump.classes[pClassDesc->m_ScriptName];
+					if (cls.name.empty())
+					{
+						cls.name = pClassDesc->m_ScriptName;
+						cls.classname = pClassDesc->m_Classname ? pClassDesc->m_Classname : "";
+						cls.baseName = (pClassDesc->m_BaseDesc && pClassDesc->m_BaseDesc->m_ScriptName)
+							? pClassDesc->m_BaseDesc->m_ScriptName : "";
+					}
+					cls.methods[fn.name] = std::move(fn);
+				}
+				else
+				{
+					dump.functions[fn.name] = std::move(fn);
+				}
+			}
+		}
+		return CSquirrelVM__RegisterFunctionGuts(s, binding, pClassDesc, useTypeCompiler, unk);
+	}
+}
+
+void Script_DumpNativeAPI_OnPrecompile(CSquirrelVM* const s)
+{
+	if (!IsApiDumpEnabled() || !s || !s->GetVM())
+		return;
+
+	const SQCONTEXT ctx = s->GetContext();
+	if ((int)ctx < 0 || (int)ctx >= (int)SQCONTEXT::COUNT)
+		return;
+
+	static const char* kCtxNames[] = { "server", "client", "ui" };
+	const char* ctxName = kCtxNames[(int)ctx];
+	HSQUIRRELVM v = s->GetVM();
+
+	std::lock_guard<std::mutex> lock(s_apiDumpMutex);
+	VMApiDump_t& dump = s_apiDumps[(int)ctx];
+
+	// Collect root table entries (stdlib functions, native globals, class tables)
+	std::map<std::string, std::string> rootGlobals;
+	std::map<std::string, std::set<std::string>> rootSubTables;
+	if (sq_istable(v->_roottable))
+	{
+		SQTable* rt = _table(v->_roottable);
+		if (rt && rt->_nodes && rt->_numofnodes > 0)
+		{
+			SQ_FOR_EACH_TABLE(rt, i)
+			{
+				const SQTable::_HashNode& node = rt->_nodes[i];
+				if (!sq_isstring(node.key))
+					continue;
+				const char* k = _stringval(node.key);
+				if (!k || !k[0])
+					continue;
+				rootGlobals[k] = SqObjTypeName(sq_type(node.val));
+
+				if (sq_isclass(node.val))
+				{
+					SQClass* cls = _class(node.val);
+					if (cls && cls->_members && cls->_members->_nodes)
+					{
+						NativeClassRecord_t& crecord = dump.classes[k];
+						if (crecord.name.empty())
+							crecord.name = k;
+						SQTable* mt = cls->_members;
+						SQ_FOR_EACH_TABLE(mt, j)
+						{
+							const SQTable::_HashNode& mnode = mt->_nodes[j];
+							if (!sq_isstring(mnode.key))
+								continue;
+							const char* mk = _stringval(mnode.key);
+							if (mk && mk[0] && crecord.methods.find(mk) == crecord.methods.end())
+							{
+								NativeFuncRecord_t mfn;
+								mfn.name = mk;
+								mfn.returnType = "var";
+								mfn.variadic = true;
+								crecord.methods[mk] = std::move(mfn);
+							}
+						}
+					}
+				}
+				else if (sq_istable(node.val))
+				{
+					SQTable* sub = _table(node.val);
+					if (sub && sub->_nodes && sub->_numofnodes > 0 && sub != rt)
+					{
+						auto& keys = rootSubTables[k];
+						SQ_FOR_EACH_TABLE(sub, j)
+						{
+							const SQTable::_HashNode& snode = sub->_nodes[j];
+							if (sq_isstring(snode.key))
+								keys.insert(_stringval(snode.key));
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Collect consttable (native constants & native enum tables)
+	struct ConstVal_t { std::string type; int64_t iVal = 0; double fVal = 0.0; std::string sVal; };
+	std::map<std::string, ConstVal_t> constants;
+	std::map<std::string, std::map<std::string, int64_t>> enums;
+
+	sq_startconsttable(v);
+	SQObjectPtr constObj = stack_get(v, -1);
+	if (sq_istable(constObj))
+	{
+		SQTable* ct = _table(constObj);
+		if (ct && ct->_nodes && ct->_numofnodes > 0)
+		{
+			SQ_FOR_EACH_TABLE(ct, i)
+			{
+				const SQTable::_HashNode& node = ct->_nodes[i];
+				if (!sq_isstring(node.key))
+					continue;
+				const char* k = _stringval(node.key);
+				if (!k || !k[0])
+					continue;
+
+				const SQObjectType vt = sq_type(node.val);
+				if (vt == OT_TABLE)
+				{
+					SQTable* et = _table(node.val);
+					if (et && et->_nodes && et->_numofnodes > 0)
+					{
+						auto& emap = enums[k];
+						SQ_FOR_EACH_TABLE(et, j)
+						{
+							const SQTable::_HashNode& enode = et->_nodes[j];
+							if (!sq_isstring(enode.key))
+								continue;
+							const char* ek = _stringval(enode.key);
+							if (!ek || !ek[0])
+								continue;
+							int64_t ev = 0;
+							if (sq_isinteger(enode.val)) ev = _integer(enode.val);
+							else if (sq_isbool(enode.val)) ev = _bool(enode.val) ? 1 : 0;
+							emap[ek] = ev;
+						}
+					}
+				}
+				else
+				{
+					ConstVal_t cval;
+					cval.type = SqObjTypeName(vt);
+					if (vt == OT_INTEGER) cval.iVal = _integer(node.val);
+					else if (vt == OT_BOOL) cval.iVal = _bool(node.val) ? 1 : 0;
+					else if (vt == OT_FLOAT) cval.fVal = _float(node.val);
+					else if (vt == OT_STRING) cval.sVal = _stringval(node.val);
+					constants[k] = std::move(cval);
+				}
+			}
+		}
+	}
+	sq_endconsttable(v);
+
+	// Serialize JSON
+	rapidjson::StringBuffer sb;
+	rapidjson::PrettyWriter<rapidjson::StringBuffer> w(sb);
+	w.SetIndent(' ', 2);
+	w.StartObject();
+
+	w.Key("vm"); w.String(ctxName);
+
+	w.Key("functions"); w.StartObject();
+	for (const auto& [fname, fn] : dump.functions)
+	{
+		w.Key(fname.c_str()); w.StartObject();
+		w.Key("return"); w.String(fn.returnType.c_str());
+		w.Key("params"); w.String(fn.parameters.c_str());
+		if (fn.variadic) { w.Key("variadic"); w.Bool(true); }
+		w.EndObject();
+	}
+	w.EndObject();
+
+	w.Key("classes"); w.StartObject();
+	for (const auto& [cname, cls] : dump.classes)
+	{
+		w.Key(cname.c_str()); w.StartObject();
+		if (!cls.baseName.empty()) { w.Key("base"); w.String(cls.baseName.c_str()); }
+		if (!cls.classname.empty() && cls.classname != cname) { w.Key("classname"); w.String(cls.classname.c_str()); }
+		w.Key("methods"); w.StartObject();
+		for (const auto& [mname, mfn] : cls.methods)
+		{
+			w.Key(mname.c_str()); w.StartObject();
+			w.Key("return"); w.String(mfn.returnType.c_str());
+			w.Key("params"); w.String(mfn.parameters.c_str());
+			if (mfn.variadic) { w.Key("variadic"); w.Bool(true); }
+			w.EndObject();
+		}
+		w.EndObject();
+		w.EndObject();
+	}
+	w.EndObject();
+
+	w.Key("root_globals"); w.StartObject();
+	for (const auto& [gname, gtype] : rootGlobals)
+	{
+		w.Key(gname.c_str()); w.String(gtype.c_str());
+	}
+	w.EndObject();
+
+	w.Key("root_tables"); w.StartObject();
+	for (const auto& [tname, keys] : rootSubTables)
+	{
+		w.Key(tname.c_str()); w.StartArray();
+		for (const auto& tk : keys) w.String(tk.c_str());
+		w.EndArray();
+	}
+	w.EndObject();
+
+	w.Key("constants"); w.StartObject();
+	for (const auto& [cname, cval] : constants)
+	{
+		w.Key(cname.c_str());
+		if (cval.type == "int") w.Int64(cval.iVal);
+		else if (cval.type == "bool") w.Bool(cval.iVal != 0);
+		else if (cval.type == "float") w.Double(cval.fVal);
+		else if (cval.type == "string") w.String(cval.sVal.c_str());
+		else w.Null();
+	}
+	w.EndObject();
+
+	w.Key("enums"); w.StartObject();
+	for (const auto& [ename, members] : enums)
+	{
+		w.Key(ename.c_str()); w.StartObject();
+		for (const auto& [mname, mval] : members)
+		{
+			w.Key(mname.c_str()); w.Int64(mval);
+		}
+		w.EndObject();
+	}
+	w.EndObject();
+
+	w.EndObject();
+
+	const std::string outPath = std::string("platform/script_api_") + ctxName + ".json";
+	std::ofstream ofs(outPath, std::ios::binary | std::ios::trunc);
+	if (ofs.is_open())
+	{
+		ofs.write(sb.GetString(), sb.GetSize());
+		ofs.close();
+		Msg(eDLL_T::ENGINE, "Dumped %s native Squirrel API -> %s (%zu funcs, %zu classes, %zu globals, %zu consts, %zu enums)\n",
+			ctxName, outPath.c_str(), dump.functions.size(), dump.classes.size(), rootGlobals.size(), constants.size(), enums.size());
+	}
+}
+
+//---------------------------------------------------------------------------------
 void VSquirrel::Detour(const bool bAttach) const
 {
 	DetourSetup(&CSquirrelVM__Init, &CSquirrelVM::Init, bAttach);
 	DetourSetup(&CSquirrelVM__DestroySignalEntryListHead, &CSquirrelVM::DestroySignalEntryListHead, bAttach);
+	DetourSetup(&CSquirrelVM__RegisterFunctionGuts, &Hook_RegisterFunctionGuts, bAttach);
+	DetourSetup(&CSquirrelVM__RegisterClass, &Hook_RegisterClass, bAttach);
 	DetourSetup(&CSquirrelVM__ExecuteFunction, &Script_ExecuteFunction, bAttach);
 
 	DetourSetup(&v_Script_PrintFunc, &Script_PrintFunc, bAttach);

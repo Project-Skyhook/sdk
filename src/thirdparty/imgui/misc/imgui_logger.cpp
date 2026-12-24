@@ -29,6 +29,7 @@ CTextLogger::CTextLogger()
 	, m_bShowErrors(true)
 	, m_bShowWarnings(true)
 	, m_bShowInfo(true)
+	, m_ChannelFilter(ChannelFilter::All)
 	, m_bScrollToCursor(false)
 	, m_bScrollToStart(false)
 	, m_bScrolledToStart(false)
@@ -832,9 +833,10 @@ void CTextLogger::Render(const float alpha)
 				const LineSeverity sev = ClassifyColor(line.color);
 				if ((sev == LineSeverity::Error && !m_bShowErrors) ||
 					(sev == LineSeverity::Warning && !m_bShowWarnings) ||
-					(sev == LineSeverity::Info && !m_bShowInfo))
+					(sev == LineSeverity::Info && !m_bShowInfo) ||
+					!MatchesChannel(text, m_ChannelFilter))
 				{
-					color = ImGui::ColorConvertFloat4ToU32(ImVec4(0.22f, 0.23f, 0.27f, alpha * 0.45f));
+					color = ImGui::ColorConvertFloat4ToU32(ImVec4(0.22f, 0.23f, 0.27f, alpha * 0.35f));
 					filteredOut = true;
 				}
 				else if (m_itFilter.IsActive())
@@ -842,13 +844,29 @@ void CTextLogger::Render(const float alpha)
 					// Make line dark if it isn't found by the filter
 					if (!m_itFilter.PassFilter(text, textEnd))
 					{
-						color = ImGui::ColorConvertFloat4ToU32(ImVec4(0.22f, 0.23f, 0.27f, alpha * 0.55f));
+						color = ImGui::ColorConvertFloat4ToU32(ImVec4(0.22f, 0.23f, 0.27f, alpha * 0.45f));
 						filteredOut = true;
 					}
 				}
 
 				if (!filteredOut)
 				{
+					// Subtle full-row tint for errors and warnings (Source 2 Console style)
+					if (sev == LineSeverity::Error)
+					{
+						drawList->AddRectFilled(
+							ImVec2(lineStartScreenPos.x - 4.0f, lineStartScreenPos.y),
+							ImVec2(lineStartScreenPos.x + contentSize.x, lineStartScreenPos.y + m_CharAdvance.y),
+							IM_COL32(240, 68, 56, static_cast<int>(alpha * 18.0f)));
+					}
+					else if (sev == LineSeverity::Warning)
+					{
+						drawList->AddRectFilled(
+							ImVec2(lineStartScreenPos.x - 4.0f, lineStartScreenPos.y),
+							ImVec2(lineStartScreenPos.x + contentSize.x, lineStartScreenPos.y + m_CharAdvance.y),
+							IM_COL32(245, 185, 66, static_cast<int>(alpha * 13.0f)));
+					}
+
 					const ImU32 lineAlpha = (line.color & IM_COL32_A_MASK) >> IM_COL32_A_SHIFT;
 					const ImU32 overrideAlpha = static_cast<ImU32>(IM_F32_TO_INT8_SAT(alpha));
 

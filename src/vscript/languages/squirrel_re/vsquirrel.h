@@ -75,7 +75,11 @@ extern void(*ScriptConstantRegister_Callback)(CSquirrelVM* const s);
 inline bool(*CSquirrelVM__Init)(CSquirrelVM* s, SQCONTEXT context, SQFloat curtime);
 inline bool(*CSquirrelVM__DestroySignalEntryListHead)(CSquirrelVM* s, HSQUIRRELVM v, SQFloat f);
 inline SQRESULT(*CSquirrelVM__RegisterFunction)(CSquirrelVM* s, ScriptFunctionBinding_t* binding, const bool useTypeCompiler);
+inline SQRESULT(*CSquirrelVM__RegisterFunctionGuts)(CSquirrelVM* s, ScriptFunctionBinding_t* binding, ScriptClassDescriptor_t* pClassDesc, const bool useTypeCompiler, const bool unk);
+inline bool(*CSquirrelVM__RegisterClass)(CSquirrelVM* s, ScriptClassDescriptor_t* pClassDesc);
 inline HSCRIPT(*CSquirrelVM__FindFunction)(CSquirrelVM* s, const char* const pszFunctionName, const char* const pszFunctionSig, HSCRIPT hScope);
+
+void Script_DumpNativeAPI_OnPrecompile(CSquirrelVM* const s);
 
 inline SQRESULT(*CSquirrelVM__RegisterConstant)(CSquirrelVM* s, const SQChar* name, SQInteger value);
 
@@ -191,6 +195,8 @@ class VSquirrel : public IDetour
 
 		LogFunAdr("CSquirrelVM::RegisterConstant", CSquirrelVM__RegisterConstant);
 		LogFunAdr("CSquirrelVM::RegisterFunction", CSquirrelVM__RegisterFunction);
+		LogFunAdr("CSquirrelVM::RegisterFunctionGuts", CSquirrelVM__RegisterFunctionGuts);
+		LogFunAdr("CSquirrelVM::RegisterClass", CSquirrelVM__RegisterClass);
 		LogFunAdr("CSquirrelVM::FindFunction", CSquirrelVM__FindFunction);
 
 #ifndef CLIENT_DLL
@@ -212,6 +218,8 @@ class VSquirrel : public IDetour
 		Module_FindPattern(g_GameDll, "48 89 5C 24 ?? 48 89 6C 24 ?? 56 57 41 56 48 83 EC 50 44 8B 42").GetPtr(CSquirrelVM__DestroySignalEntryListHead);
 		Module_FindPattern(g_GameDll, "48 89 5C 24 ?? 48 89 6C 24 ?? 48 89 74 24 ?? 57 48 83 EC 30 4C 8B").GetPtr(CSquirrelVM__RegisterConstant);
 		Module_FindPattern(g_GameDll, "48 83 EC 38 45 0F B6 C8").GetPtr(CSquirrelVM__RegisterFunction);
+		Module_FindPattern(g_GameDll, "48 89 5C 24 18 48 89 6C 24 20 56 57 41 56 48 81 EC 80 00 00 00 4C 8B 1A 45 33 D2 41 0F B6 E9").GetPtr(CSquirrelVM__RegisterFunctionGuts);
+		Module_FindPattern(g_GameDll, "48 89 54 24 10 55 56 41 57 48 83 EC 60 48 8B F2 48 8B E9").GetPtr(CSquirrelVM__RegisterClass);
 		Module_FindPattern(g_GameDll, "48 89 5C 24 ? 48 89 74 24 ? 57 48 83 EC ? 48 8B 59 ? 49 8B F1").GetPtr(CSquirrelVM__FindFunction);
 
 #ifndef CLIENT_DLL

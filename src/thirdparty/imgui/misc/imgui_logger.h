@@ -31,6 +31,34 @@ public:
 		Error = 2
 	};
 
+	enum class ChannelFilter : uint8_t
+	{
+		All = 0,
+		Server = 1,
+		Client = 2,
+		UI = 3,
+		Steam = 4
+	};
+
+	static bool MatchesChannel(const char* text, const ChannelFilter filter)
+	{
+		if (filter == ChannelFilter::All || !text)
+			return true;
+		switch (filter)
+		{
+		case ChannelFilter::Server:
+			return strstr(text, "(S):") != nullptr || strstr(text, "Script(S)") != nullptr || strstr(text, "[SV]") != nullptr;
+		case ChannelFilter::Client:
+			return strstr(text, "(C):") != nullptr || strstr(text, "Script(C)") != nullptr || strstr(text, "[CL]") != nullptr;
+		case ChannelFilter::UI:
+			return strstr(text, "(U):") != nullptr || strstr(text, "Script(U)") != nullptr || strstr(text, "[UI]") != nullptr;
+		case ChannelFilter::Steam:
+			return strstr(text, "Steam") != nullptr || strstr(text, "steam") != nullptr || strstr(text, "SDR") != nullptr || strstr(text, "Lobby") != nullptr;
+		default:
+			return true;
+		}
+	}
+
 	static LineSeverity ClassifyColor(const ImU32 color)
 	{
 		const int r = (color >> IM_COL32_R_SHIFT) & 0xFF;
@@ -242,6 +270,7 @@ public:
 	bool m_bShowErrors;
 	bool m_bShowWarnings;
 	bool m_bShowInfo;
+	ChannelFilter m_ChannelFilter;
 
 private:
 	// Whether to scroll to the cursor
