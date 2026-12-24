@@ -54,7 +54,7 @@ void CPluginSystem::Init()
 		{
 			const PluginInstance_t& instance = m_Instances[j];
 
-			if (instance.path.IsEqual_CaseInsensitive(path.String()) == 0)
+			if (instance.path.IsEqual_CaseInsensitive(path.String()))
 			{
 				addInstance = false; // Already exists.
 				break;
