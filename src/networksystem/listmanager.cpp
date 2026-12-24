@@ -1,6 +1,6 @@
 //=============================================================================//
 // 
-// Purpose: server list manager
+// Purpose: Steam server list manager (Steam Lobbies + Steam Server Browser)
 // 
 //-----------------------------------------------------------------------------
 //
@@ -10,16 +10,43 @@
 #include "tier0/threadtools.h"
 #include "tier0/frametask.h"
 #include "tier1/cvar.h"
+#include "tier2/cryptutils.h"
 #include "engine/cmd.h"
 #include "engine/net.h"
 #include "engine/host_state.h"
 #include "engine/server/server.h"
 #include "rtech/playlists/playlists.h"
-#include "pylon.h"
 #include "listmanager.h"
 #include <ebisusdk/EbisuSDK.h>
 #include <steamsdk/steamplatform.h>
 #include <misc/ImGuiNotify.hpp>
+
+static ConVar cl_onlineAuthEnable("cl_onlineAuthEnable", "1", FCVAR_RELEASE, "Enables the client-side Steam authentication system");
+
+static ConVar cl_onlineAuthToken("cl_onlineAuthToken", "", FCVAR_USERINFO | FCVAR_DONTRECORD | FCVAR_SERVER_CANNOT_QUERY | FCVAR_PLATFORM_SYSTEM, "The client's Steam authentication ticket (part 1)");
+static ConVar cl_onlineAuthTokenSignature1("cl_onlineAuthTokenSignature1", "", FCVAR_USERINFO | FCVAR_DONTRECORD | FCVAR_SERVER_CANNOT_QUERY | FCVAR_PLATFORM_SYSTEM, "The client's Steam authentication ticket (part 2)", false, 0.f, false, 0.f, "Primary");
+static ConVar cl_onlineAuthTokenSignature2("cl_onlineAuthTokenSignature2", "", FCVAR_USERINFO | FCVAR_DONTRECORD | FCVAR_SERVER_CANNOT_QUERY | FCVAR_PLATFORM_SYSTEM, "The client's Steam authentication ticket (part 3)", false, 0.f, false, 0.f, "Secondary");
+
+static NetGameServer_t ConvertSteamListing(const SteamPlatform::ServerListing_t& s)
+{
+    NetGameServer_t out;
+    out.name = s.name;
+    out.description = s.description;
+    out.hidden = s.hidden;
+    out.map = s.map;
+    out.playlist = s.playlist;
+    out.address = s.address;
+    out.port = s.port;
+    out.netKey = s.netKey;
+    out.serverId = s.serverId;
+    out.checksum = s.checksum;
+    out.versionId = s.version;
+    out.numPlayers = s.numPlayers;
+    out.maxPlayers = s.maxPlayers;
+    out.transport = s.transport;
+    out.steamId = s.steamId;
+    return out;
+}
 
 //-----------------------------------------------------------------------------
 // Purpose: 
@@ -29,7 +56,7 @@ CServerListManager::CServerListManager(void)
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: get server list from pylon
+// Purpose: get server list directly from Steam (Lobbies + Dedicated Servers)
 // Input  : &outMessage - 
 //          &numServers - 
 // Output : true on success, false otherwise
@@ -37,12 +64,29 @@ CServerListManager::CServerListManager(void)
 bool CServerListManager::RefreshServerList(string& outMessage, size_t& numServers)
 {
     ClearServerList();
+    outMessage.clear();
+    numServers = 0;
+
+    if (!IsSteamInitialized())
+    {
+        outMessage = "Steam is not initialized (start Steam to browse servers)";
+        return false;
+    }
+
+    std::vector<SteamPlatform::ServerListing_t> steamServers;
+    std::string steamErr;
+    if (!SteamPlatform::QuerySteamServerList(SteamPlatform::GetAppID(), SDK_VERSION, steamServers, steamErr))
+    {
+        outMessage = steamErr.empty() ? "Steam server list query failed" : steamErr;
+        return false;
+    }
 
     vector<NetGameServer_t> serverList;
-    const bool success = g_MasterServer.GetServerList(serverList, outMessage);
-
-    if (!success)
-        return false;
+    serverList.reserve(steamServers.size());
+    for (const auto& s : steamServers)
+    {
+        serverList.push_back(ConvertSteamListing(s));
+    }
 
     AUTO_LOCK(m_Mutex);
     m_vServerList = std::move(serverList);
@@ -111,142 +155,159 @@ void CServerListManager::ConnectToServer(const string& svServer, const string& s
     Cbuf_AddText(Cbuf_GetCurrentPlayer(), command.c_str(), cmd_source_t::kCommandSrcCode);
 }
 
-
-static ConVar cl_onlineAuthEnable("cl_onlineAuthEnable", "1", FCVAR_RELEASE, "Enables the client-side online authentication system");
-
-static ConVar cl_onlineAuthToken("cl_onlineAuthToken", "", FCVAR_USERINFO | FCVAR_DONTRECORD | FCVAR_SERVER_CANNOT_QUERY | FCVAR_PLATFORM_SYSTEM, "The client's online authentication token");
-static ConVar cl_onlineAuthTokenSignature1("cl_onlineAuthTokenSignature1", "", FCVAR_USERINFO | FCVAR_DONTRECORD | FCVAR_SERVER_CANNOT_QUERY | FCVAR_PLATFORM_SYSTEM, "The client's online authentication token signature", false, 0.f, false, 0.f, "Primary");
-static ConVar cl_onlineAuthTokenSignature2("cl_onlineAuthTokenSignature2", "", FCVAR_USERINFO | FCVAR_DONTRECORD | FCVAR_SERVER_CANNOT_QUERY | FCVAR_PLATFORM_SYSTEM, "The client's online authentication token signature", false, 0.f, false, 0.f, "Secondary");
-
-
-bool ServerList_SetTokenCVars(const string& msToken)
+//-----------------------------------------------------------------------------
+// Purpose: obtains a native Steam session ticket (GetAuthSessionTicket) and
+//          packs it with a "STEAM:" prefix into the userinfo auth ConVars
+//-----------------------------------------------------------------------------
+bool ServerList_SetSteamSessionTicketCVars(uint64_t targetSteamId)
 {
-    // get full token
-    const char* token = msToken.c_str();
-
-    // get a pointer to the delimiter that begins the token's signature
-    const char* tokenSignatureDelim = strrchr(token, '.');
-
-    if (!tokenSignatureDelim)
+    if (!cl_onlineAuthEnable.GetBool())
     {
-        Warning(eDLL_T::ENGINE, "ServerList_SetTokenCVars: Invalid token returned by MS");
-        //FORMAT_ERROR_REASON("Invalid token returned by MS");
+        cl_onlineAuthToken.SetValue("");
+        cl_onlineAuthTokenSignature1.SetValue("");
+        cl_onlineAuthTokenSignature2.SetValue("");
+        return true;
+    }
+
+    if (!IsSteamInitialized())
+    {
+        Warning(eDLL_T::CLIENT, "ServerList_SetSteamSessionTicketCVars: Steam is not initialized\n");
         return false;
     }
 
-    const size_t sigLength = strlen(tokenSignatureDelim + 1);
-    // replace the delimiter with a null char so the first cvar only takes the header and payload data
-    *(char*)tokenSignatureDelim = '\0';
-
-    cl_onlineAuthToken.SetValue(token);
-
-    if (sigLength > 0)
+    std::vector<uint8_t> ticketBytes;
+    if (!SteamPlatform::GetAuthSessionTicketBytes(targetSteamId, ticketBytes) || ticketBytes.empty())
     {
-        // get a pointer to the first part of the token signature to store in cl_onlineAuthTokenSignature1
-        const char* tokenSignaturePart1 = tokenSignatureDelim + 1;
-
-        cl_onlineAuthTokenSignature1.SetValue(tokenSignaturePart1);
-
-        if (sigLength > 255)
-        {
-            // get a pointer to the rest of the token signature to store in cl_onlineAuthTokenSignature2
-            const char* tokenSignaturePart2 = tokenSignaturePart1 + 255;
-
-            cl_onlineAuthTokenSignature2.SetValue(tokenSignaturePart2);
-        }
+        Warning(eDLL_T::CLIENT, "ServerList_SetSteamSessionTicketCVars: GetAuthSessionTicket failed\n");
+        return false;
     }
 
+    const string rawStr(reinterpret_cast<const char*>(ticketBytes.data()), ticketBytes.size());
+    const string payload = "STEAM:" + Base64Encode(rawStr);
+
+    // Each Source userinfo ConVar is capped at 255 chars; split cleanly across 3 slots (<= 744 chars).
+    constexpr size_t kChunkLen = 248;
+    const string part0 = payload.substr(0, Min(kChunkLen, payload.size()));
+    const string part1 = (payload.size() > kChunkLen)
+        ? payload.substr(kChunkLen, Min(kChunkLen, payload.size() - kChunkLen))
+        : "";
+    const string part2 = (payload.size() > kChunkLen * 2)
+        ? payload.substr(kChunkLen * 2, Min(kChunkLen, payload.size() - kChunkLen * 2))
+        : "";
+
+    cl_onlineAuthToken.SetValue(part0.c_str());
+    cl_onlineAuthTokenSignature1.SetValue(part1.c_str());
+    cl_onlineAuthTokenSignature2.SetValue(part2.c_str());
     return true;
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: connects to a Steam-discovered server (Lobby or Dedicated) directly
+//-----------------------------------------------------------------------------
+static void ConnectToResolvedSteamListing(const CServerListManager* self, const NetGameServer_t& server)
+{
+    uint64_t targetSteamId = 0;
+    if (!server.steamId.empty())
+    {
+        targetSteamId = strtoull(server.steamId.c_str(), nullptr, 10);
+    }
+
+    const bool useSteamTransport =
+        (server.transport == "steam" || server.transport.empty()) &&
+        cl_steam_transport.GetBool() &&
+        targetSteamId != 0;
+
+    string targetAddr;
+    int targetPort = 0;
+
+    if (useSteamTransport)
+    {
+        if (!IsSteamInitialized())
+        {
+            Error(eDLL_T::CLIENT, NO_ERROR, "ConnectToServer: Steam must be running to connect over Steam SDR\n");
+            ImGui::InsertNotification({ ImGuiToastType::Error, 5000, "Failed to connect!\nSteam is not running." });
+            return;
+        }
+        targetAddr = SteamPlatform::FormatSteamVirtualIPv6(targetSteamId);
+        targetPort = SteamPlatform::kSteamVirtualServerPort;
+    }
+    else if (!server.address.empty() && server.port > 0)
+    {
+        targetAddr = server.address;
+        targetPort = server.port;
+    }
+    else
+    {
+        Error(eDLL_T::CLIENT, NO_ERROR, "ConnectToServer: Server '%s' has no reachable address for current transport settings\n", server.name.c_str());
+        ImGui::InsertNotification({ ImGuiToastType::Error, 5000, "Failed to connect!\nEnable cl_steam_transport 1 for Steam-hosted servers." });
+        return;
+    }
+
+    if (cl_onlineAuthEnable.GetBool() && IsSteamInitialized())
+    {
+        ServerList_SetSteamSessionTicketCVars(targetSteamId);
+    }
+
+    Msg(eDLL_T::CLIENT, "Connecting to '%s' via %s ([%s]:%i)...\n",
+        server.name.c_str(),
+        useSteamTransport ? "Steam SDR" : "Direct UDP",
+        targetAddr.c_str(),
+        targetPort);
+
+    self->ConnectToServer(targetAddr, targetPort, server.netKey);
+}
+
+void CServerListManager::ConnectToSteamServer(const SteamPlatform::ServerListing_t& server) const
+{
+    const NetGameServer_t converted = ConvertSteamListing(server);
+    if (!ThreadInMainThread())
+    {
+        g_TaskQueue.Dispatch([this, converted]()
+            {
+                ConnectToResolvedSteamListing(this, converted);
+            }, 0);
+        return;
+    }
+    ConnectToResolvedSteamListing(this, converted);
 }
 
 void CServerListManager::ConnectToServerById(string svId) const
 {
     ImGui::InsertNotification({ ImGuiToastType::Info, 3000, "Connecting..." });
 
-    std::thread request([this, svId = std::move(svId)] {
-        string msToken;
-        string message;
-        MSConnectionInfo_t connInfo;
-
-        string steamTicket;
-        string steamUsername;
-        bool bSuccess = true;
-
-        if (cl_onlineAuthEnable.GetBool())
+    NetGameServer_t found;
+    bool hasFound = false;
+    {
+        AUTO_LOCK(m_Mutex);
+        for (const auto& s : m_vServerList)
         {
-            if (IsSteamInitialized())
+            if (s.serverId == svId)
             {
-                if (!SteamPlatform::RequestWebApiAuthTicketHex(steam_auth_identity.GetString(), steamTicket))
-                {
-                    bSuccess = false;
-                    message = "Failed to obtain Steam Web API auth ticket";
-                }
-                else
-                {
-                    steamUsername = SteamPlatform::GetPersonaName();
-                }
-            }
-            else if (g_PersonaName && g_PersonaName[0])
-            {
-                steamUsername = g_PersonaName;
+                found = s;
+                hasFound = true;
+                break;
             }
         }
+    }
 
-        if (bSuccess)
-        {
-            bSuccess = g_MasterServer.AuthForConnection(*g_NucleusID, svId, steamTicket.c_str(), steamUsername.c_str(), msToken, connInfo, message);
-        }
+    if (!hasFound)
+    {
+        Error(eDLL_T::CLIENT, NO_ERROR, "ConnectToServerById: Steam server '%s' no longer in list\n", svId.c_str());
+        ImGui::InsertNotification({ ImGuiToastType::Error, 5000, "Server not found; refresh the server list." });
+        return;
+    }
 
-        g_TaskQueue.Dispatch([this, bSuccess, message = std::move(message), connInfo = std::move(connInfo), msToken = std::move(msToken)] {
-            
-            if (bSuccess && !msToken.empty())
+    if (!ThreadInMainThread())
+    {
+        g_TaskQueue.Dispatch([this, found = std::move(found)]()
             {
-                ServerList_SetTokenCVars(msToken);
-            }
-
-            if (!bSuccess)
-            {
-                Error(eDLL_T::MS, ERROR_SUCCESS, "ConnectToServer: %s\n", message.c_str());
-                ImGui::InsertNotification({ ImGuiToastType::Error, 5000, "Failed to connect!\n%s", message.c_str() });
-                return;
-            }
-
-            // Respect cl_steam_transport when connecting to Steam-hosted servers.
-            // Default is 1 (use Steam SDR/P2P virtual IPv6 with zero port forwarding).
-            // Setting cl_steam_transport 0 attempts direct UDP if the master server provided a direct address.
-            string targetAddr = connInfo.addr;
-            int targetPort = connInfo.port;
-
-            if (connInfo.transport == "steam")
-            {
-                if (!cl_steam_transport.GetBool())
-                {
-                    if (!connInfo.directAddr.empty() && connInfo.directPort > 0)
-                    {
-                        targetAddr = connInfo.directAddr;
-                        targetPort = connInfo.directPort;
-                    }
-                    else
-                    {
-                        Error(eDLL_T::MS, ERROR_SUCCESS, "ConnectToServer: Server uses Steam transport and cl_steam_transport is 0\n");
-                        ImGui::InsertNotification({ ImGuiToastType::Error, 5000, "Failed to connect!\nEnable cl_steam_transport 1 to join Steam-hosted servers." });
-                        return;
-                    }
-                }
-                else if (!IsSteamInitialized())
-                {
-                    Error(eDLL_T::MS, ERROR_SUCCESS, "ConnectToServer: Server uses Steam transport but Steam is not initialized\n");
-                    ImGui::InsertNotification({ ImGuiToastType::Error, 5000, "Failed to connect!\nSteam must be running to join Steam-hosted servers." });
-                    return;
-                }
-            }
-
-            this->ConnectToServer(targetAddr, targetPort, connInfo.key);
-        
-        }, 0);
-    });
-
-    request.detach();
+                ConnectToResolvedSteamListing(this, found);
+            }, 0);
+    }
+    else
+    {
+        ConnectToResolvedSteamListing(this, found);
+    }
 }
 
 CServerListManager g_ServerListManager;

@@ -397,7 +397,7 @@ void CBrowser::DrawBrowserPanel(void)
 //-----------------------------------------------------------------------------
 void CBrowser::RefreshServerList(void)
 {
-    Msg(eDLL_T::CLIENT, "Refreshing server list with matchmaking host '%s'\n", pylon_matchmaking_hostname.GetString());
+    Msg(eDLL_T::CLIENT, "Refreshing Steam server list...\n");
 
     // Thread the request, and let the main thread assign status message back
     std::thread request([&]
@@ -781,53 +781,23 @@ void CBrowser::UpdateHostingStatus(void)
     }
     case HostStatus_e::HOSTING:
     {
-        if (*g_nServerRemoteChecksum == NULL) // Check if script checksum is valid yet.
+        const uint64_t lobbyId = SteamPlatform::GetHostedLobbyID();
+        if (lobbyId != 0)
         {
-            break;
+            m_hostToken = std::to_string(lobbyId);
+            m_hostMessage = Format("Steam Lobby active (%llu)", static_cast<unsigned long long>(lobbyId));
+            m_hostMessageColor = ImVec4(0.00f, 1.00f, 0.00f, 1.00f);
         }
-
-        const ServerVisibility_e serverVisibility = (ServerVisibility_e)pylon_host_visibility.GetInt();
-
-        if (serverVisibility == ServerVisibility_e::OFFLINE)
+        else if (SteamPlatform::IsInitialized())
         {
-            break;
+            m_hostMessage = "Publishing Steam Lobby...";
+            m_hostMessageColor = ImVec4(1.00f, 1.00f, 0.00f, 1.00f);
         }
-
-        string transportMode = "udp";
-        string hostSteamIdStr;
-        if (sv_steam_transport.GetBool())
+        else
         {
-            const uint64_t hostSteamId = SteamPlatform::GetHostTransportSteamID(false);
-            if (hostSteamId != 0)
-            {
-                transportMode = "steam";
-                hostSteamIdStr = std::to_string(hostSteamId);
-            }
+            m_hostMessage = "Steam offline (hosting local UDP only)";
+            m_hostMessageColor = ImVec4(1.00f, 0.50f, 0.00f, 1.00f);
         }
-
-        NetGameServer_t netGameServer
-        {
-            hostname->GetString(),
-            hostdesc.GetString(),
-            pylon_host_visibility.GetInt() == ServerVisibility_e::HIDDEN,
-            g_pHostState->m_levelName,
-            v_Playlists_GetCurrent(),
-            hostip->GetString(),
-            hostport->GetInt(),
-            g_pNetKey->GetBase64NetKey(),
-            "",
-            *g_nServerRemoteChecksum,
-            SDK_VERSION,
-            g_pServer->GetNumClients(),
-            gpGlobals->maxClients,
-            std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::system_clock::now().time_since_epoch()
-                ).count(),
-            transportMode,
-            hostSteamIdStr
-        };
-
-        SendHostingPostRequest(netGameServer);
         break;
     }
     default:

@@ -15,6 +15,7 @@
 #include "net_chan.h"
 #include "steamsdk/steamplatform.h"
 #include "ebisusdk/EbisuSDK.h"
+#include "networksystem/listmanager.h"
 #ifndef CLIENT_DLL
 #include "server/server.h"
 #include "client/client.h"
@@ -58,6 +59,7 @@ ConVar net_useRandomKey("net_useRandomKey", "1", FCVAR_RELEASE, "Use random AES 
 ConVar sv_steam_transport("sv_steam_transport", "1", FCVAR_RELEASE | FCVAR_ARCHIVE, "Host server over Steam Networking Sockets (SDR/P2P, no port forwarding needed). Set 0 for direct UDP only.");
 ConVar cl_steam_transport("cl_steam_transport", "1", FCVAR_RELEASE | FCVAR_ARCHIVE, "Connect via Steam Networking Sockets (SDR/P2P) when available. Set 0 to prefer direct UDP.");
 ConVar sv_steam_appid("sv_steam_appid", "1172470", FCVAR_RELEASE, "Steam AppID used when initializing dedicated SteamGameServer transport.");
+ConVar sv_steam_queryport("sv_steam_queryport", "27016", FCVAR_RELEASE, "UDP query port used by dedicated SteamGameServer for Steam Server Browser pings (0 = shared).");
 
 static ConVar net_tracePayload("net_tracePayload", "0", FCVAR_DEVELOPMENTONLY, "Log the payload of the send/recv datagram to a file on the disk.");
 static ConVar net_encryptionEnable("net_encryptionEnable", "1", FCVAR_DEVELOPMENTONLY | FCVAR_REPLICATED, "Use AES encryption on game packets.");
@@ -88,6 +90,11 @@ static void Steam_TransportStatus_f(const CCommand& /*args*/)
 		Msg(eDLL_T::ENGINE, "Virtual Address    : [%s]:%u\n",
 			SteamPlatform::FormatSteamVirtualIPv6(hostId).c_str(),
 			static_cast<unsigned>(SteamPlatform::kSteamVirtualServerPort));
+	}
+	if (!dedicated)
+	{
+		const uint64_t lobbyId = SteamPlatform::GetHostedLobbyID();
+		Msg(eDLL_T::ENGINE, "Hosted Steam Lobby : %llu\n", static_cast<unsigned long long>(lobbyId));
 	}
 	Msg(eDLL_T::ENGINE, "SDR Relay Network  : %s\n", SteamPlatform::GetRelayNetworkStatusString(dedicated).c_str());
 	Msg(eDLL_T::ENGINE, "Packets Sent/Recv  : %llu / %llu (%llu / %llu bytes, %llu failures)\n",
@@ -126,6 +133,9 @@ static void Connect_Steam_f(const CCommand& args)
 	{
 		NET_SetKey(args.Arg(2));
 	}
+
+	// Attach a fresh native Steam session ticket so BeginAuthSession succeeds without a master server.
+	ServerList_SetSteamSessionTicketCVars(targetSteamId);
 
 	const std::string virtualIp = SteamPlatform::FormatSteamVirtualIPv6(targetSteamId);
 	const string command = Format("connect \"[%s]:%u\"\n",

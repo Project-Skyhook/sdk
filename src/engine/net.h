@@ -62,6 +62,7 @@ extern ConVar net_useRandomKey;
 extern ConVar sv_steam_transport;
 extern ConVar cl_steam_transport;
 extern ConVar sv_steam_appid;
+extern ConVar sv_steam_queryport;
 
 ///////////////////////////////////////////////////////////////////////////////
 class VNet : public IDetour

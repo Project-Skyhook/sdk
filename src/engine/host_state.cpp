@@ -67,99 +67,9 @@ static ConVar host_autoReloadRespectGameState("host_autoReloadRespectGameState",
 
 static ConVar host_sessionId("host_sessionId", "", FCVAR_REPLICATED|FCVAR_DEVELOPMENTONLY, "Host session ID.");
 ConVar hostdesc("hostdesc", "", FCVAR_RELEASE, "Host game server description.");
-
-#ifdef DEDICATED
-//-----------------------------------------------------------------------------
-// Purpose: Send keep alive request to Pylon Master Server.
-// Output : Returns true on success, false otherwise.
-//-----------------------------------------------------------------------------
-static void HostState_KeepAlive()
-{
-	if (!g_pServer->IsActive() || !pylon_host_visibility.GetBool()) // Check for active game.
-	{
-		return;
-	}
-
-	string transportMode = "udp";
-	string hostSteamIdStr;
-
-	if (sv_steam_transport.GetBool())
-	{
-		const uint64_t gsId = SteamPlatform::GetHostTransportSteamID(true);
-		if (gsId != 0)
-		{
-			transportMode = "steam";
-			hostSteamIdStr = std::to_string(gsId);
-		}
-		else if (SteamPlatform::IsGameServerInitialized())
-		{
-			// Wait for SteamGameServer anonymous logon to complete before advertising
-			// so the server immediately registers as Steam SDR instead of flashing UDP.
-			return;
-		}
-	}
-
-	const NetGameServer_t gameServer
-	{
-		hostname->GetString(),
-		hostdesc.GetString(),
-		pylon_host_visibility.GetInt() == ServerVisibility_e::HIDDEN,
-		g_pHostState->m_levelName,
-		v_Playlists_GetCurrent(),
-		hostip->GetString(),
-		hostport->GetInt(),
-		g_pNetKey->GetBase64NetKey(),
-		"",
-		*g_nServerRemoteChecksum,
-		SDK_VERSION,
-		g_pServer->GetNumClients(),
-		gpGlobals->maxClients,
-		std::chrono::duration_cast<std::chrono::milliseconds>(
-			std::chrono::system_clock::now().time_since_epoch()
-			).count(),
-		transportMode,
-		hostSteamIdStr
-	};
-
-	std::thread request([&, gameServer]
-		{
-			string errorMsg;
-			string hostToken;
-			CNetAdr hostIp;
-
-			const bool result = g_MasterServer.PostServerHost(errorMsg, hostToken, hostIp, gameServer);
-
-			// Apply the data the next frame
-			g_TaskQueue.Dispatch([result, errorMsg, hostToken, hostIp]
-				{
-					if (!result)
-					{
-						if (!errorMsg.empty() && g_ServerHostManager.GetCurrentError().compare(errorMsg) != NULL)
-						{
-							g_ServerHostManager.SetCurrentError(errorMsg);
-							Error(eDLL_T::SERVER, NO_ERROR, "%s\n", errorMsg.c_str());
-						}
-					}
-					else // Attempt to log the token, if there is one.
-					{
-						if (!hostToken.empty() && g_ServerHostManager.GetCurrentToken().compare(hostToken) != NULL)
-						{
-							g_ServerHostManager.SetCurrentToken(hostToken);
-							Msg(eDLL_T::SERVER, "Published server with token: %s'%s%s%s'\n",
-								g_svReset.c_str(), g_svGreyB.c_str(),
-								hostToken.c_str(), g_svReset.c_str());
-						}
-					}
-
-					g_ServerHostManager.SetHostIP(hostIp);
-
-				}, 0);
-		}
-	);
-
-	request.detach();
-}
-#endif // DEDICATED
+#ifndef CLIENT_DLL
+static ConVar sv_steam_advertise("sv_steam_advertise", "1", FCVAR_RELEASE | FCVAR_ARCHIVE, "Advertise active dedicated server on Steam Server Browser (0=off, 1=public).");
+#endif // !CLIENT_DLL
 
 #ifndef CLIENT_DLL
 void HostState_HandleAutoReload()
@@ -218,22 +128,41 @@ void CHostState::FrameUpdate(CHostState* pHostState, double flCurrentTime, float
 	g_pHostState->Think();
 #ifdef DEDICATED
 	static bool s_bSteamGSAttempted = false;
-	if (sv_steam_transport.GetBool() && !IsSteamDisabled())
+	static double s_flLastSteamGsUpdate = 0.0;
+
+	if (!IsSteamDisabled())
 	{
 		if (!s_bSteamGSAttempted)
 		{
 			s_bSteamGSAttempted = true;
 			std::string gsErr;
 			const uint16_t gamePort = static_cast<uint16_t>(hostport ? hostport->GetInt() : 37015);
+			const uint16_t queryPort = static_cast<uint16_t>(sv_steam_queryport.GetInt());
 			const uint32_t appId = static_cast<uint32_t>(sv_steam_appid.GetInt());
 			auto onLog = [](const std::string& msg)
 			{
 				Msg(eDLL_T::SERVER, "[SteamTransport] %s\n", msg.c_str());
 			};
-
-			if (SteamPlatform::InitGameServer(gamePort, appId, onLog, gsErr))
+			auto onAuthInvalidated = [](uint64_t steamId, const std::string& reason)
 			{
-				Msg(eDLL_T::SERVER, "[SteamTransport] Dedicated SteamGameServer initialized (AppID %u, logging on anonymously for SDR relay...)\n", appId);
+				g_TaskQueue.Dispatch([steamId, reason]()
+				{
+					if (!g_pServer)
+						return;
+					for (int i = 0; i < g_pServer->GetMaxClients(); ++i)
+					{
+						CClient* pClient = g_pServer->GetClient(i);
+						if (pClient && pClient->IsConnected() && !pClient->IsFakeClient() && pClient->GetNucleusID() == steamId)
+						{
+							pClient->Disconnect(Reputation_t::REP_MARK_BAD, "Steam auth failed: %s", reason.c_str());
+						}
+					}
+				}, 0);
+			};
+
+			if (SteamPlatform::InitGameServer(gamePort, queryPort, appId, onLog, onAuthInvalidated, gsErr))
+			{
+				Msg(eDLL_T::SERVER, "[SteamTransport] Dedicated SteamGameServer initialized (AppID %u, queryPort %u, logging on anonymously...)\n", appId, queryPort);
 			}
 			else
 			{
@@ -241,16 +170,93 @@ void CHostState::FrameUpdate(CHostState* pHostState, double flCurrentTime, float
 			}
 		}
 
-		SteamPlatform::SetAcceptIncomingSessions(g_pServer->IsActive());
-		SteamPlatform::RunGameServerCallbacks();
-	}
-	else if (SteamPlatform::IsGameServerInitialized())
-	{
-		SteamPlatform::SetAcceptIncomingSessions(false);
-		SteamPlatform::RunGameServerCallbacks();
+		if (SteamPlatform::IsGameServerInitialized())
+		{
+			SteamPlatform::SetAcceptIncomingSessions(g_pServer->IsActive() && sv_steam_transport.GetBool());
+			SteamPlatform::RunGameServerCallbacks();
+
+			if (flCurrentTime - s_flLastSteamGsUpdate >= 2.0)
+			{
+				s_flLastSteamGsUpdate = flCurrentTime;
+				const bool isRealMap = g_pServer->IsActive() && g_pHostState->m_levelName[0] && V_stricmp(g_pHostState->m_levelName, "mp_lobby") != 0;
+
+				SteamPlatform::HostAdvertise_t adv;
+				adv.name = hostname ? hostname->GetString() : "Skyhook Server";
+				adv.description = hostdesc.GetString();
+				adv.map = g_pHostState->m_levelName;
+				adv.playlist = v_Playlists_GetCurrent() ? v_Playlists_GetCurrent() : "";
+				adv.version = SDK_VERSION;
+				adv.transport = (sv_steam_transport.GetBool() && SteamPlatform::IsGameServerLoggedOn()) ? "steam" : "udp";
+				adv.netKey = g_pNetKey ? g_pNetKey->GetBase64NetKey() : "";
+				adv.ip = hostip ? hostip->GetString() : "";
+				adv.port = static_cast<uint16_t>(hostport ? hostport->GetInt() : 37015);
+				adv.checksum = g_nServerRemoteChecksum ? *g_nServerRemoteChecksum : 0;
+				adv.numPlayers = g_pServer->GetNumClients();
+				adv.maxPlayers = gpGlobals ? gpGlobals->maxClients : 60;
+				adv.visibility = (isRealMap && (sv_steam_advertise.GetBool() || pylon_host_visibility.GetInt() == 2)) ? 2 : 0;
+
+				SteamPlatform::UpdateGameServerListing(adv);
+			}
+		}
 	}
 #elif !defined(CLIENT_DLL)
-	SteamPlatform::SetAcceptIncomingSessions(g_pServer->IsActive() && sv_steam_transport.GetBool());
+	{
+		static bool s_bClientAuthCbRegistered = false;
+		if (!s_bClientAuthCbRegistered && IsSteamInitialized())
+		{
+			s_bClientAuthCbRegistered = true;
+			SteamPlatform::SetClientAuthInvalidatedCallback([](uint64_t steamId, const std::string& reason)
+			{
+				g_TaskQueue.Dispatch([steamId, reason]()
+				{
+					if (!g_pServer)
+						return;
+					for (int i = 0; i < g_pServer->GetMaxClients(); ++i)
+					{
+						CClient* pClient = g_pServer->GetClient(i);
+						if (pClient && pClient->IsConnected() && !pClient->IsFakeClient() && pClient->GetNucleusID() == steamId)
+						{
+							pClient->Disconnect(Reputation_t::REP_MARK_BAD, "Steam auth failed: %s", reason.c_str());
+						}
+					}
+				}, 0);
+			});
+		}
+
+		static double s_flLastSteamLobbyUpdate = 0.0;
+		const bool isHostingMatch = g_pServer->IsActive() && g_pHostState->m_levelName[0] && V_stricmp(g_pHostState->m_levelName, "mp_lobby") != 0;
+		SteamPlatform::SetAcceptIncomingSessions(isHostingMatch && sv_steam_transport.GetBool());
+
+		if (IsSteamInitialized() && (flCurrentTime - s_flLastSteamLobbyUpdate >= 2.0))
+		{
+			s_flLastSteamLobbyUpdate = flCurrentTime;
+			const int vis = pylon_host_visibility.GetInt();
+
+			if (isHostingMatch && vis > 0)
+			{
+				SteamPlatform::HostAdvertise_t adv;
+				adv.name = hostname ? hostname->GetString() : "Skyhook Match";
+				adv.description = hostdesc.GetString();
+				adv.map = g_pHostState->m_levelName;
+				adv.playlist = v_Playlists_GetCurrent() ? v_Playlists_GetCurrent() : "";
+				adv.version = SDK_VERSION;
+				adv.transport = sv_steam_transport.GetBool() ? "steam" : "udp";
+				adv.netKey = g_pNetKey ? g_pNetKey->GetBase64NetKey() : "";
+				adv.ip = hostip ? hostip->GetString() : "";
+				adv.port = static_cast<uint16_t>(hostport ? hostport->GetInt() : 37015);
+				adv.checksum = g_nServerRemoteChecksum ? *g_nServerRemoteChecksum : 0;
+				adv.numPlayers = g_pServer->GetNumClients();
+				adv.maxPlayers = gpGlobals ? gpGlobals->maxClients : 60;
+				adv.visibility = vis;
+
+				SteamPlatform::UpdateHostedLobby(adv);
+			}
+			else if (SteamPlatform::GetHostedLobbyID() != 0)
+			{
+				SteamPlatform::LeaveHostedLobby();
+			}
+		}
+	}
 #endif // DEDICATED
 #ifndef CLIENT_DLL
 	RCONServer()->RunFrame();
@@ -487,29 +493,6 @@ void CHostState::Think(void) const
 		SV_CheckClientsForBan();
 		banListTimer.Start();
 	}
-#ifdef DEDICATED
-	if (pylonTimer.GetDurationInProgress().GetSeconds() > pylon_host_update_interval.GetFloat())
-	{
-		HostState_KeepAlive();
-		pylonTimer.Start();
-	}
-#endif // DEDICATED
-
-	if (authTimer.GetDurationInProgress().GetSeconds() > pylon_auth_refresh_interval.GetFloat())
-	{
-		// Don't bother getting keys if we aren't even using online auth
-		if (sv_onlineAuthEnable.GetBool() && g_pServer->IsActive())
-		{
-			const char* const pszMapName = g_pServer->GetMapName();
-			if (IsDedicated() || (V_strcmp(pszMapName, "mp_lobby") != 0 && V_strcmp(pszMapName, "mp_npe") != 0))
-			{
-				CClient::CheckMSForNewAuthKey();
-			}
-		}
-
-		authTimer.Start();
-	}
-
 #endif // !CLIENT_DLL
 }
 

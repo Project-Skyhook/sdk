@@ -4,6 +4,7 @@
 #include "tier1/cvar.h"
 #include "ebisusdk/EbisuSDK.h"
 #include "steamsdk/steamplatform.h"
+#include "networksystem/listmanager.h"
 #include "engine/server/sv_main.h"
 
 static void Steam_OverlayPosChanged_f(IConVar* var, const char* pOldValue, float flOldValue, ChangeUserData_t pUserData)
@@ -101,6 +102,10 @@ void HEbisuSDK_Init()
 			{
 				Msg(eDLL_T::ENGINE, "[SteamTransport] %s\n", msg.c_str());
 			}, 0);
+		};
+		callbacks.onLobbyJoinRequested = [](const SteamPlatform::ServerListing_t& server)
+		{
+			g_ServerListManager.ConnectToSteamServer(server);
 		};
 
 		if (SteamPlatform::Init(callbacks))

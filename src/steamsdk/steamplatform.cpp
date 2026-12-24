@@ -1,12 +1,15 @@
 #include "steamplatform.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 
 #ifdef USE_STEAMWORKS
@@ -16,6 +19,7 @@
 #include <Windows.h>
 #include <steam/steam_api.h>
 #include <steam/steam_gameserver.h>
+#include <steam/isteammatchmaking.h>
 #include <steam/isteamnetworkingmessages.h>
 #include <steam/isteamnetworkingutils.h>
 #endif
@@ -31,6 +35,7 @@ namespace SteamPlatform
 		std::atomic<bool> s_bGameServerInit{ false };
 		std::atomic<bool> s_bGameServerLoggedOn{ false };
 		std::atomic<uint64_t> s_uGameServerSteamId{ 0 };
+		std::atomic<uint64_t> s_uHostedLobbyId{ 0 };
 
 		std::atomic<bool> s_bAcceptIncomingSessions{ false };
 
@@ -42,11 +47,13 @@ namespace SteamPlatform
 
 		Callbacks_t s_Callbacks;
 		std::function<void(const std::string&)> s_GameServerLogCb;
+		std::function<void(uint64_t, const std::string&)> s_GameServerAuthInvalidCb;
 
 		std::mutex s_PeerMutex;
 		std::unordered_set<uint64_t> s_KnownOutboundPeers;
 
 #ifdef USE_STEAMWORKS
+		// Web API auth ticket state (optional Pylon mode)
 		std::mutex s_TicketMutex;
 		std::condition_variable s_TicketCv;
 		HAuthTicket s_hActiveTicket = k_HAuthTicketInvalid;
@@ -54,6 +61,27 @@ namespace SteamPlatform
 		bool s_bTicketReady = false;
 		bool s_bTicketSuccess = false;
 		std::string s_PendingTicketHex;
+
+		// Native Steam session auth ticket state
+		HAuthTicket s_hSessionTicket = k_HAuthTicketInvalid;
+
+		// Listen server lobby hosting state (main thread)
+		bool s_bCreatingLobby = false;
+		int s_LastLobbyVisibility = 0;
+		HostAdvertise_t s_DesiredLobbyInfo;
+		bool s_bHasDesiredLobby = false;
+		std::unordered_map<std::string, std::string> s_CachedLobbyData;
+
+		// Dedicated server advertisement cache (main thread)
+		bool s_bGsAdvertising = false;
+		std::string s_LastGsName;
+		std::string s_LastGsDesc;
+		std::string s_LastGsMap;
+		std::string s_LastGsTags;
+		int s_LastGsMaxPlayers = -1;
+
+		// Pending Friend "Join Game" lobby join
+		uint64_t s_PendingJoinLobbyId = 0;
 
 		static bool EnsureSteamApiDllLoaded()
 		{
@@ -97,6 +125,38 @@ namespace SteamPlatform
 			}
 		}
 
+		static const char* BeginAuthResultToString(EBeginAuthSessionResult r)
+		{
+			switch (r)
+			{
+			case k_EBeginAuthSessionResultOK:               return "OK";
+			case k_EBeginAuthSessionResultInvalidTicket:    return "Invalid Steam auth ticket";
+			case k_EBeginAuthSessionResultDuplicateRequest: return "Duplicate Steam auth session";
+			case k_EBeginAuthSessionResultInvalidVersion:   return "Invalid Steam ticket version";
+			case k_EBeginAuthSessionResultGameMismatch:     return "Steam ticket app mismatch";
+			case k_EBeginAuthSessionResultExpiredTicket:    return "Expired Steam auth ticket";
+			default:                                        return "Steam auth failed";
+			}
+		}
+
+		static const char* AuthResponseToString(EAuthSessionResponse r)
+		{
+			switch (r)
+			{
+			case k_EAuthSessionResponseOK:                                 return "OK";
+			case k_EAuthSessionResponseUserNotConnectedToSteam:            return "Not connected to Steam";
+			case k_EAuthSessionResponseNoLicenseOrExpired:                 return "No Steam license";
+			case k_EAuthSessionResponseVACBanned:                          return "VAC banned";
+			case k_EAuthSessionResponseLoggedInElseWhere:                  return "Steam account logged in elsewhere";
+			case k_EAuthSessionResponseVACCheckTimedOut:                   return "VAC check timed out";
+			case k_EAuthSessionResponseAuthTicketCanceled:                 return "Steam auth ticket canceled";
+			case k_EAuthSessionResponseAuthTicketInvalidAlreadyUsed:       return "Steam auth ticket already used";
+			case k_EAuthSessionResponseAuthTicketInvalid:                  return "Invalid Steam auth ticket";
+			case k_EAuthSessionResponsePublisherIssuedBan:                 return "Game banned";
+			default:                                                       return "Steam authentication invalidated";
+			}
+		}
+
 		static void LogClientTransport(const std::string& msg)
 		{
 			if (s_Callbacks.onTransportLog)
@@ -113,6 +173,282 @@ namespace SteamPlatform
 			}
 		}
 
+		static std::string BuildGameTags(const HostAdvertise_t& info)
+		{
+			// Format: skyhook,v:<ver>,p:<playlist>,c:<checksum>,t:<transport>,k:<netKey>
+			// Fits well within Steam's 128-byte k_cbMaxGameServerTags limit.
+			std::string tags = "skyhook";
+			if (!info.version.empty())
+				tags += ",v:" + info.version;
+			if (!info.playlist.empty())
+				tags += ",p:" + info.playlist;
+			tags += ",c:" + std::to_string(info.checksum);
+			tags += ",t:" + (info.transport.empty() ? std::string("steam") : info.transport);
+			if (!info.netKey.empty())
+				tags += ",k:" + info.netKey;
+
+			if (tags.size() >= k_cbMaxGameServerTags)
+				tags.resize(k_cbMaxGameServerTags - 1);
+			return tags;
+		}
+
+		static bool ParseGameTags(const char* rawTags, ServerListing_t& out)
+		{
+			if (!rawTags || !rawTags[0])
+				return false;
+
+			std::string s(rawTags);
+			bool isSkyhook = false;
+			size_t pos = 0;
+
+			while (pos <= s.size())
+			{
+				size_t comma = s.find(',', pos);
+				std::string tok = (comma == std::string::npos) ? s.substr(pos) : s.substr(pos, comma - pos);
+
+				if (tok == "skyhook")
+				{
+					isSkyhook = true;
+				}
+				else if (tok.size() > 2 && tok[1] == ':')
+				{
+					const char key = tok[0];
+					const std::string val = tok.substr(2);
+					switch (key)
+					{
+					case 'v': out.version = val; break;
+					case 'p': out.playlist = val; break;
+					case 'c': out.checksum = static_cast<uint32_t>(std::strtoul(val.c_str(), nullptr, 10)); break;
+					case 't': out.transport = val; break;
+					case 'k': out.netKey = val; break;
+					default: break;
+					}
+				}
+
+				if (comma == std::string::npos)
+					break;
+				pos = comma + 1;
+			}
+
+			return isSkyhook;
+		}
+
+		static bool ReadLobbyListing(CSteamID lobbyId, ServerListing_t& out)
+		{
+			ISteamMatchmaking* pMM = SteamMatchmaking();
+			if (!pMM || !lobbyId.IsValid())
+				return false;
+
+			auto getKey = [&](const char* key) -> std::string
+			{
+				const char* v = pMM->GetLobbyData(lobbyId, key);
+				return v ? std::string(v) : std::string();
+			};
+
+			if (getKey("skyhook") != "1")
+				return false;
+
+			out = {};
+			out.serverId = "steam_lobby:" + std::to_string(lobbyId.ConvertToUint64());
+			out.name = getKey("name");
+			out.description = getKey("desc");
+			out.map = getKey("map");
+			out.playlist = getKey("playlist");
+			out.version = getKey("ver");
+			out.transport = getKey("transport");
+			if (out.transport.empty())
+				out.transport = "steam";
+			out.steamId = getKey("hostSteamId");
+			out.address = getKey("ip");
+			out.port = std::atoi(getKey("port").c_str());
+			out.netKey = getKey("netKey");
+			out.checksum = static_cast<uint32_t>(std::strtoul(getKey("checksum").c_str(), nullptr, 10));
+			out.numPlayers = std::atoi(getKey("players").c_str());
+			out.maxPlayers = std::atoi(getKey("maxPlayers").c_str());
+			out.hidden = (getKey("hidden") == "1");
+			out.isDedicated = false;
+
+			if (out.name.empty() || out.map.empty())
+				return false;
+
+			if (out.transport == "steam" && out.steamId.empty())
+			{
+				const CSteamID owner = pMM->GetLobbyOwner(lobbyId);
+				if (owner.IsValid())
+					out.steamId = std::to_string(owner.ConvertToUint64());
+			}
+
+			return true;
+		}
+
+		static void ApplyLobbyData(CSteamID lobbyId, const HostAdvertise_t& info)
+		{
+			ISteamMatchmaking* pMM = SteamMatchmaking();
+			if (!pMM || !lobbyId.IsValid())
+				return;
+
+			auto setIfChanged = [&](const char* key, const std::string& val)
+			{
+				auto it = s_CachedLobbyData.find(key);
+				if (it != s_CachedLobbyData.end() && it->second == val)
+					return;
+				pMM->SetLobbyData(lobbyId, key, val.c_str());
+				s_CachedLobbyData[key] = val;
+			};
+
+			const uint64_t hostId = SteamUser() ? SteamUser()->GetSteamID().ConvertToUint64() : 0;
+
+			setIfChanged("skyhook", "1");
+			setIfChanged("ver", info.version);
+			setIfChanged("name", info.name);
+			setIfChanged("desc", info.description);
+			setIfChanged("map", info.map);
+			setIfChanged("playlist", info.playlist);
+			setIfChanged("checksum", std::to_string(info.checksum));
+			setIfChanged("players", std::to_string(info.numPlayers));
+			setIfChanged("maxPlayers", std::to_string(info.maxPlayers));
+			setIfChanged("transport", info.transport.empty() ? std::string("steam") : info.transport);
+			setIfChanged("hostSteamId", hostId ? std::to_string(hostId) : std::string());
+			setIfChanged("netKey", info.netKey);
+			setIfChanged("ip", info.ip);
+			setIfChanged("port", std::to_string(info.port));
+			setIfChanged("hidden", info.visibility == 1 ? "1" : "0");
+
+			if (info.visibility != s_LastLobbyVisibility)
+			{
+				const ELobbyType type = (info.visibility == 2) ? k_ELobbyTypePublic : k_ELobbyTypeFriendsOnly;
+				pMM->SetLobbyType(lobbyId, type);
+				pMM->SetLobbyJoinable(lobbyId, true);
+				s_LastLobbyVisibility = info.visibility;
+			}
+		}
+
+		// Server Browser Query State (coordinated between background caller thread and main thread pump)
+		struct ServerListQueryState_t
+		{
+			std::mutex mutex;
+			std::condition_variable cv;
+
+			bool startRequested = false;
+			bool cancelRequested = false;
+			bool inProgress = false;
+			uint32_t appId = 1172470;
+			std::string sdkVersion;
+
+			bool lobbiesDone = true;
+			bool internetDone = true;
+			bool lanDone = true;
+
+			HServerListRequest hInternetReq = nullptr;
+			HServerListRequest hLanReq = nullptr;
+
+			std::vector<ServerListing_t> results;
+			std::unordered_set<std::string> seenKeys;
+			std::string error;
+
+			bool AllDoneLocked() const
+			{
+				return lobbiesDone && internetDone && lanDone;
+			}
+		};
+
+		ServerListQueryState_t s_BrowserQuery;
+
+		static std::string FormatIPv4HostOrder(uint32 unIP)
+		{
+			char buf[32];
+			std::snprintf(buf, sizeof(buf), "%u.%u.%u.%u",
+				(unIP >> 24) & 0xFFu,
+				(unIP >> 16) & 0xFFu,
+				(unIP >> 8) & 0xFFu,
+				unIP & 0xFFu);
+			return std::string(buf);
+		}
+
+		class CSteamServerListResponse final : public ISteamMatchmakingServerListResponse
+		{
+		public:
+			void ServerResponded(HServerListRequest hRequest, int iServer) override
+			{
+				ISteamMatchmakingServers* pServers = SteamMatchmakingServers();
+				if (!pServers)
+					return;
+
+				gameserveritem_t* pItem = pServers->GetServerDetails(hRequest, iServer);
+				if (!pItem)
+					return;
+
+				ServerListing_t listing;
+				if (!ParseGameTags(pItem->m_szGameTags, listing))
+					return;
+
+				std::lock_guard<std::mutex> lock(s_BrowserQuery.mutex);
+				if (!s_BrowserQuery.inProgress)
+					return;
+
+				if (!s_BrowserQuery.sdkVersion.empty() && !listing.version.empty() &&
+					listing.version != s_BrowserQuery.sdkVersion)
+				{
+					return;
+				}
+
+				const uint64_t gsSteamId = pItem->m_steamID.IsValid() ? pItem->m_steamID.ConvertToUint64() : 0;
+				const std::string ipStr = FormatIPv4HostOrder(pItem->m_NetAdr.GetIP());
+				const int connPort = static_cast<int>(pItem->m_NetAdr.GetConnectionPort());
+
+				if (listing.transport.empty())
+					listing.transport = (gsSteamId != 0) ? "steam" : "udp";
+
+				if (gsSteamId != 0)
+					listing.steamId = std::to_string(gsSteamId);
+
+				listing.address = ipStr;
+				listing.port = connPort;
+				listing.name = pItem->GetName();
+				listing.description = pItem->m_szGameDescription;
+				listing.map = pItem->m_szMap;
+				listing.numPlayers = pItem->m_nPlayers;
+				listing.maxPlayers = pItem->m_nMaxPlayers;
+				listing.ping = pItem->m_nPing;
+				listing.isDedicated = true;
+
+				const std::string dedupKey = (gsSteamId != 0)
+					? ("gs:" + listing.steamId)
+					: ("udp:" + ipStr + ":" + std::to_string(connPort));
+
+				if (!s_BrowserQuery.seenKeys.insert(dedupKey).second)
+					return;
+
+				listing.serverId = (gsSteamId != 0)
+					? ("steam_gs:" + listing.steamId)
+					: ("steam_udp:" + ipStr + ":" + std::to_string(connPort));
+
+				s_BrowserQuery.results.push_back(std::move(listing));
+			}
+
+			void ServerFailedToRespond(HServerListRequest /*hRequest*/, int /*iServer*/) override {}
+
+			void RefreshComplete(HServerListRequest hRequest, EMatchMakingServerResponse /*response*/) override
+			{
+				std::lock_guard<std::mutex> lock(s_BrowserQuery.mutex);
+				if (hRequest == s_BrowserQuery.hInternetReq)
+				{
+					s_BrowserQuery.internetDone = true;
+				}
+				else if (hRequest == s_BrowserQuery.hLanReq)
+				{
+					s_BrowserQuery.lanDone = true;
+				}
+
+				if (s_BrowserQuery.AllDoneLocked())
+				{
+					s_BrowserQuery.cv.notify_all();
+				}
+			}
+		};
+
+		CSteamServerListResponse s_ServerListResponse;
+
 		class CSteamCallbackHandler
 		{
 		public:
@@ -121,6 +457,15 @@ namespace SteamPlatform
 			STEAM_CALLBACK(CSteamCallbackHandler, OnGetTicketForWebApiResponse, GetTicketForWebApiResponse_t);
 			STEAM_CALLBACK(CSteamCallbackHandler, OnMessagesSessionRequest, SteamNetworkingMessagesSessionRequest_t);
 			STEAM_CALLBACK(CSteamCallbackHandler, OnMessagesSessionFailed, SteamNetworkingMessagesSessionFailed_t);
+			STEAM_CALLBACK(CSteamCallbackHandler, OnValidateAuthTicketResponse, ValidateAuthTicketResponse_t);
+			STEAM_CALLBACK(CSteamCallbackHandler, OnGameLobbyJoinRequested, GameLobbyJoinRequested_t);
+			STEAM_CALLBACK(CSteamCallbackHandler, OnLobbyDataUpdate, LobbyDataUpdate_t);
+
+			CCallResult<CSteamCallbackHandler, LobbyCreated_t> m_CallResultLobbyCreated;
+			CCallResult<CSteamCallbackHandler, LobbyMatchList_t> m_CallResultLobbyMatchList;
+
+			void OnLobbyCreated(LobbyCreated_t* pParam, bool bIOFailure);
+			void OnLobbyMatchList(LobbyMatchList_t* pParam, bool bIOFailure);
 		};
 
 		void CSteamCallbackHandler::OnPersonaStateChange(PersonaStateChange_t* pParam)
@@ -223,6 +568,105 @@ namespace SteamPlatform
 			LogClientTransport(buf);
 		}
 
+		void CSteamCallbackHandler::OnValidateAuthTicketResponse(ValidateAuthTicketResponse_t* pParam)
+		{
+			if (!pParam)
+				return;
+
+			if (pParam->m_eAuthSessionResponse != k_EAuthSessionResponseOK)
+			{
+				const uint64_t sid = pParam->m_SteamID.ConvertToUint64();
+				const char* reason = AuthResponseToString(pParam->m_eAuthSessionResponse);
+				if (s_Callbacks.onAuthInvalidated)
+				{
+					s_Callbacks.onAuthInvalidated(sid, reason);
+				}
+			}
+		}
+
+		void CSteamCallbackHandler::OnGameLobbyJoinRequested(GameLobbyJoinRequested_t* pParam)
+		{
+			if (!pParam || !SteamMatchmaking())
+				return;
+
+			const uint64_t lobbyId = pParam->m_steamIDLobby.ConvertToUint64();
+			s_PendingJoinLobbyId = lobbyId;
+			SteamMatchmaking()->RequestLobbyData(pParam->m_steamIDLobby);
+			LogClientTransport("Steam friend lobby join requested: " + std::to_string(lobbyId));
+		}
+
+		void CSteamCallbackHandler::OnLobbyDataUpdate(LobbyDataUpdate_t* pParam)
+		{
+			if (!pParam || !pParam->m_bSuccess || s_PendingJoinLobbyId == 0)
+				return;
+
+			if (pParam->m_ulSteamIDLobby != s_PendingJoinLobbyId)
+				return;
+
+			s_PendingJoinLobbyId = 0;
+
+			ServerListing_t listing;
+			if (ReadLobbyListing(CSteamID(pParam->m_ulSteamIDLobby), listing) && s_Callbacks.onLobbyJoinRequested)
+			{
+				s_Callbacks.onLobbyJoinRequested(listing);
+			}
+		}
+
+		void CSteamCallbackHandler::OnLobbyCreated(LobbyCreated_t* pParam, bool bIOFailure)
+		{
+			s_bCreatingLobby = false;
+
+			if (bIOFailure || !pParam || pParam->m_eResult != k_EResultOK)
+			{
+				LogClientTransport("Failed to create Steam Lobby (EResult=" +
+					std::to_string(pParam ? static_cast<int>(pParam->m_eResult) : -1) + ")");
+				return;
+			}
+
+			const CSteamID lobbyId(pParam->m_ulSteamIDLobby);
+			if (!s_bHasDesiredLobby || s_DesiredLobbyInfo.visibility == 0)
+			{
+				if (SteamMatchmaking())
+					SteamMatchmaking()->LeaveLobby(lobbyId);
+				return;
+			}
+
+			s_uHostedLobbyId.store(pParam->m_ulSteamIDLobby, std::memory_order_release);
+			s_CachedLobbyData.clear();
+			s_LastLobbyVisibility = -1;
+			ApplyLobbyData(lobbyId, s_DesiredLobbyInfo);
+
+			LogClientTransport("Created Steam Lobby " + std::to_string(pParam->m_ulSteamIDLobby) +
+				" for listen server '" + s_DesiredLobbyInfo.name + "'");
+		}
+
+		void CSteamCallbackHandler::OnLobbyMatchList(LobbyMatchList_t* pParam, bool bIOFailure)
+		{
+			std::lock_guard<std::mutex> lock(s_BrowserQuery.mutex);
+			if (!bIOFailure && pParam && SteamMatchmaking())
+			{
+				const uint32 count = pParam->m_nLobbiesMatching;
+				for (uint32 i = 0; i < count; ++i)
+				{
+					const CSteamID lobbyId = SteamMatchmaking()->GetLobbyByIndex(static_cast<int>(i));
+					ServerListing_t listing;
+					if (ReadLobbyListing(lobbyId, listing))
+					{
+						if (s_BrowserQuery.seenKeys.insert("lobby:" + std::to_string(lobbyId.ConvertToUint64())).second)
+						{
+							s_BrowserQuery.results.push_back(std::move(listing));
+						}
+					}
+				}
+			}
+
+			s_BrowserQuery.lobbiesDone = true;
+			if (s_BrowserQuery.AllDoneLocked())
+			{
+				s_BrowserQuery.cv.notify_all();
+			}
+		}
+
 		class CSteamGameServerCallbackHandler
 		{
 		public:
@@ -231,6 +675,7 @@ namespace SteamPlatform
 			STEAM_GAMESERVER_CALLBACK(CSteamGameServerCallbackHandler, OnSteamServersDisconnected, SteamServersDisconnected_t);
 			STEAM_GAMESERVER_CALLBACK(CSteamGameServerCallbackHandler, OnMessagesSessionRequest, SteamNetworkingMessagesSessionRequest_t);
 			STEAM_GAMESERVER_CALLBACK(CSteamGameServerCallbackHandler, OnMessagesSessionFailed, SteamNetworkingMessagesSessionFailed_t);
+			STEAM_GAMESERVER_CALLBACK(CSteamGameServerCallbackHandler, OnValidateAuthTicketResponse, ValidateAuthTicketResponse_t);
 		};
 
 		void CSteamGameServerCallbackHandler::OnSteamServersConnected(SteamServersConnected_t* /*pParam*/)
@@ -239,7 +684,7 @@ namespace SteamPlatform
 			s_uGameServerSteamId.store(sid, std::memory_order_release);
 			s_bGameServerLoggedOn.store(sid != 0, std::memory_order_release);
 
-			char buf[160];
+			char buf[192];
 			std::snprintf(buf, sizeof(buf), "Steam GameServer connected: SteamID=%llu virtual=[%s]:%u",
 				static_cast<unsigned long long>(sid),
 				FormatSteamVirtualIPv6(sid).c_str(),
@@ -297,8 +742,134 @@ namespace SteamPlatform
 			LogServerTransport(buf);
 		}
 
+		void CSteamGameServerCallbackHandler::OnValidateAuthTicketResponse(ValidateAuthTicketResponse_t* pParam)
+		{
+			if (!pParam)
+				return;
+
+			const uint64_t sid = pParam->m_SteamID.ConvertToUint64();
+			if (pParam->m_eAuthSessionResponse == k_EAuthSessionResponseOK)
+			{
+				LogServerTransport("Steam validated client ticket for " + std::to_string(sid));
+			}
+			else
+			{
+				const char* reason = AuthResponseToString(pParam->m_eAuthSessionResponse);
+				LogServerTransport("Steam invalidated client ticket for " + std::to_string(sid) + ": " + reason);
+				if (s_GameServerAuthInvalidCb)
+				{
+					s_GameServerAuthInvalidCb(sid, reason);
+				}
+			}
+		}
+
 		std::unique_ptr<CSteamCallbackHandler> s_pCallbackHandler;
 		std::unique_ptr<CSteamGameServerCallbackHandler> s_pGameServerCallbackHandler;
+
+		static void PumpBrowserQueryMainThread()
+		{
+			std::lock_guard<std::mutex> lock(s_BrowserQuery.mutex);
+
+			if (s_BrowserQuery.cancelRequested)
+			{
+				s_BrowserQuery.cancelRequested = false;
+				if (ISteamMatchmakingServers* pServers = SteamMatchmakingServers())
+				{
+					if (s_BrowserQuery.hInternetReq)
+					{
+						pServers->ReleaseRequest(s_BrowserQuery.hInternetReq);
+						s_BrowserQuery.hInternetReq = nullptr;
+					}
+					if (s_BrowserQuery.hLanReq)
+					{
+						pServers->ReleaseRequest(s_BrowserQuery.hLanReq);
+						s_BrowserQuery.hLanReq = nullptr;
+					}
+				}
+				if (s_pCallbackHandler)
+				{
+					s_pCallbackHandler->m_CallResultLobbyMatchList.Cancel();
+				}
+				s_BrowserQuery.inProgress = false;
+				s_BrowserQuery.lobbiesDone = true;
+				s_BrowserQuery.internetDone = true;
+				s_BrowserQuery.lanDone = true;
+				s_BrowserQuery.cv.notify_all();
+			}
+
+			if (!s_BrowserQuery.startRequested)
+				return;
+
+			s_BrowserQuery.startRequested = false;
+			s_BrowserQuery.results.clear();
+			s_BrowserQuery.seenKeys.clear();
+			s_BrowserQuery.error.clear();
+			s_BrowserQuery.inProgress = true;
+			s_BrowserQuery.lobbiesDone = true;
+			s_BrowserQuery.internetDone = true;
+			s_BrowserQuery.lanDone = true;
+
+			// 1. Query Steam Lobbies (Listen Servers)
+			if (ISteamMatchmaking* pMM = SteamMatchmaking(); pMM && s_pCallbackHandler)
+			{
+				pMM->AddRequestLobbyListStringFilter("skyhook", "1", k_ELobbyComparisonEqual);
+				if (!s_BrowserQuery.sdkVersion.empty())
+				{
+					pMM->AddRequestLobbyListStringFilter("ver", s_BrowserQuery.sdkVersion.c_str(), k_ELobbyComparisonEqual);
+				}
+				pMM->AddRequestLobbyListDistanceFilter(k_ELobbyDistanceFilterWorldwide);
+				pMM->AddRequestLobbyListResultCountFilter(100);
+
+				const SteamAPICall_t hCall = pMM->RequestLobbyList();
+				if (hCall != k_uAPICallInvalid)
+				{
+					s_BrowserQuery.lobbiesDone = false;
+					s_pCallbackHandler->m_CallResultLobbyMatchList.Set(hCall, s_pCallbackHandler.get(), &CSteamCallbackHandler::OnLobbyMatchList);
+				}
+			}
+
+			// 2. Query Steam Dedicated Servers (Internet + LAN)
+			if (ISteamMatchmakingServers* pServers = SteamMatchmakingServers())
+			{
+				if (s_BrowserQuery.hInternetReq)
+				{
+					pServers->ReleaseRequest(s_BrowserQuery.hInternetReq);
+					s_BrowserQuery.hInternetReq = nullptr;
+				}
+				if (s_BrowserQuery.hLanReq)
+				{
+					pServers->ReleaseRequest(s_BrowserQuery.hLanReq);
+					s_BrowserQuery.hLanReq = nullptr;
+				}
+
+				MatchMakingKeyValuePair_t filterTags("gametagsand", "skyhook");
+				MatchMakingKeyValuePair_t* pFilters[1] = { &filterTags };
+
+				s_BrowserQuery.hInternetReq = pServers->RequestInternetServerList(
+					s_BrowserQuery.appId,
+					pFilters,
+					1,
+					&s_ServerListResponse);
+				if (s_BrowserQuery.hInternetReq)
+				{
+					s_BrowserQuery.internetDone = false;
+				}
+
+				s_BrowserQuery.hLanReq = pServers->RequestLANServerList(
+					s_BrowserQuery.appId,
+					&s_ServerListResponse);
+				if (s_BrowserQuery.hLanReq)
+				{
+					s_BrowserQuery.lanDone = false;
+				}
+			}
+
+			if (s_BrowserQuery.AllDoneLocked())
+			{
+				s_BrowserQuery.inProgress = false;
+				s_BrowserQuery.cv.notify_all();
+			}
+		}
 #endif // USE_STEAMWORKS
 	}
 
@@ -354,12 +925,41 @@ namespace SteamPlatform
 		if (!s_bInitialized.exchange(false, std::memory_order_acq_rel))
 			return;
 
+		LeaveHostedLobby();
+
+		{
+			std::lock_guard<std::mutex> lock(s_BrowserQuery.mutex);
+			if (ISteamMatchmakingServers* pServers = SteamMatchmakingServers())
+			{
+				if (s_BrowserQuery.hInternetReq)
+				{
+					pServers->ReleaseRequest(s_BrowserQuery.hInternetReq);
+					s_BrowserQuery.hInternetReq = nullptr;
+				}
+				if (s_BrowserQuery.hLanReq)
+				{
+					pServers->ReleaseRequest(s_BrowserQuery.hLanReq);
+					s_BrowserQuery.hLanReq = nullptr;
+				}
+			}
+			s_BrowserQuery.inProgress = false;
+			s_BrowserQuery.lobbiesDone = true;
+			s_BrowserQuery.internetDone = true;
+			s_BrowserQuery.lanDone = true;
+		}
+		s_BrowserQuery.cv.notify_all();
+
 		{
 			std::lock_guard<std::mutex> lock(s_TicketMutex);
 			if (s_hActiveTicket != k_HAuthTicketInvalid && SteamUser())
 			{
 				SteamUser()->CancelAuthTicket(s_hActiveTicket);
 				s_hActiveTicket = k_HAuthTicketInvalid;
+			}
+			if (s_hSessionTicket != k_HAuthTicketInvalid && SteamUser())
+			{
+				SteamUser()->CancelAuthTicket(s_hSessionTicket);
+				s_hSessionTicket = k_HAuthTicketInvalid;
 			}
 			s_hPendingTicket = k_HAuthTicketInvalid;
 			s_bTicketReady = true;
@@ -382,17 +982,22 @@ namespace SteamPlatform
 		if (!s_bInitialized.load(std::memory_order_acquire) || s_bShuttingDown.load(std::memory_order_acquire))
 			return;
 
+		PumpBrowserQueryMainThread();
 		SteamAPI_RunCallbacks();
 #endif
 	}
 
-	bool InitGameServer(uint16_t gamePort, uint32_t appId, const std::function<void(const std::string&)>& onLog, std::string& outError)
+	bool InitGameServer(
+		uint16_t gamePort,
+		uint16_t queryPort,
+		uint32_t appId,
+		const std::function<void(const std::string&)>& onLog,
+		const std::function<void(uint64_t, const std::string&)>& onAuthInvalidated,
+		std::string& outError)
 	{
 		outError.clear();
 #ifndef USE_STEAMWORKS
-		(void)gamePort;
-		(void)appId;
-		(void)onLog;
+		(void)gamePort; (void)queryPort; (void)appId; (void)onLog; (void)onAuthInvalidated;
 		outError = "Steamworks not compiled in";
 		return false;
 #else
@@ -411,8 +1016,6 @@ namespace SteamPlatform
 			return false;
 		}
 
-		// Ensure SteamAppId is set in environment so dedicated servers work even
-		// when started from a working directory without steam_appid.txt.
 		if (appId != 0 && GetEnvironmentVariableA("SteamAppId", nullptr, 0) == 0)
 		{
 			char appBuf[32];
@@ -421,12 +1024,14 @@ namespace SteamPlatform
 			SetEnvironmentVariableA("SteamGameId", appBuf);
 		}
 
+		const uint16_t resolvedQueryPort = (queryPort != 0) ? queryPort : STEAMGAMESERVER_QUERY_PORT_SHARED;
+
 		SteamErrMsg errMsg{};
 		const ESteamAPIInitResult res = SteamGameServer_InitEx(
 			0,
 			gamePort,
-			STEAMGAMESERVER_QUERY_PORT_SHARED,
-			eServerModeNoAuthentication,
+			resolvedQueryPort,
+			eServerModeAuthentication,
 			"1.0.0.0",
 			&errMsg);
 
@@ -437,6 +1042,7 @@ namespace SteamPlatform
 		}
 
 		s_GameServerLogCb = onLog;
+		s_GameServerAuthInvalidCb = onAuthInvalidated;
 		s_pGameServerCallbackHandler = std::make_unique<CSteamGameServerCallbackHandler>();
 
 		if (ISteamGameServer* pGS = SteamGameServer())
@@ -468,10 +1074,18 @@ namespace SteamPlatform
 		if (!s_bGameServerInit.exchange(false, std::memory_order_acq_rel))
 			return;
 
+		if (ISteamGameServer* pGS = SteamGameServer())
+		{
+			pGS->SetAdvertiseServerActive(false);
+			pGS->LogOff();
+		}
+
+		s_bGsAdvertising = false;
 		s_bGameServerLoggedOn.store(false, std::memory_order_release);
 		s_uGameServerSteamId.store(0, std::memory_order_release);
 		s_pGameServerCallbackHandler.reset();
 		s_GameServerLogCb = {};
+		s_GameServerAuthInvalidCb = {};
 
 		SteamGameServer_Shutdown();
 #endif
@@ -502,6 +1116,291 @@ namespace SteamPlatform
 		return s_uGameServerSteamId.load(std::memory_order_acquire);
 	}
 
+	void UpdateHostedLobby(const HostAdvertise_t& info)
+	{
+#ifndef USE_STEAMWORKS
+		(void)info;
+#else
+		if (!IsInitialized() || !SteamMatchmaking() || !s_pCallbackHandler)
+			return;
+
+		if (info.visibility <= 0 || info.map.empty())
+		{
+			LeaveHostedLobby();
+			return;
+		}
+
+		s_DesiredLobbyInfo = info;
+		s_bHasDesiredLobby = true;
+
+		const uint64_t existingId = s_uHostedLobbyId.load(std::memory_order_acquire);
+		if (existingId != 0)
+		{
+			ApplyLobbyData(CSteamID(existingId), info);
+			return;
+		}
+
+		if (s_bCreatingLobby)
+			return;
+
+		const ELobbyType type = (info.visibility == 2) ? k_ELobbyTypePublic : k_ELobbyTypeFriendsOnly;
+		const int maxMembers = std::clamp(info.maxPlayers > 0 ? info.maxPlayers : 60, 2, 250);
+		const SteamAPICall_t hCall = SteamMatchmaking()->CreateLobby(type, maxMembers);
+		if (hCall != k_uAPICallInvalid)
+		{
+			s_bCreatingLobby = true;
+			s_pCallbackHandler->m_CallResultLobbyCreated.Set(hCall, s_pCallbackHandler.get(), &CSteamCallbackHandler::OnLobbyCreated);
+		}
+#endif
+	}
+
+	void LeaveHostedLobby()
+	{
+#ifdef USE_STEAMWORKS
+		s_bHasDesiredLobby = false;
+		s_CachedLobbyData.clear();
+		s_LastLobbyVisibility = 0;
+
+		const uint64_t lobbyId = s_uHostedLobbyId.exchange(0, std::memory_order_acq_rel);
+		if (lobbyId != 0 && SteamMatchmaking())
+		{
+			SteamMatchmaking()->LeaveLobby(CSteamID(lobbyId));
+			LogClientTransport("Left hosted Steam Lobby " + std::to_string(lobbyId));
+		}
+#endif
+	}
+
+	uint64_t GetHostedLobbyID()
+	{
+		return s_uHostedLobbyId.load(std::memory_order_acquire);
+	}
+
+	void UpdateGameServerListing(const HostAdvertise_t& info)
+	{
+#ifndef USE_STEAMWORKS
+		(void)info;
+#else
+		if (!IsGameServerInitialized() || !SteamGameServer())
+			return;
+
+		ISteamGameServer* pGS = SteamGameServer();
+		const bool wantAdvertise = (info.visibility == 2 && !info.map.empty());
+
+		if (!wantAdvertise)
+		{
+			if (s_bGsAdvertising)
+			{
+				pGS->SetAdvertiseServerActive(false);
+				s_bGsAdvertising = false;
+			}
+			return;
+		}
+
+		const std::string name = info.name.empty() ? std::string("Skyhook Server") : info.name;
+		const std::string desc = info.description.empty() ? std::string("Skyhook") : info.description;
+		const std::string tags = BuildGameTags(info);
+
+		if (name != s_LastGsName)
+		{
+			pGS->SetServerName(name.c_str());
+			s_LastGsName = name;
+		}
+		if (desc != s_LastGsDesc)
+		{
+			pGS->SetGameDescription(desc.c_str());
+			s_LastGsDesc = desc;
+		}
+		if (info.map != s_LastGsMap)
+		{
+			pGS->SetMapName(info.map.c_str());
+			s_LastGsMap = info.map;
+		}
+		if (info.maxPlayers != s_LastGsMaxPlayers && info.maxPlayers > 0)
+		{
+			pGS->SetMaxPlayerCount(info.maxPlayers);
+			s_LastGsMaxPlayers = info.maxPlayers;
+		}
+		if (tags != s_LastGsTags)
+		{
+			pGS->SetGameTags(tags.c_str());
+			pGS->SetKeyValue("skyhook_ver", info.version.c_str());
+			pGS->SetKeyValue("skyhook_playlist", info.playlist.c_str());
+			pGS->SetKeyValue("skyhook_transport", info.transport.c_str());
+			s_LastGsTags = tags;
+		}
+
+		if (!s_bGsAdvertising)
+		{
+			pGS->SetAdvertiseServerActive(true);
+			s_bGsAdvertising = true;
+			LogServerTransport("Advertising dedicated server on Steam Server Browser (tags: " + tags + ")");
+		}
+#endif
+	}
+
+	bool QuerySteamServerList(
+		uint32_t appId,
+		const char* sdkVersion,
+		std::vector<ServerListing_t>& outServers,
+		std::string& outError,
+		uint32_t timeoutMs)
+	{
+		outServers.clear();
+		outError.clear();
+
+#ifndef USE_STEAMWORKS
+		(void)appId; (void)sdkVersion; (void)timeoutMs;
+		outError = "Steamworks not compiled in";
+		return false;
+#else
+		if (!IsInitialized() || s_bShuttingDown.load(std::memory_order_acquire))
+		{
+			outError = "Steam is not initialized";
+			return false;
+		}
+
+		std::unique_lock<std::mutex> lock(s_BrowserQuery.mutex);
+		s_BrowserQuery.appId = (appId != 0) ? appId : GetAppID();
+		s_BrowserQuery.sdkVersion = (sdkVersion && sdkVersion[0]) ? std::string(sdkVersion) : std::string();
+		s_BrowserQuery.cancelRequested = true;
+		s_BrowserQuery.startRequested = true;
+		s_BrowserQuery.inProgress = true;
+		s_BrowserQuery.lobbiesDone = false;
+		s_BrowserQuery.internetDone = false;
+		s_BrowserQuery.lanDone = false;
+
+		s_BrowserQuery.cv.wait_for(
+			lock,
+			std::chrono::milliseconds(timeoutMs),
+			[]()
+			{
+				return s_bShuttingDown.load(std::memory_order_acquire) ||
+					(!s_BrowserQuery.startRequested && s_BrowserQuery.AllDoneLocked());
+			});
+
+		outServers = s_BrowserQuery.results;
+
+		// Ensure any timed-out server list handles get released on the next main-thread pump.
+		if (!s_BrowserQuery.AllDoneLocked())
+		{
+			s_BrowserQuery.cancelRequested = true;
+		}
+		s_BrowserQuery.inProgress = false;
+
+		return true;
+#endif
+	}
+
+	bool GetAuthSessionTicketBytes(uint64_t targetSteamId, std::vector<uint8_t>& outTicket)
+	{
+		outTicket.clear();
+#ifndef USE_STEAMWORKS
+		(void)targetSteamId;
+		return false;
+#else
+		if (!IsInitialized() || !SteamUser())
+			return false;
+
+		std::lock_guard<std::mutex> lock(s_TicketMutex);
+
+		if (s_hSessionTicket != k_HAuthTicketInvalid)
+		{
+			SteamUser()->CancelAuthTicket(s_hSessionTicket);
+			s_hSessionTicket = k_HAuthTicketInvalid;
+		}
+
+		uint8_t buf[1024]{};
+		uint32 cbTicket = 0;
+
+		SteamNetworkingIdentity identity;
+		const SteamNetworkingIdentity* pIdentity = nullptr;
+		if (targetSteamId != 0)
+		{
+			identity.Clear();
+			identity.SetSteamID64(targetSteamId);
+			pIdentity = &identity;
+		}
+
+		const HAuthTicket hTicket = SteamUser()->GetAuthSessionTicket(buf, sizeof(buf), &cbTicket, pIdentity);
+		if (hTicket == k_HAuthTicketInvalid || cbTicket == 0 || cbTicket > sizeof(buf))
+			return false;
+
+		s_hSessionTicket = hTicket;
+		outTicket.assign(buf, buf + cbTicket);
+		return true;
+#endif
+	}
+
+	bool BeginAuthSession(const uint8_t* ticket, int ticketLen, uint64_t clientSteamId, bool useGameServer, std::string& outError)
+	{
+		outError.clear();
+#ifndef USE_STEAMWORKS
+		(void)ticket; (void)ticketLen; (void)clientSteamId; (void)useGameServer;
+		outError = "Steamworks not compiled in";
+		return false;
+#else
+		if (!ticket || ticketLen <= 0 || clientSteamId == 0)
+		{
+			outError = "Empty Steam auth ticket or SteamID";
+			return false;
+		}
+
+		const CSteamID steamId(clientSteamId);
+		EBeginAuthSessionResult res = k_EBeginAuthSessionResultInvalidTicket;
+
+		if (useGameServer)
+		{
+			if (!IsGameServerInitialized() || !SteamGameServer())
+			{
+				outError = "Steam GameServer not initialized";
+				return false;
+			}
+			SteamGameServer()->EndAuthSession(steamId);
+			res = SteamGameServer()->BeginAuthSession(ticket, ticketLen, steamId);
+		}
+		else
+		{
+			if (!IsInitialized() || !SteamUser())
+			{
+				outError = "Steam client not initialized";
+				return false;
+			}
+			SteamUser()->EndAuthSession(steamId);
+			res = SteamUser()->BeginAuthSession(ticket, ticketLen, steamId);
+		}
+
+		if (res != k_EBeginAuthSessionResultOK)
+		{
+			outError = BeginAuthResultToString(res);
+			return false;
+		}
+
+		return true;
+#endif
+	}
+
+	void EndAuthSession(uint64_t clientSteamId, bool useGameServer)
+	{
+#ifndef USE_STEAMWORKS
+		(void)clientSteamId; (void)useGameServer;
+#else
+		if (clientSteamId == 0)
+			return;
+
+		const CSteamID steamId(clientSteamId);
+		if (useGameServer)
+		{
+			if (IsGameServerInitialized() && SteamGameServer())
+				SteamGameServer()->EndAuthSession(steamId);
+		}
+		else
+		{
+			if (IsInitialized() && SteamUser())
+				SteamUser()->EndAuthSession(steamId);
+		}
+#endif
+	}
+
 	uint64_t GetHostTransportSteamID(bool isDedicated)
 	{
 		if (isDedicated)
@@ -514,6 +1413,11 @@ namespace SteamPlatform
 	void SetAcceptIncomingSessions(bool accept)
 	{
 		s_bAcceptIncomingSessions.store(accept, std::memory_order_release);
+	}
+
+	void SetClientAuthInvalidatedCallback(const std::function<void(uint64_t, const std::string&)>& cb)
+	{
+		s_Callbacks.onAuthInvalidated = cb;
 	}
 
 	bool SendP2PMessage(uint64_t remoteSteamId, int channel, const void* data, int length, bool useGameServer)
@@ -676,10 +1580,6 @@ namespace SteamPlatform
 		uint8_t b[16];
 		EncodeSteamVirtualIPv6(steamId, b);
 
-		// Format 8 16-bit groups in lowercase hex without leading zeros per group.
-		// Note: none of the upper 4 groups are zero (fd53:5445:414d:1), and valid
-		// 64-bit SteamIDs have non-zero universe/account-type bits so zero-compression
-		// is rare, and inet_pton/CNetAdr accepts full expanded lowercase hex cleanly.
 		char buf[64];
 		std::snprintf(buf, sizeof(buf), "%x:%x:%x:%x:%x:%x:%x:%x",
 			(static_cast<unsigned>(b[0]) << 8) | b[1],
@@ -725,6 +1625,17 @@ namespace SteamPlatform
 #else
 		return 0;
 #endif
+	}
+
+	uint32_t GetAppID()
+	{
+#ifdef USE_STEAMWORKS
+		if (IsInitialized() && SteamUtils())
+			return SteamUtils()->GetAppID();
+		if (IsGameServerInitialized() && SteamGameServerUtils())
+			return SteamGameServerUtils()->GetAppID();
+#endif
+		return 1172470;
 	}
 
 	std::string GetPersonaName()
@@ -818,6 +1729,11 @@ namespace SteamPlatform
 		{
 			SteamUser()->CancelAuthTicket(s_hActiveTicket);
 			s_hActiveTicket = k_HAuthTicketInvalid;
+		}
+		if (s_hSessionTicket != k_HAuthTicketInvalid)
+		{
+			SteamUser()->CancelAuthTicket(s_hSessionTicket);
+			s_hSessionTicket = k_HAuthTicketInvalid;
 		}
 #endif
 	}

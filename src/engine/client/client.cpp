@@ -15,9 +15,9 @@
 #include "engine/server/server.h"
 #include "engine/client/client.h"
 #ifndef CLIENT_DLL
+#include "tier2/cryptutils.h"
+#include "steamsdk/steamplatform.h"
 #include "networksystem/hostmanager.h"
-#include "jwt/include/decode.h"
-#include "mbedtls/include/mbedtls/sha256.h"
 #include "game/server/recipientfilter.h"
 #include "game/server/util_server.h"
 #include "tier1/fmtstr.h"
@@ -33,6 +33,15 @@
 void CClient::Clear(void)
 {
 #ifndef CLIENT_DLL
+	if (m_nNucleusID != 0 && !IsFakeClient())
+	{
+#ifdef DEDICATED
+		constexpr bool kIsDedicated = true;
+#else
+		constexpr bool kIsDedicated = false;
+#endif
+		SteamPlatform::EndAuthSession(m_nNucleusID, kIsDedicated);
+	}
 	GetClientExtended()->Reset(); // Reset extended data.
 #endif // !CLIENT_DLL
 	CClient__Clear(this);
@@ -116,22 +125,15 @@ void CClient::CheckMSForNewAuthKey()
 bool CClient::Authenticate(const char* const playerName, char* const reasonBuf, const size_t reasonBufLen)
 {
 #ifndef CLIENT_DLL
-	// don't bother checking origin auth on bots or local clients
+	// don't bother checking Steam auth on bots or local clients
 	if (IsFakeClient() || GetNetChan()->GetRemoteAddress().IsLoopback())
 		return true;
 
-	l8w8jwt_claim* claims = nullptr;
-	size_t numClaims = 0;
-
-	// formats the error reason, and frees the claims and returns
 #define ERROR_AND_RETURN(fmt, ...) \
 		do {\
 			V_snprintf(reasonBuf, reasonBufLen, fmt, ##__VA_ARGS__); \
-			if (claims) {\
-				l8w8jwt_free_claims(claims, numClaims); \
-			}\
 			return false; \
-		} while(0)\
+		} while(0)
 
 	KeyValues* const cl_onlineAuthTokenKv = this->m_ConVars->FindKey("cl_onlineAuthToken");
 	KeyValues* const cl_onlineAuthTokenSignature1Kv = this->m_ConVars->FindKey("cl_onlineAuthTokenSignature1");
@@ -140,102 +142,51 @@ bool CClient::Authenticate(const char* const playerName, char* const reasonBuf, 
 	if (!cl_onlineAuthTokenKv)
 		ERROR_AND_RETURN("Missing token");
 
-	if (!cl_onlineAuthTokenSignature1Kv)
-		ERROR_AND_RETURN("Missing signature");
-
 	const char* const onlineAuthToken = cl_onlineAuthTokenKv->GetString();
-	const char* const onlineAuthTokenSignature1 = cl_onlineAuthTokenSignature1Kv->GetString();
 
 	if (!*onlineAuthToken)
 		ERROR_AND_RETURN("Empty token");
 
-	if (!*onlineAuthTokenSignature1)
-		ERROR_AND_RETURN("Empty signature");
+	const char* const onlineAuthTokenSignature1 = cl_onlineAuthTokenSignature1Kv ? cl_onlineAuthTokenSignature1Kv->GetString() : "";
+	const char* const onlineAuthTokenSignature2 = cl_onlineAuthTokenSignature2Kv ? cl_onlineAuthTokenSignature2Kv->GetString() : "";
 
-	// Note: don't check on this as this part is optional, and only used if the
-	// token signature length is > 255 characters.
-	const char* const onlineAuthTokenSignature2 = cl_onlineAuthTokenSignature2Kv->GetString();
+	// Native Steam session ticket authentication ("STEAM:<base64_ticket>").
+	// Validated directly via Steamworks BeginAuthSession (no master server required).
+	if (V_strncmp(onlineAuthToken, "STEAM:", 6) != 0)
+		ERROR_AND_RETURN("Missing Steam authentication ticket");
 
-	char fullToken[1024]; // enough buffer for 3x255, which is cvar count * userinfo str limit.
-	const int tokenLen = snprintf(fullToken, sizeof(fullToken), "%s.%s%s", 
-		onlineAuthToken, onlineAuthTokenSignature1, onlineAuthTokenSignature2);
+	string b64Ticket;
+	b64Ticket.reserve(768);
+	b64Ticket.append(onlineAuthToken + 6);
+	if (onlineAuthTokenSignature1 && onlineAuthTokenSignature1[0])
+		b64Ticket.append(onlineAuthTokenSignature1);
+	if (onlineAuthTokenSignature2 && onlineAuthTokenSignature2[0])
+		b64Ticket.append(onlineAuthTokenSignature2);
 
-	if (tokenLen < 0)
-		ERROR_AND_RETURN("Token stitching failed");
+	const string decodedTicket = Base64Decode(b64Ticket);
+	if (decodedTicket.empty())
+		ERROR_AND_RETURN("Malformed Steam auth ticket");
 
-
-	struct l8w8jwt_decoding_params params;
-	l8w8jwt_decoding_params_init(&params);
-
-	params.alg = L8W8JWT_ALG_RS256;
-
-	params.jwt = (char*)fullToken;
-	params.jwt_length = tokenLen;
-
-	std::lock_guard<std::mutex> lock(s_jwtPublicKeyMutex);
-	params.verification_key = (unsigned char*)JWT_PUBLIC_KEY.c_str();
-	params.verification_key_length = JWT_PUBLIC_KEY.size();
-
-	params.validate_exp = sv_onlineAuthValidateExpiry.GetBool();
-	params.exp_tolerance_seconds = (uint8_t)sv_onlineAuthExpiryTolerance.GetInt();
-
-	params.validate_iat = sv_onlineAuthValidateIssuedAt.GetBool();
-	params.iat_tolerance_seconds = (uint8_t)sv_onlineAuthIssuedAtTolerance.GetInt();
-
-	enum l8w8jwt_validation_result validation_result;
-	const int r = l8w8jwt_decode(&params, &validation_result, &claims, &numClaims);
-
-	if (r != L8W8JWT_SUCCESS)
-		ERROR_AND_RETURN("Code %i", r);
-
-	if (validation_result != L8W8JWT_VALID)
+#ifdef DEDICATED
+	constexpr bool kIsDedicated = true;
+#else
+	constexpr bool kIsDedicated = false;
+#endif
+	std::string steamAuthErr;
+	const uint64_t clientSteamId = reinterpret_cast<uint64_t>(this->m_DataBlock.userData);
+	if (!SteamPlatform::BeginAuthSession(
+		reinterpret_cast<const uint8_t*>(decodedTicket.data()),
+		static_cast<int>(decodedTicket.size()),
+		clientSteamId,
+		kIsDedicated,
+		steamAuthErr))
 	{
-		char reasonBuffer[64];
-		l8w8jwt_get_validation_result_desc(validation_result, reasonBuffer, sizeof(reasonBuffer));
-
-		ERROR_AND_RETURN("%s", reasonBuffer);
+		ERROR_AND_RETURN("%s", steamAuthErr.c_str());
 	}
 
-	bool foundSessionId = false;
-	for (size_t i = 0; i < numClaims; ++i)
-	{
-		const l8w8jwt_claim& claim = claims[i];
-
-		// session id
-		if (!strcmp(claim.key, "sessionId"))
-		{
-			const char* const sessionId = claim.value;
-			const CNetAdr& hostIP = g_ServerHostManager.GetHostIP();
-
-			char newId[256];
-			const int idLen = snprintf(newId, sizeof(newId), "%llu-%s-%s",
-				(NucleusID_t)this->m_DataBlock.userData,
-				playerName,
-				hostIP.ToString());
-
-			if (idLen < 0)
-				ERROR_AND_RETURN("Session ID stitching failed");
-
-			uint8_t sessionHash[32]; // hash decoded from JWT token
-			V_hextobinary(sessionId, claim.value_length, sessionHash, sizeof(sessionHash));
-
-			uint8_t oobHash[32]; // hash of data collected from out of band packet
-			const int shRet = mbedtls_sha256((const uint8_t*)newId, idLen, oobHash, NULL);
-
-			if (shRet != NULL)
-				ERROR_AND_RETURN("Session ID hashing failed");
-
-			if (memcmp(oobHash, sessionHash, sizeof(sessionHash)) != 0)
-				ERROR_AND_RETURN("Token is not authorized for the connecting client");
-
-			foundSessionId = true;
-		}
-	}
-
-	if (!foundSessionId)
-		ERROR_AND_RETURN("No session ID");
-
-	l8w8jwt_free_claims(claims, numClaims);
+	Msg(eDLL_T::SERVER, "Steam authenticated client '%s' (%llu)\n",
+		playerName ? playerName : "<unnamed>",
+		static_cast<unsigned long long>(clientSteamId));
 
 #undef ERROR_AND_RETURN
 #endif // !CLIENT_DLL

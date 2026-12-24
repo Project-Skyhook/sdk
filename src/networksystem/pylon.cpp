@@ -16,7 +16,7 @@
 //-----------------------------------------------------------------------------
 // Console variables
 //-----------------------------------------------------------------------------
-ConVar pylon_matchmaking_enabled("pylon_matchmaking_enabled", "1", FCVAR_RELEASE | FCVAR_ACCESSIBLE_FROM_THREADS, "Whether to use the Pylon matchmaking server");
+ConVar pylon_matchmaking_enabled("pylon_matchmaking_enabled", "0", FCVAR_RELEASE | FCVAR_ACCESSIBLE_FROM_THREADS, "Whether to use an optional Pylon master server (disabled by default; Steam handles server browser and auth)");
 ConVar pylon_matchmaking_hostname("pylon_matchmaking_hostname", "r5r.org", FCVAR_RELEASE | FCVAR_ACCESSIBLE_FROM_THREADS, "Holds the Pylon matchmaking hostname");
 ConVar pylon_use_https("pylon_use_https", "1", FCVAR_RELEASE | FCVAR_ACCESSIBLE_FROM_THREADS, "Use HTTPS when connecting to the Pylon matchmaking server (set 0 for local HTTP dev)");
 ConVar pylon_host_update_interval("pylon_host_update_interval", "5", FCVAR_RELEASE, "Time interval between status updates to the Pylon master server", true, 5.f, false, 0.f, "seconds");
