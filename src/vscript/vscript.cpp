@@ -202,6 +202,7 @@ bool Script_ParseScriptList(SQCONTEXT context, const char* scriptListPath,
 SQBool Script_PrecompileScripts(CSquirrelVM* vm)
 {
 	SQCONTEXT context = vm->GetContext();
+	Script_DumpNativeAPI_OnPrecompile(vm);
 	Msg(eDLL_T(context), "Starting script compiler...\n");
 
 	CFastTimer timer;
