@@ -31,6 +31,9 @@
 #include "vscript/languages/squirrel_re/include/sqvm.h"
 #include "vscript_gamedll_defs.h"
 #include "vscript_shared.h"
+#include "remote_capacity_sdk.h"
+#include "viewkick_capacity_sdk.h"
+#include "inventory_capacity_sdk.h"
 #include "pluginsystem/pluginsystem.h"
 #include "game/shared/pluginsystem/modsystem.h"
 
@@ -159,6 +162,10 @@ static void Script_RegisterCommonEnums_Client(CSquirrelVM* const s)
 
 void VScriptShared::Detour(const bool bAttach) const
 {
+    RemoteCapacity_Detour(bAttach);
+    ViewkickCapacity_Detour(bAttach);
+    if (bAttach)
+        InventoryCapacity_Patch();
     DetourSetup(&v_Script_RegisterCommonEnums_Server, &Script_RegisterCommonEnums_Server, bAttach);
     DetourSetup(&v_Script_RegisterCommonEnums_Client, &Script_RegisterCommonEnums_Client, bAttach);
 }

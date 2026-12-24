@@ -8,6 +8,7 @@
 
 #include "rui.h"
 #include "pluginsystem/pluginsystem.h"
+#include "rui_atlas_capacity_sdk.h"
 #include "tier1/cvar.h"
 #include <gameui/IRUIDebugger.h>
 #include <vscript/languages/squirrel_re/include/squirrel.h>
@@ -130,6 +131,7 @@ static void Rui_CodeAssert(RuiInstance_s* const ruiInstance, const char* const e
 
 void V_Rui::Detour(const bool bAttach) const
 {
+	RuiAtlasCapacity_Detour(bAttach);
 	DetourSetup(&v_Rui_Draw, &Rui_Draw, bAttach);
 
 	void* orgCodeAssertMethod;
