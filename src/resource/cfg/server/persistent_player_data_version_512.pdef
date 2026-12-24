@@ -136,6 +136,7 @@ $ENUM_START eCharacterFlavor
 	SAID00827049897
 	SAID00187386164
 	SAID00080232848
+	SAID00089380567 // character_alter, always reserved
 $ENUM_END
 
 // All the weapon item flavors from Bakery that are registered in the game.
