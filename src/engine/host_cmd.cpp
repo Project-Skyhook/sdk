@@ -21,7 +21,12 @@ static const char* const s_paksToLoad[] =
 	"common_roots.rpak",
 #ifndef DEDICATED
 	// Used to load UI assets associated with the main menu.
-	"ui_mainmenu.rpak"
+	"ui_mainmenu.rpak",
+
+	// Used to load custom and ported UI. The UI scripts create every menu when
+	// they start, which is long before the paks of a level are loaded, so this
+	// has to be loaded here and stays loaded until the game closes.
+	"ui_sdk.rpak"
 #endif // !DEDICATED
 };
 

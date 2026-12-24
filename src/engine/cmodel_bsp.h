@@ -73,13 +73,9 @@ struct CustomPakData_s
 {
 	enum PakType_e
 	{
-		// the pak that loads after CommonPakData_t::PAK_TYPE_UI_GM has loaded, and
-		// unloads before CommonPakData_t::PAK_TYPE_UI_GM gets unloaded
-		PAK_TYPE_UI_SDK = 0,
-
 		// the pak that loads after CommonPakData_t::PAK_TYPE_COMMON_GM has loaded,
 		// and unloads before CommonPakData_t::PAK_TYPE_COMMON_GM gets unloaded
-		PAK_TYPE_COMMON_SDK,
+		PAK_TYPE_COMMON_SDK = 0,
 
 		// the total number of base SDK pak files
 		PAK_TYPE_COUNT
