@@ -74,47 +74,9 @@ CClientExtended* CClient::GetClientExtended(void) const
 }
 #endif // !CLIENT_DLL
 
-ConVar sv_onlineAuthEnable("sv_onlineAuthEnable", "1", FCVAR_RELEASE, "Enables the server-side online authentication system");
-
-static ConVar sv_onlineAuthValidateExpiry("sv_onlineAuthValidateExpiry", "1", FCVAR_RELEASE, "Validate the online authentication token 'expiry' claim");
-static ConVar sv_onlineAuthValidateIssuedAt("sv_onlineAuthValidateIssuedAt", "1", FCVAR_RELEASE, "Validate the online authentication token 'issued at' claim");
-
-static ConVar sv_onlineAuthExpiryTolerance("sv_onlineAuthExpiryTolerance", "1", FCVAR_DEVELOPMENTONLY, "The online authentication token 'expiry' claim tolerance in seconds", true, 0.f, true, float(UINT8_MAX), "Must range between [0,255]");
-static ConVar sv_onlineAuthIssuedAtTolerance("sv_onlineAuthIssuedAtTolerance", "30", FCVAR_DEVELOPMENTONLY, "The online authentication token 'issued at' claim tolerance in seconds", true, 0.f, true, float(UINT8_MAX), "Must range between [0,255]");
+ConVar sv_onlineAuthEnable("sv_onlineAuthEnable", "1", FCVAR_RELEASE, "Enables the server-side Steam authentication system");
 
 static ConVar sv_quota_stringCmdsPerSecond("sv_quota_stringCmdsPerSecond", "32", FCVAR_RELEASE, "How many string commands per second clients are allowed to submit, 0 to disallow all string commands", true, 0.f, false, 0.f);
-
-// [rexx]: yeah yeah. stdlib bad etc.
-static std::string JWT_PUBLIC_KEY;
-static std::string JWT_PUBLIC_KEY_HASH;
-
-static std::mutex s_jwtPublicKeyMutex;
-
-void CClient::CheckMSForNewAuthKey()
-{
-	std::thread([]()
-		{
-			MSAuthKeyData_t keyData;
-			std::string msg;
-			
-			if (g_MasterServer.GetAuthKey(JWT_PUBLIC_KEY_HASH, keyData, msg))
-			{
-				// If keyNeedsUpdate is false, there are no valid keyData or keyHash values, as the masterserver will not have
-				// sent them in the response
-				if (keyData.keyNeedsUpdate && (JWT_PUBLIC_KEY.length() == 0 || JWT_PUBLIC_KEY_HASH != keyData.keyHash))
-				{
-					std::lock_guard<std::mutex> lock(s_jwtPublicKeyMutex);
-					JWT_PUBLIC_KEY = keyData.keyData;
-					JWT_PUBLIC_KEY_HASH = keyData.keyHash;
-				}
-			}
-			else
-			{
-				Warning(eDLL_T::SERVER, "Failed to check for a new JWT auth key: %s\n", msg.c_str());
-			}
-		}
-	).detach();
-}
 //---------------------------------------------------------------------------------
 // Purpose: check whether this client is authorized to join this server
 // Input  : *playerName  - 

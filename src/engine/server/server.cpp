@@ -230,15 +230,7 @@ void CServer::RunFrame(CServer* pServer)
 
 bool CServer::SpawnServer(CServer* pServer, const char* pszMapName, const char* pszMapGroupName)
 {
-	const bool bSpawnResult = CServer__SpawnServer(pServer, pszMapName, pszMapGroupName);
-	if (bSpawnResult)
-	{
-		if (::IsDedicated() || (V_strcmp(pszMapName, "mp_lobby") != 0 && V_strcmp(pszMapName, "mp_npe") != 0))
-		{
-			CClient::CheckMSForNewAuthKey();
-		}
-	}
-	return bSpawnResult;
+	return CServer__SpawnServer(pServer, pszMapName, pszMapGroupName);
 }
 
 ///////////////////////////////////////////////////////////////////////////////
