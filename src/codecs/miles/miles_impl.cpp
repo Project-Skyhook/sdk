@@ -5654,8 +5654,6 @@ static void CSOM_AppendBanksFromList(CSOM_BankList_s* const bankList, const char
 	if (root->valueCount > numSlotsLeft)
 		ERROR_AND_RETURN("Too many banks -- code limit is %d.\n", CSOM_MAX_LOADED_BANKS);
 
-	bool nameSetForBank = false;
-
 	for (int i = 0; i < root->valueCount; i++)
 	{
 		const RSON::Field_t* const key = root->GetArrayValue(i)->GetSubKey();
@@ -5666,10 +5664,8 @@ static void CSOM_AppendBanksFromList(CSOM_BankList_s* const bankList, const char
 		if (V_strcmp(key->name, "name") != 0)
 			ERROR_AND_RETURN("Only valid key is 'name', not '%s'.\n", key->name);
 
-		if (nameSetForBank)
+		if (key->GetNextKey())
 			ERROR_AND_RETURN("Each bank must have exactly one name.\n");
-
-		nameSetForBank = true;
 
 		if (key->node.type != RSON::eFieldType::RSON_STRING)
 			ERROR_AND_RETURN("'name' must be a single string.\n");
