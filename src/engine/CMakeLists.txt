@@ -44,6 +44,8 @@ add_sources( SOURCE_GROUP "Render"
     "gl_rsurf.h"
     "gl_screen.cpp"
     "gl_screen.h"
+    "gl_water.cpp"
+    "gl_water.h"
     "matsys_interface.cpp"
     "matsys_interface.h"
 )

@@ -11,6 +11,7 @@
 #include "datacache/mdlcache.h"
 #ifndef DEDICATED
 #include <vgui/vgui_baseui_interface.h>
+#include "engine/gl_water.h"
 #endif // !DEDICATED
 #include <filesystem/filesystem.h>
 
@@ -179,6 +180,11 @@ void CMapLoadHelper::Constructor(CMapLoadHelper* loader, int lumpToLoad)
 {
 #ifndef DEDICATED
 	g_pEngineVGui->UpdateProgressBar(PROGRESS_DEFAULT);
+
+	// The engine has no code for the water lumps, so load them along with a lump
+	// that every level has. The map header and file are available at this point.
+	if (lumpToLoad == LUMP_MODELS)
+		Water_LevelLoad();
 #endif // !DEDICATED
 
 	if (lumpToLoad > HEADER_LUMPS-1)

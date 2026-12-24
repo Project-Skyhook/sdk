@@ -65,11 +65,11 @@ enum
 	// to be taken after running vrad.
 	LUMP_CUBEMAPS                        = 0x002A,
 	LUMP_UNKNOWN_43                      = 0x002B,
-	LUMP_UNKNOWN_44                      = 0x002C, // Storm Point & Habitat
-	LUMP_UNKNOWN_45                      = 0x002D, // Storm Point & Habitat
-	LUMP_UNKNOWN_46                      = 0x002E, // Storm Point & Habitat
-	LUMP_UNKNOWN_47                      = 0x002F, // Storm Point & Habitat
-	LUMP_UNKNOWN_48                      = 0x0030, // Storm Point & Habitat; sometimes unused
+	LUMP_WATER_BODIES                    = 0x002C, // Storm Point & Habitat
+	LUMP_WATER_BODY_PATCHES              = 0x002D, // Storm Point & Habitat
+	LUMP_WATER_BODY_VERTICES             = 0x002E, // Storm Point & Habitat
+	LUMP_WATER_BODY_INDICES              = 0x002F, // Storm Point & Habitat
+	LUMP_WATER_WAVE_DATA                 = 0x0030, // Storm Point & Habitat; sometimes unused
 	LUMP_UNUSED_49                       = 0x0031,
 	LUMP_UNUSED_50                       = 0x0032,
 	LUMP_UNUSED_51                       = 0x0033,
@@ -308,6 +308,37 @@ struct BSPHeader_t
 	int lastLump;
 	lump_t lumps[HEADER_LUMPS];
 };
+
+#define MAX_MAP_WATER_BODIES 32
+
+// LUMP_WATER_BODIES
+struct dwaterbody_t
+{
+	float origin[3];
+	float height;
+	float mins[3];
+	float maxs[3];
+	int firstPatch;
+	int numPatches;
+	int firstVertex;
+	int firstIndex;
+	int numVertices;
+	int numIndices;
+	uint64_t targetName;	// hash, links to the 'water_body' entity
+	float waveUVScale;		// size of a patch in the wave atlas
+	float nodeSize;			// half the width of a patch
+};
+static_assert(sizeof(dwaterbody_t) == 0x50);
+
+// LUMP_WATER_BODY_PATCHES
+struct dwaterpatch_t
+{
+	float center[3];
+	float waveUV[2];		// corner in the wave atlas, 0 if there are no waves
+	uint16_t envmapVolume;	// 0xFFFF if none
+	uint16_t unused;
+};
+static_assert(sizeof(dwaterpatch_t) == 0x18);
 
 enum GameLumpId_t
 {

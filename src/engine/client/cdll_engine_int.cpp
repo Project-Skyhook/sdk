@@ -18,6 +18,7 @@
 #include "cdll_engine_int.h"
 #ifndef DEDICATED
 #include "materialsystem/cmaterialsystem.h"
+#include "engine/gl_water.h"
 #include "pluginsystem/pluginsystem.h"
 #endif // !DEDICATED
 /*****************************************************************************/
@@ -46,6 +47,7 @@ int CHLClient::PostInit(CHLClient* thisptr)
 static void* CHLClient_LevelShutdown(CHLClient* thisptr)
 {
     CALL_PLUGIN_CALLBACKS(PluginSystem()->GetLevelShutdownCallbacks(), false);
+    Water_LevelShutdown();
     return CHLClient__LevelShutdown(thisptr);
 }
 

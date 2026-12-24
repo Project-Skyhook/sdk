@@ -9,6 +9,7 @@
 #include "windows/id3dx.h"
 #include "geforce/reflex.h"
 #include "engine/gl_rsurf.h"
+#include "engine/gl_water.h"
 #include "materialsystem/cmaterialsystem.h"
 #include "materialsystem/texturestreaming.h"
 
@@ -35,6 +36,10 @@ static void R_DrawAlphaSort(CViewRender* const viewRender, __int64 a2, __int64 a
 			TextureStreamMgr_GetComputeShaderResult();
 			commitComputeShaderResult = true;
 		}
+
+		// The water goes underneath everything else that is translucent.
+		if (!flags)
+			Water_Draw();
 	}
 
 	V_DrawAlphaSort(viewRender, a2, a3, a4, a5, a6);
