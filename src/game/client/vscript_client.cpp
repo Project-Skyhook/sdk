@@ -27,6 +27,7 @@
 #include "networksystem/pylon.h"
 #include "networksystem/listmanager.h"
 #include "networksystem/hostmanager.h"
+#include "steamsdk/steamplatform.h"
 
 #include "vscript/vscript.h"
 #include "vscript/languages/squirrel_re/include/sqvm.h"
@@ -216,60 +217,86 @@ static SQRESULT UIScript_RequestServerList(HSQUIRRELVM v)
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
+static bool Script_IsPureDigits(const char* s)
+{
+    if (!s || !s[0])
+        return false;
+    for (const char* p = s; *p; ++p)
+    {
+        if (*p < '0' || *p > '9')
+            return false;
+    }
+    return true;
+}
+
+static bool Script_ConnectToSteamID64(const char* steamIdStr, const char* optionalNetKey)
+{
+    if (!Script_IsPureDigits(steamIdStr))
+        return false;
+
+    const uint64_t targetSteamId = strtoull(steamIdStr, nullptr, 10);
+    if (targetSteamId == 0)
+        return false;
+
+    if (!SteamPlatform::IsInitialized())
+    {
+        Warning(eDLL_T::UI, "Cannot connect to SteamID '%s': Steam is not initialized.\n", steamIdStr);
+        return false;
+    }
+
+    ServerList_SetSteamSessionTicketCVars(targetSteamId);
+    const std::string virtualIp = SteamPlatform::FormatSteamVirtualIPv6(targetSteamId);
+    const string netKey = VALID_CHARSTAR(optionalNetKey) ? string(optionalNetKey) : string();
+    g_ServerListManager.ConnectToServer(virtualIp, SteamPlatform::kSteamVirtualServerPort, netKey);
+    return true;
+}
+
 //-----------------------------------------------------------------------------
-// Purpose: get current server count from pylon
+// Purpose: get current server count from Steam server list
 //-----------------------------------------------------------------------------
 static SQRESULT UIScript_GetServerCount(HSQUIRRELVM v)
 {
-    size_t iCount = g_ServerListManager.m_vServerList.size();
+    AUTO_LOCK(g_ServerListManager.m_Mutex);
+    const size_t iCount = g_ServerListManager.m_vServerList.size();
     sq_pushinteger(v, static_cast<SQInteger>(iCount));
 
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: get response from private server request
+// Purpose: look up a Steam server name by SteamID64 or Steam server listing ID
 //-----------------------------------------------------------------------------
 static SQRESULT UIScript_GetHiddenServerName(HSQUIRRELVM v)
 {
-    const SQChar* privateToken = nullptr;
+    const SQChar* targetId = nullptr;
 
-    if (SQ_FAILED(sq_getstring(v, 2, &privateToken)) || !VALID_CHARSTAR(privateToken))
+    if (SQ_FAILED(sq_getstring(v, 2, &targetId)) || !VALID_CHARSTAR(targetId))
     {
-        v_SQVM_ScriptError("Empty or null private token");
+        v_SQVM_ScriptError("Empty or null SteamID / server ID");
         SCRIPT_CHECK_AND_RETURN(v, SQ_ERROR);
     }
 
-    string hiddenServerRequestMessage;
-    NetGameServer_t serverListing;
-
-    bool result = g_MasterServer.GetServerByToken(serverListing, hiddenServerRequestMessage, privateToken); // Send token connect request.
-    if (!result)
     {
-        if (hiddenServerRequestMessage.empty())
-            sq_pushstring(v, "Request failed", -1);
-        else
+        AUTO_LOCK(g_ServerListManager.m_Mutex);
+        for (const auto& s : g_ServerListManager.m_vServerList)
         {
-            hiddenServerRequestMessage = Format("Request failed: %s", hiddenServerRequestMessage.c_str());
-            sq_pushstring(v, hiddenServerRequestMessage.c_str(), (SQInteger)hiddenServerRequestMessage.length());
+            if (s.steamId == targetId || s.serverId == targetId)
+            {
+                const string msg = Format("Found server: %s", s.name.c_str());
+                sq_pushstring(v, msg.c_str(), (SQInteger)msg.length());
+                SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+            }
         }
-
-        SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
     }
 
-    if (serverListing.name.empty())
+    if (Script_IsPureDigits(targetId))
     {
-        if (hiddenServerRequestMessage.empty())
-            hiddenServerRequestMessage = Format("Server listing empty");
-        else
-            hiddenServerRequestMessage = Format("Server listing empty: %s", hiddenServerRequestMessage.c_str());
-
-        sq_pushstring(v, hiddenServerRequestMessage.c_str(), (SQInteger)hiddenServerRequestMessage.length());
+        const string msg = Format("Steam Host: %s", targetId);
+        sq_pushstring(v, msg.c_str(), (SQInteger)msg.length());
     }
     else
     {
-        hiddenServerRequestMessage = Format("Found server: %s", serverListing.name.c_str());
-        sq_pushstring(v, hiddenServerRequestMessage.c_str(), (SQInteger)hiddenServerRequestMessage.length());
+        sq_pushstring(v, "Server not found", -1);
     }
 
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
@@ -371,7 +398,7 @@ static SQRESULT UIScript_GetServerCurrentPlayers(HSQUIRRELVM v)
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: get server's current player count via server list index
+// Purpose: get server's max player count via server list index
 //-----------------------------------------------------------------------------
 static SQRESULT UIScript_GetServerMaxPlayers(HSQUIRRELVM v)
 {
@@ -386,6 +413,123 @@ static SQRESULT UIScript_GetServerMaxPlayers(HSQUIRRELVM v)
     const SQInteger maxPlayers = g_ServerListManager.m_vServerList[iServer].maxPlayers;
     sq_pushinteger(v, maxPlayers);
 
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: get server's host/GameServer SteamID64 via server list index
+//-----------------------------------------------------------------------------
+static SQRESULT UIScript_GetServerSteamID(HSQUIRRELVM v)
+{
+    AUTO_LOCK(g_ServerListManager.m_Mutex);
+
+    SQInteger iServer = -1;
+    sq_getinteger(v, 2, &iServer);
+
+    if (!Script_CheckServerIndexAndFailure(v, iServer))
+        SCRIPT_CHECK_AND_RETURN(v, SQ_ERROR);
+
+    const string& steamId = g_ServerListManager.m_vServerList[iServer].steamId;
+    sq_pushstring(v, steamId.c_str(), (SQInteger)steamId.length());
+
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: get server's transport mode ("steam" or "udp") via server list index
+//-----------------------------------------------------------------------------
+static SQRESULT UIScript_GetServerTransport(HSQUIRRELVM v)
+{
+    AUTO_LOCK(g_ServerListManager.m_Mutex);
+
+    SQInteger iServer = -1;
+    sq_getinteger(v, 2, &iServer);
+
+    if (!Script_CheckServerIndexAndFailure(v, iServer))
+        SCRIPT_CHECK_AND_RETURN(v, SQ_ERROR);
+
+    const string& transport = g_ServerListManager.m_vServerList[iServer].transport;
+    const char* pszOut = transport.empty() ? "steam" : transport.c_str();
+    sq_pushstring(v, pszOut, -1);
+
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: get server's unique Steam listing ID via server list index
+//-----------------------------------------------------------------------------
+static SQRESULT UIScript_GetServerListID(HSQUIRRELVM v)
+{
+    AUTO_LOCK(g_ServerListManager.m_Mutex);
+
+    SQInteger iServer = -1;
+    sq_getinteger(v, 2, &iServer);
+
+    if (!Script_CheckServerIndexAndFailure(v, iServer))
+        SCRIPT_CHECK_AND_RETURN(v, SQ_ERROR);
+
+    const string& serverId = g_ServerListManager.m_vServerList[iServer].serverId;
+    sq_pushstring(v, serverId.c_str(), (SQInteger)serverId.length());
+
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: returns whether Steamworks client API is initialized
+//-----------------------------------------------------------------------------
+static SQRESULT UIScript_IsSteamReady(HSQUIRRELVM v)
+{
+    sq_pushbool(v, SteamPlatform::IsInitialized());
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: returns local user's SteamID64 string (or empty if offline)
+//-----------------------------------------------------------------------------
+static SQRESULT UIScript_GetLocalSteamID(HSQUIRRELVM v)
+{
+    const uint64_t steamId = SteamPlatform::IsInitialized() ? SteamPlatform::GetSteamID() : 0;
+    if (steamId != 0)
+    {
+        char buf[32];
+        V_snprintf(buf, sizeof(buf), "%llu", static_cast<unsigned long long>(steamId));
+        sq_pushstring(v, buf, -1);
+    }
+    else
+    {
+        sq_pushstring(v, "", 0);
+    }
+
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: returns currently hosted Steam Lobby ID string (or empty if none)
+//-----------------------------------------------------------------------------
+static SQRESULT UIScript_GetHostedLobbyID(HSQUIRRELVM v)
+{
+    const uint64_t lobbyId = SteamPlatform::IsInitialized() ? SteamPlatform::GetHostedLobbyID() : 0;
+    if (lobbyId != 0)
+    {
+        char buf[32];
+        V_snprintf(buf, sizeof(buf), "%llu", static_cast<unsigned long long>(lobbyId));
+        sq_pushstring(v, buf, -1);
+    }
+    else
+    {
+        sq_pushstring(v, "", 0);
+    }
+
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: opens the Steam Friends invite dialog for the active hosted lobby
+//-----------------------------------------------------------------------------
+static SQRESULT UIScript_OpenSteamLobbyInviteDialog(HSQUIRRELVM v)
+{
+    const bool opened = SteamPlatform::IsInitialized() && SteamPlatform::OpenLobbyInviteDialog();
+    sq_pushbool(v, opened);
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
@@ -500,14 +644,14 @@ static SQRESULT UIScript_RequestEULAContents(HSQUIRRELVM v)
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: connect to server from native server browser entries
+// Purpose: connect to server by SteamID64 (Steam SDR) or direct IP:Port
 //-----------------------------------------------------------------------------
 static SQRESULT UIScript_ConnectToServer(HSQUIRRELVM v)
 {
     const SQChar* ipAddress = nullptr;
-    if (SQ_FAILED(sq_getstring(v, 2, &ipAddress)))
+    if (SQ_FAILED(sq_getstring(v, 2, &ipAddress)) || !VALID_CHARSTAR(ipAddress))
     {
-        v_SQVM_ScriptError("Missing ip address");
+        v_SQVM_ScriptError("Missing server address or SteamID64");
         SCRIPT_CHECK_AND_RETURN(v, SQ_ERROR);
     }
 
@@ -518,8 +662,38 @@ static SQRESULT UIScript_ConnectToServer(HSQUIRRELVM v)
         SCRIPT_CHECK_AND_RETURN(v, SQ_ERROR);
     }
 
+    if (Script_IsPureDigits(ipAddress))
+    {
+        Msg(eDLL_T::UI, "Connecting to Steam host '%s' via Steam SDR\n", ipAddress);
+        Script_ConnectToSteamID64(ipAddress, cryptoKey);
+        SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+    }
+
+    if (SteamPlatform::IsInitialized())
+        ServerList_SetSteamSessionTicketCVars(0);
+
     Msg(eDLL_T::UI, "Connecting to server with ip address '%s' and encryption key '%s'\n", ipAddress, cryptoKey);
     g_ServerListManager.ConnectToServer(ipAddress, cryptoKey);
+
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: connect directly to a Steam host/server via SteamID64 over Steam SDR
+//-----------------------------------------------------------------------------
+static SQRESULT UIScript_ConnectToSteamID(HSQUIRRELVM v)
+{
+    const SQChar* steamIdStr = nullptr;
+    if (SQ_FAILED(sq_getstring(v, 2, &steamIdStr)) || !VALID_CHARSTAR(steamIdStr))
+    {
+        v_SQVM_ScriptError("Empty or null SteamID64");
+        SCRIPT_CHECK_AND_RETURN(v, SQ_ERROR);
+    }
+
+    if (!Script_ConnectToSteamID64(steamIdStr, nullptr))
+    {
+        Warning(eDLL_T::UI, "ConnectToSteamID: Invalid SteamID64 '%s' or Steam offline\n", steamIdStr);
+    }
 
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
@@ -547,31 +721,26 @@ static SQRESULT UIScript_ConnectToListedServer(HSQUIRRELVM v)
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: request token from pylon and join server with result.
+// Purpose: connect to a private/unlisted Steam server by SteamID64 or listing ID
 //-----------------------------------------------------------------------------
 static SQRESULT UIScript_ConnectToHiddenServer(HSQUIRRELVM v)
 {
-    const SQChar* privateToken = nullptr;
-    const SQRESULT strRet = sq_getstring(v, 2, &privateToken);
+    const SQChar* targetId = nullptr;
+    const SQRESULT strRet = sq_getstring(v, 2, &targetId);
 
-    if (SQ_FAILED(strRet) || !VALID_CHARSTAR(privateToken))
+    if (SQ_FAILED(strRet) || !VALID_CHARSTAR(targetId))
     {
-        v_SQVM_ScriptError("Empty or null private token");
+        v_SQVM_ScriptError("Empty or null SteamID / server ID");
         SCRIPT_CHECK_AND_RETURN(v, SQ_ERROR);
     }
 
-    string hiddenServerRequestMessage;
-    NetGameServer_t netListing;
+    if (Script_IsPureDigits(targetId))
+    {
+        Script_ConnectToSteamID64(targetId, nullptr);
+        SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+    }
 
-    const bool result = g_MasterServer.GetServerByToken(netListing, hiddenServerRequestMessage, privateToken); // Send token connect request.
-    if (result)
-    {
-        g_ServerListManager.ConnectToServerById(std::move(netListing.serverId));
-    }
-    else
-    {
-        Warning(eDLL_T::UI, "Failed to connect to private server: %s\n", hiddenServerRequestMessage.c_str());
-    }
+    g_ServerListManager.ConnectToServerById(string(targetId));
 
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
@@ -680,17 +849,27 @@ void Script_RegisterUIFunctions(CSquirrelVM* s)
     DEFINE_UI_SCRIPTFUNC_NAMED(s, GetServerCurrentPlayers, "Gets the current player count of the server at the specified index of the server list", "int", "int index", false);
 
     DEFINE_UI_SCRIPTFUNC_NAMED(s, GetServerMaxPlayers, "Gets the max player count of the server at the specified index of the server list", "int", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetServerSteamID, "Gets the host or GameServer SteamID64 of the server at the specified index", "string", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetServerTransport, "Gets the transport type ('steam' or 'udp') of the server at the specified index", "string", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetServerListID, "Gets the unique Steam listing ID of the server at the specified index", "string", "int index", false);
 
     DEFINE_UI_SCRIPTFUNC_NAMED(s, GetServerID, "Gets the ID of the most recent server", "string", "", false);
+
+    // Steam session / lobby helpers
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, IsSteamReady, "Returns whether the Steamworks client API is initialized", "bool", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetLocalSteamID, "Gets the local player's SteamID64 string (empty if offline)", "string", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetHostedLobbyID, "Gets the active hosted Steam Lobby ID string (empty if none)", "string", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, OpenSteamLobbyInviteDialog, "Opens the Steam Friends invite dialog for the active hosted lobby", "bool", "", false);
 
     // Misc main menu functions
     DEFINE_UI_SCRIPTFUNC_NAMED(s, RequestEULAContents, "Requests the latest online EULA contents, calls UICodeCallback_OnEULARequestCompleted on completion", "void", "", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, GetPromoData, "Gets promo data for specified slot type", "string", "int slotType", false);
 
     // Functions for connecting to servers
-    DEFINE_UI_SCRIPTFUNC_NAMED(s, ConnectToServer, "Joins server by ip address and encryption key", "void", "string address, string key", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, ConnectToServer, "Joins server by SteamID64 (Steam SDR) or ip address and encryption key", "void", "string address, string key", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, ConnectToSteamID, "Joins a Steam host or GameServer directly by SteamID64 over Steam SDR", "void", "string steamId", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, ConnectToListedServer, "Joins listed server by index", "void", "int index", false);
-    DEFINE_UI_SCRIPTFUNC_NAMED(s, ConnectToHiddenServer, "Joins hidden server by token", "void", "string token", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, ConnectToHiddenServer, "Joins a Steam server directly by SteamID64 or listing ID", "void", "string targetId", false);
 
     // NOTE: plugin functions must always come after SDK functions!
     for (auto& callback : !PluginSystem()->GetRegisterUIScriptFuncsCallbacks())
