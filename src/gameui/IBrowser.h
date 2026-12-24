@@ -31,6 +31,7 @@ public:
     void SyncPlaylistDefaults(const char* pszPlaylist);
     void ApplyHostMatchSettings(void);
     void DrawHostPanel(void);
+    void DrawLiveMatchSettingsPanel(void);
 
     void UpdateHostingStatus(void);
     void InstallHostingDetails(const bool postFailed, const string& hostMessage, const string& hostToken, const CNetAdr& hostIp);
@@ -63,6 +64,8 @@ private:
     ////////////////////
     ImGuiTextFilter m_serverBrowserTextFilter;
     string m_serverListMessage;
+    string m_selectedServerId;
+    int    m_modeFilter; // 0=All, 1=BR, 2=TDM, 3=Arenas, 4=Firing Range
 
     ////////////////////
     //   Host Server  //
@@ -85,10 +88,14 @@ private:
 
     int  m_maxPlayers;
     int  m_squadSize;     // 0 = Auto, 1 = Solo, 2 = Duo, 3 = Trio, 4 = Quad
-    bool m_infiniteAmmo;
-    bool m_doubleJump;
     int  m_botCount;
     bool m_showServerTools;
+
+    // Live Match Settings tab state
+    char m_playlistVarFilter[64];
+    bool m_frCombatDummies;
+    bool m_frThirdPerson;
+    bool m_frFriendlyFire;
 };
 
 extern CBrowser g_Browser;

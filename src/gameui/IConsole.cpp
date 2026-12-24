@@ -208,18 +208,18 @@ bool CConsole::DrawSurface(void)
         m_colorTextLogger.GetSeverityCounts(errorCount, warningCount, infoCount);
     }
 
-    constexpr float kToolbarH = 34.0f;
-    constexpr float kPromptBarH = 32.0f;
+    constexpr float kToolbarH = 38.0f;
+    constexpr float kPromptBarH = 34.0f;
 
     // Stack toolbar, log viewport, and prompt bar flush edge-to-edge (zero vertical gap)
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
 
     ///////////////////////////////////////////////////////////////////////
-    // Compact Sub-Toolbar (Severity Counters + Filter Pill | Ghost Icons)
+    // Source 2 Sub-Toolbar (Severity Pills + Filter + Channel Chips | Actions)
     ///////////////////////////////////////////////////////////////////////
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 5.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 7.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.086f, 0.090f, 0.106f, 1.00f));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.063f, 0.075f, 0.098f, 1.00f));
 
     if (ImGui::BeginChild("##ConsoleToolbar", ImVec2(0.0f, kToolbarH), ImGuiChildFlags_AlwaysUseWindowPadding,
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
@@ -231,24 +231,24 @@ bool CConsole::DrawSurface(void)
         ImGui::GetWindowDrawList()->AddLine(
             ImVec2(tbMin.x, tbMax.y - 1.0f),
             ImVec2(tbMax.x, tbMax.y - 1.0f),
-            IM_COL32(34, 36, 44, static_cast<int>(m_fadeAlpha * 240.0f)));
+            IM_COL32(255, 255, 255, static_cast<int>(m_fadeAlpha * 22.0f)));
 
         if (ImGui::BeginPopup("Options##Console_DrawSurface"))
         {
             DrawOptionsPanel();
         }
 
-        const float pillH = 22.0f;
-        auto drawSeverityPill = [&](const char* id, const char* icon, int count, const ImVec4& iconCol, bool& enabled, const char* tooltip)
+        const float pillH = 24.0f;
+        auto drawSeverityPill = [&](const char* id, int count, const ImVec4& dotCol, const ImVec4& bgCol, const ImVec4& borderCol, const ImVec4& textCol, bool& enabled, const char* tooltip)
         {
             char countBuf[16];
             V_snprintf(countBuf, sizeof(countBuf), "%d", count);
 
-            const ImVec2 iconSz = ImGui::CalcTextSize(icon);
             const ImVec2 numSz = ImGui::CalcTextSize(countBuf);
-            constexpr float padX = 5.0f;
-            constexpr float gap = 4.0f;
-            const float w = padX * 2.0f + iconSz.x + gap + numSz.x;
+            constexpr float padX = 8.0f;
+            constexpr float dotR = 3.5f;
+            constexpr float gap = 6.0f;
+            const float w = padX * 2.0f + dotR * 2.0f + gap + numSz.x;
 
             const ImVec2 pos = ImGui::GetCursorScreenPos();
             if (ImGui::InvisibleButton(id, ImVec2(w, pillH)))
@@ -259,33 +259,50 @@ bool CConsole::DrawSurface(void)
                 ImGui::SetTooltip("%s (%s)", tooltip, enabled ? "visible - click to dim" : "dimmed - click to show");
 
             ImDrawList* const dl = ImGui::GetWindowDrawList();
-            if (hovered)
-                dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + pillH), IM_COL32(38, 41, 50, static_cast<int>(m_fadeAlpha * 230.0f)), 4.0f);
+            const float dim = enabled ? 1.0f : 0.35f;
+            const ImVec4 bg = hovered ? ImVec4(bgCol.x, bgCol.y, bgCol.z, ImMin(1.0f, bgCol.w + 0.08f)) : bgCol;
+            dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + pillH),
+                ImGui::ColorConvertFloat4ToU32(ImVec4(bg.x, bg.y, bg.z, bg.w * dim * m_fadeAlpha)), 4.0f);
+            dl->AddRect(pos, ImVec2(pos.x + w, pos.y + pillH),
+                ImGui::ColorConvertFloat4ToU32(ImVec4(borderCol.x, borderCol.y, borderCol.z, borderCol.w * dim * m_fadeAlpha)), 4.0f);
 
-            const float dim = enabled ? 1.0f : 0.32f;
-            const ImU32 ic = ImGui::ColorConvertFloat4ToU32(ImVec4(iconCol.x, iconCol.y, iconCol.z, iconCol.w * dim * m_fadeAlpha));
-            const ImU32 nc = ImGui::ColorConvertFloat4ToU32(ImVec4(0.84f, 0.86f, 0.90f, dim * m_fadeAlpha));
-
-            dl->AddText(ImVec2(pos.x + padX, pos.y + (pillH - iconSz.y) * 0.5f), ic, icon);
-            dl->AddText(ImVec2(pos.x + padX + iconSz.x + gap, pos.y + (pillH - numSz.y) * 0.5f), nc, countBuf);
+            const ImU32 dc = ImGui::ColorConvertFloat4ToU32(ImVec4(dotCol.x, dotCol.y, dotCol.z, dotCol.w * dim * m_fadeAlpha));
+            const ImU32 nc = ImGui::ColorConvertFloat4ToU32(ImVec4(textCol.x, textCol.y, textCol.z, textCol.w * dim * m_fadeAlpha));
+            dl->AddCircleFilled(ImVec2(pos.x + padX + dotR, pos.y + pillH * 0.5f), dotR, dc);
+            dl->AddText(ImVec2(pos.x + padX + dotR * 2.0f + gap, pos.y + (pillH - numSz.y) * 0.5f), nc, countBuf);
         };
 
-        drawSeverityPill("##SevErr", ICON_CI_ERROR, errorCount, ImVec4(0.95f, 0.34f, 0.36f, 1.00f), m_colorTextLogger.m_bShowErrors, "Errors");
+        drawSeverityPill("##SevErr", errorCount,
+            ImVec4(0.941f, 0.267f, 0.220f, 1.00f),
+            ImVec4(0.941f, 0.267f, 0.220f, 0.13f),
+            ImVec4(0.941f, 0.267f, 0.220f, 0.38f),
+            ImVec4(0.992f, 0.635f, 0.608f, 1.00f),
+            m_colorTextLogger.m_bShowErrors, "Errors");
         ImGui::SameLine();
-        drawSeverityPill("##SevWarn", ICON_CI_WARNING, warningCount, ImVec4(0.95f, 0.74f, 0.24f, 1.00f), m_colorTextLogger.m_bShowWarnings, "Warnings");
+        drawSeverityPill("##SevWarn", warningCount,
+            ImVec4(0.961f, 0.725f, 0.259f, 1.00f),
+            ImVec4(0.961f, 0.725f, 0.259f, 0.13f),
+            ImVec4(0.961f, 0.725f, 0.259f, 0.38f),
+            ImVec4(0.988f, 0.827f, 0.478f, 1.00f),
+            m_colorTextLogger.m_bShowWarnings, "Warnings");
         ImGui::SameLine();
-        drawSeverityPill("##SevInfo", ICON_CI_INFO, infoCount, ImVec4(0.68f, 0.72f, 0.80f, 1.00f), m_colorTextLogger.m_bShowInfo, "Info");
+        drawSeverityPill("##SevInfo", infoCount,
+            ImVec4(0.545f, 0.580f, 0.647f, 1.00f),
+            ImVec4(1.00f, 1.00f, 1.00f, 0.06f),
+            ImVec4(1.00f, 1.00f, 1.00f, 0.14f),
+            ImVec4(0.900f, 0.920f, 0.950f, 1.00f),
+            m_colorTextLogger.m_bShowInfo, "Info");
 
-        // Compact rounded Filter pill right next to the counters
+        // Compact Filter input
         ImGui::SameLine(0.0f, 8.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 11.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(9.0f, 3.0f));
-        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.047f, 0.051f, 0.063f, 1.00f));
-        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.067f, 0.071f, 0.088f, 1.00f));
-        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.082f, 0.088f, 0.110f, 1.00f));
-        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.145f, 0.153f, 0.184f, 0.90f));
-        ImGui::SetNextItemWidth(196.0f);
-        if (ImGui::InputTextWithHint("##ConsoleFilter", ICON_CI_SEARCH "  Filter",
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f, 4.0f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.055f, 0.063f, 0.082f, 1.00f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.075f, 0.086f, 0.110f, 1.00f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.095f, 0.106f, 0.137f, 1.00f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.00f, 1.00f, 1.00f, 0.10f));
+        ImGui::SetNextItemWidth(176.0f);
+        if (ImGui::InputTextWithHint("##ConsoleFilter", ICON_CI_SEARCH "  Filter...",
             m_colorTextLogger.GetFilter().InputBuf, IM_ARRAYSIZE(m_colorTextLogger.GetFilter().InputBuf)))
         {
             m_colorTextLogger.GetFilter().Build();
@@ -293,12 +310,55 @@ bool CConsole::DrawSurface(void)
         ImGui::PopStyleColor(4);
         ImGui::PopStyleVar(2);
 
-        // Right-aligned ghost icon-only action buttons
+        // Channel filter chips (All | Server | Client | UI | Steam) when window is wide enough
+        if (ImGui::GetWindowWidth() >= 760.0f)
+        {
+            ImGui::SameLine(0.0f, 10.0f);
+            static const struct { const char* label; CTextLogger::ChannelFilter filter; } kChannels[] = {
+                { "All##ConChAll", CTextLogger::ChannelFilter::All },
+                { "Server##ConChSV", CTextLogger::ChannelFilter::Server },
+                { "Client##ConChCL", CTextLogger::ChannelFilter::Client },
+                { "UI##ConChUI", CTextLogger::ChannelFilter::UI },
+                { "Steam##ConChST", CTextLogger::ChannelFilter::Steam },
+            };
+
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f, 4.0f));
+            for (int i = 0; i < 5; ++i)
+            {
+                if (i > 0) ImGui::SameLine(0.0f, 3.0f);
+                const bool active = (m_colorTextLogger.m_ChannelFilter == kChannels[i].filter);
+                if (active)
+                {
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.882f, 0.255f, 0.255f, 0.18f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.882f, 0.255f, 0.255f, 0.26f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.882f, 0.255f, 0.255f, 0.34f));
+                    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.882f, 0.255f, 0.255f, 0.50f));
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.96f, 0.98f, 1.00f));
+                }
+                else
+                {
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(1.00f, 1.00f, 1.00f, 0.07f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(1.00f, 1.00f, 1.00f, 0.12f));
+                    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.545f, 0.580f, 0.647f, 1.00f));
+                }
+                if (ImGui::Button(kChannels[i].label, ImVec2(0.0f, pillH)))
+                {
+                    m_colorTextLogger.m_ChannelFilter = kChannels[i].filter;
+                }
+                ImGui::PopStyleColor(5);
+            }
+            ImGui::PopStyleVar(2);
+        }
+
+        // Right-aligned ghost icon action buttons
         constexpr int kNumIcons = 5;
-        constexpr float kIconBtnW = 24.0f;
+        constexpr float kIconBtnW = 26.0f;
         constexpr float kIconGap = 3.0f;
         const float rightBlockW = kNumIcons * kIconBtnW + (kNumIcons - 1) * kIconGap;
-        const float rightStartX = ImGui::GetWindowWidth() - rightBlockW - 8.0f;
+        const float rightStartX = ImGui::GetWindowWidth() - rightBlockW - 10.0f;
 
         if (rightStartX > ImGui::GetCursorPosX() + 8.0f)
             ImGui::SameLine(rightStartX);
@@ -307,44 +367,52 @@ bool CConsole::DrawSurface(void)
 
         ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.165f, 0.176f, 0.212f, 1.00f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.220f, 0.235f, 0.280f, 1.00f));
 
-        auto drawGhostIcon = [&](const char* iconId, const char* tooltip, bool highlighted = false) -> bool
+        auto drawActionIcon = [&](const char* iconId, const char* tooltip, bool highlighted = false) -> bool
         {
-            const ImVec4 textCol = highlighted
-                ? ImVec4(0.92f, 0.93f, 0.96f, 1.00f)
-                : ImVec4(0.56f, 0.59f, 0.66f, 1.00f);
-            ImGui::PushStyleColor(ImGuiCol_Text, textCol);
+            if (highlighted)
+            {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.882f, 0.255f, 0.255f, 0.18f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.882f, 0.255f, 0.255f, 0.28f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.882f, 0.255f, 0.255f, 0.36f));
+                ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.882f, 0.255f, 0.255f, 0.48f));
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.96f, 0.98f, 1.00f));
+            }
+            else
+            {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.102f, 0.118f, 0.149f, 0.85f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.149f, 0.173f, 0.220f, 1.00f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.196f, 0.224f, 0.282f, 1.00f));
+                ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.00f, 1.00f, 1.00f, 0.08f));
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.65f, 0.69f, 0.76f, 1.00f));
+            }
             const bool clicked = ImGui::Button(iconId, ImVec2(kIconBtnW, pillH));
-            ImGui::PopStyleColor();
+            ImGui::PopStyleColor(5);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s", tooltip);
             return clicked;
         };
 
-        if (drawGhostIcon(ICON_CI_GLOBE "##Console_OpenBrowser", "Toggle Server Browser", g_Browser.IsActivated()))
+        if (drawActionIcon(ICON_CI_GLOBE "##Console_OpenBrowser", "Toggle Server Browser", g_Browser.IsActivated()))
         {
             g_Browser.ToggleActive();
         }
         ImGui::SameLine(0.0f, kIconGap);
 
-        if (drawGhostIcon(ICON_CI_COPY "##Console_Copy", "Copy all logs"))
+        if (drawActionIcon(ICON_CI_COPY "##Console_Copy", "Copy all logs"))
         {
             AUTO_LOCK(m_colorTextLoggerMutex);
             m_colorTextLogger.Copy(true);
         }
         ImGui::SameLine(0.0f, kIconGap);
 
-        if (drawGhostIcon(ICON_CI_TRASH "##Console_Clear", "Clear console"))
+        if (drawActionIcon(ICON_CI_TRASH "##Console_Clear", "Clear console"))
         {
             ClearLog();
         }
         ImGui::SameLine(0.0f, kIconGap);
 
-        if (drawGhostIcon(ICON_CI_ARROW_DOWN "##Console_AutoScroll",
+        if (drawActionIcon(ICON_CI_ARROW_DOWN "##Console_AutoScroll",
             m_colorTextLogger.m_bAutoScroll ? "Auto-scroll: ON" : "Auto-scroll: OFF",
             m_colorTextLogger.m_bAutoScroll))
         {
@@ -352,13 +420,12 @@ bool CConsole::DrawSurface(void)
         }
         ImGui::SameLine(0.0f, kIconGap);
 
-        if (drawGhostIcon(ICON_CI_SETTINGS_GEAR "##Console_DrawSurface", "Options & Hotkeys"))
+        if (drawActionIcon(ICON_CI_SETTINGS_GEAR "##Console_DrawSurface", "Options & Hotkeys"))
         {
             ImGui::OpenPopup("Options##Console_DrawSurface");
         }
 
-        ImGui::PopStyleColor(3);
-        ImGui::PopStyleVar(3);
+        ImGui::PopStyleVar(2);
         ImGui::PopStyleVar(1); // Inner toolbar ItemSpacing
     }
     ImGui::EndChild();
@@ -417,9 +484,9 @@ bool CConsole::DrawSurface(void)
         ImGuiInputTextFlags_CallbackEdit           |
         ImGuiInputTextFlags_AutoCaretEnd;
 
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 4.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 5.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.055f, 0.059f, 0.075f, 1.00f));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.063f, 0.075f, 0.098f, 1.00f));
 
     if (ImGui::BeginChild("##ConsolePromptBar", ImVec2(0.0f, kPromptBarH), ImGuiChildFlags_AlwaysUseWindowPadding,
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
@@ -429,9 +496,10 @@ bool CConsole::DrawSurface(void)
         ImGui::GetWindowDrawList()->AddLine(
             pbMin,
             ImVec2(pbMin.x + ImGui::GetWindowWidth(), pbMin.y),
-            IM_COL32(34, 36, 44, static_cast<int>(m_fadeAlpha * 240.0f)));
+            IM_COL32(255, 255, 255, static_cast<int>(m_fadeAlpha * 22.0f)));
 
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.48f, 0.55f, 1.00f));
+        // Apex Crimson prompt chevron
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.882f, 0.255f, 0.255f, 1.00f));
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(ICON_CI_CHEVRON_RIGHT);
         ImGui::PopStyleColor();
