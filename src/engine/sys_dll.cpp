@@ -18,6 +18,13 @@
 #include "engine/client/cl_splitscreen.h"
 #include "rtech/rui/rui.h"
 #endif
+#ifndef DEDICATED
+#include "pluginsdk/iengine_audio.h"
+#else
+// The shared plugin library calls owner cleanup in dedicated builds too.
+// Dedicated owns no client audio subscriptions.
+void AudioPluginBridge_RemoveOwner(uint64_t) {}
+#endif
 #include "pluginsystem/modsystem.h"
 #include "ebisusdk/EbisuSDK.h"
 #include "engine/cmodel_bsp.h"
@@ -157,6 +164,9 @@ bool CModAppSystemGroup::StaticCreate(CModAppSystemGroup* pModAppSystemGroup)
 	EXPOSE_INTERFACE_FN((InstantiateInterfaceFn)SquirrelVMBridge, CSquirrelVMBridge, SQUIRRELVM_BRIDGE_INTERFACE_VERSION);
 	EXPOSE_INTERFACE_FN((InstantiateInterfaceFn)PluginSystem, CPluginSystem, INTERFACEVERSION_PLUGINSYSTEM);
 	EXPOSE_INTERFACE_FN((InstantiateInterfaceFn)GetPluginGameServices, PluginGameServices, PLUGIN_GAME_SERVICES_VERSION);
+#ifndef DEDICATED
+    EXPOSE_INTERFACE_FN((InstantiateInterfaceFn)EngineAudioBridge, IEngineAudioBridge, ENGINE_AUDIO_BRIDGE_VERSION);
+#endif
 
 	PluginSystem_Init(pModAppSystemGroup);
 

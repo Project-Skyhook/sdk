@@ -7,6 +7,9 @@
 //=============================================================================//
 
 #include "core/stdafx.h"
+#ifndef DEDICATED
+#include "pluginsdk/iengine_audio.h"
+#endif
 #include "tier0/commandline.h"
 #include "tier2/fileutils.h"
 #include "filesystem/filesystem.h"
@@ -543,6 +546,9 @@ R5RPluginLifecycle::OwnerPtr CPluginSystem::CallbackOwner(const void* function)
 
 void CPluginSystem::RemoveOwnerCallbacks(R5RPluginLifecycle::OwnerId owner)
 {
+#ifndef DEDICATED
+    AudioPluginBridge_RemoveOwner(owner);
+#endif
     GetCreateCallbacks().RemoveOwner(owner); GetDestroyCallbacks().RemoveOwner(owner);
     GetConnectClientCallbacks().RemoveOwner(owner); GetChatMessageCallbacks().RemoveOwner(owner);
     GetRegisterSharedScriptFuncsCallbacks().RemoveOwner(owner); GetRegisterServerScriptFuncsCallbacks().RemoveOwner(owner);

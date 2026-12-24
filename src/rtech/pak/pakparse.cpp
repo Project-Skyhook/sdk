@@ -4,6 +4,7 @@
 //
 //=============================================================================//
 #include "tier2/zstdutils.h"
+#include "codecs/miles/rpakwav_bounds.h"
 
 #include "rtech/ipakfile.h"
 #include "rtech/async/asyncio.h"
@@ -18,6 +19,13 @@
 
 static ConVar pak_debugrelations("pak_debugrelations", "0", FCVAR_DEVELOPMENTONLY | FCVAR_ACCESSIBLE_FROM_THREADS, "Debug RPAK asset dependency resolving");
 static ConVar pak_debugchannel("pak_debugchannel", "4", FCVAR_DEVELOPMENTONLY | FCVAR_ACCESSIBLE_FROM_THREADS, "Log RPAK files loaded or unloaded with this channel ID", false, 0.f, false, 0.f, "0 = disabled, -1 = all");
+
+static PakAssetProcessedCallback_t s_pakAssetProcessedCallback = nullptr;
+
+void Pak_SetAssetProcessedCallback(PakAssetProcessedCallback_t callback)
+{
+    s_pakAssetProcessedCallback = callback;
+}
 
 //-----------------------------------------------------------------------------
 // resolve the target guid from lookup table
@@ -170,7 +178,12 @@ static void Pak_RunAssetLoadingJobs(PakFile_s* const pak)
         else
         {
             if (_InterlockedExchangeAdd16(&pakAsset->numRemainingDependencies, -1) == 1)
+            {
                 Pak_ProcessAssetRelationsAndResolveDependencies(pak, pakAsset, currentAsset, assetBind);
+
+                if (s_pakAssetProcessedCallback)
+                    s_pakAssetProcessedCallback(pak, pakAsset);
+            }
 
             _InterlockedDecrement16(&g_pakGlobals->numAssetLoadJobs);
         }
@@ -744,6 +757,74 @@ static bool Pak_ProcessAssets(PakLoadedInfo_s* const loadedInfo)
     return true;
 }
 
+static constexpr uint32_t packedAudioEventTag = ('a' | ('e' << 8) | ('v' << 16) | ('t' << 24));
+
+// Register after the native initializer loads the patch master and before
+// ordinary packages allocate their asset headers.
+static PakHandle_t Pak_Initialize(const int mode)
+{
+    const PakHandle_t patchMaster = v_Pak_Initialize(mode);
+
+    PakAsset_s eventAsset{};
+    eventAsset.magic = packedAudioEventTag;
+    const auto& binding = g_pakGlobals->assetBindings[eventAsset.HashTableIndexForAssetType()];
+    if (binding.type == PakAssetBinding_s::NONE)
+    {
+        // Descriptor version 4 carries both payload layouts. The stride must
+        // fit the grouped header even when the first event uses the flat one.
+        constexpr uint32_t descriptorVersion = 4;
+        constexpr uint32_t headerAlignment = 8;
+        // No asset job is needed. The processed-asset callback publishes it to Miles.
+        v_Pak_RegisterAsset(packedAudioEventTag, descriptorVersion, "Packed WAV event",
+            nullptr, nullptr, nullptr, AlignedMemAlloc(), rpakwav::bounds::FlatEventHeaderBytes,
+            rpakwav::bounds::GroupedEventHeaderBytes, headerAlignment, 0, 0);
+    }
+
+    return patchMaster;
+}
+
+static bool Pak_ValidatePackedAudioHeaders(const PakFile_s* const pak)
+{
+    constexpr uint32_t packedAudioSourceTag = ('a' | ('w' << 8) | ('s' << 16) | ('r' << 24));
+    using rpakwav::bounds::Kind;
+
+    for (uint32_t i = 0; i < pak->GetAssetCount(); ++i)
+    {
+        const PakAsset_s& asset = pak->memoryData.assetEntries[i];
+        if (asset.magic != packedAudioSourceTag && asset.magic != packedAudioEventTag)
+            continue;
+
+        const Kind kind = asset.magic == packedAudioSourceTag ? Kind::Source : Kind::Event;
+        if (kind == Kind::Event)
+        {
+            const auto& binding = g_pakGlobals->assetBindings[asset.HashTableIndexForAssetType()];
+            if (binding.type != PakAssetBinding_s::REGISTERED || binding.extension != packedAudioEventTag ||
+                asset.headerSize > binding.structSize)
+            {
+                Warning(eDLL_T::RTECH, "Packed WAV event asset 0x%llX in pak '%s' has no compatible asset binding.\n",
+                    asset.guid, pak->GetName());
+                return false;
+            }
+        }
+
+        const auto& head = asset.headPtr;
+        if (rpakwav::bounds::DescriptorSize(kind, asset.headerSize) && head.index < pak->GetPageCount())
+        {
+            const PakPageHeader_s* const page = pak->GetPageHeader(head.index);
+            if (page->slabIndex < pak->GetSlabCount() &&
+                (pak->GetSlabHeader(page->slabIndex)->typeFlags & (SF_CPU | SF_TEMP)) == SF_HEAD &&
+                head.offset <= page->dataSize && asset.headerSize <= page->dataSize - head.offset)
+                continue;
+        }
+
+        Warning(eDLL_T::RTECH, "Invalid packed audio header for asset 0x%llX in pak '%s'.\n",
+            asset.guid, pak->GetName());
+        return false;
+    }
+
+    return true;
+}
+
 static void Pak_StubInvalidAssetBinds(PakFile_s* const pak, PakSlabDescriptor_s* const desc)
 {
     for (uint32_t i = 0; i < pak->GetAssetCount(); ++i)
@@ -796,6 +877,13 @@ static bool Pak_StartLoadingPak(PakLoadedInfo_s* const loadedInfo)
 
     if (pakFile->memoryData.patchSrcSize && !Pak_ProcessPakFile(pakFile))
         return false;
+
+    if (!Pak_ValidatePackedAudioHeaders(pakFile))
+    {
+        JT_EndJobGroup(pakFile->memoryData.assetLoadJobGroupId);
+        loadedInfo->status = PAK_STATUS_ERROR;
+        return false;
+    }
 
     PakSlabDescriptor_s slabDesc = {};
 
@@ -1226,6 +1314,9 @@ static bool Pak_SetupBuffersAndLoad(const PakHandle_t pakId)
 
 void V_PakParse::Detour(const bool bAttach) const
 {
+    if (v_Pak_Initialize && v_Pak_RegisterAsset && g_pakGlobals)
+        DetourSetup(&v_Pak_Initialize, &Pak_Initialize, bAttach);
+
     DetourSetup(&v_Pak_SetupBuffersAndLoad, &Pak_SetupBuffersAndLoad, bAttach);
 
     DetourSetup(&v_Pak_LoadAsync, &Pak_LoadAsync, bAttach);

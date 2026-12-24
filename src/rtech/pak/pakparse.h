@@ -14,7 +14,9 @@ inline bool(*v_Pak_SetupBuffersAndLoad)(const PakHandle_t handle);
 inline PakHandle_t(*v_Pak_LoadAsync)(const char* fileName, CAlignedMemAlloc* allocator, int nIdx, bool bUnk);
 inline PakStatus_e(*v_Pak_WaitAsync)(PakHandle_t handle, void* finishCallback);
 inline void(*v_Pak_UnloadAsync)(PakHandle_t handle);
-inline void(*v_Pak_RegisterAsset)(int, int, const char*, void*, void*, void*, void*, int, int, uint32_t, int, int);
+inline void(*v_Pak_RegisterAsset)(uint32_t tag, uint32_t version, const char* description,
+    void* loadAssetFunc, void* unloadAssetFunc, void* replaceAssetFunc, CAlignedMemAlloc* allocator,
+    uint32_t headerSize, uint32_t structSize, uint32_t headerAlignment, int, int);
 
 inline bool(*v_Pak_StartLoadingPak)(PakLoadedInfo_s* loadedInfo);
 inline bool(*v_Pak_ProcessPakFile)(PakFile_s* const pak);
@@ -25,6 +27,9 @@ inline void (*v_Pak_RunAssetLoadingJobs)(PakFile_s* pak);
 inline void (*Pak_ProcessAssetRelationsAndResolveDependencies)(PakFile_s* pak_arg, PakAsset_s* asset_arg, unsigned int asset_idx_arg, unsigned int a4);
 
 inline int  (*Pak_TrackAsset)(PakFile_s* const a1, PakAsset_s* a2);
+
+using PakAssetProcessedCallback_t = void(*)(PakFile_s* pak, const PakAsset_s* asset);
+void Pak_SetAssetProcessedCallback(PakAssetProcessedCallback_t callback);
 
 // TODO: name these!
 inline void (*sub_14043D870)(PakLoadedInfo_s* a1, int a2);
