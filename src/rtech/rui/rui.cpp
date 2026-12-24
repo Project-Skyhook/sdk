@@ -11,6 +11,7 @@
 #include "game/client/arenas/cl_arenas.h"
 #include "rui_atlas_capacity_sdk.h"
 #include "tier1/cvar.h"
+#include "mathlib/mathlib.h"
 #include <gameui/IRUIDebugger.h>
 #include <vscript/languages/squirrel_re/include/squirrel.h>
 #include <vscript/languages/squirrel_re/include/sqvm.h>
@@ -18,6 +19,39 @@
 
 static ConVar rui_drawEnable("rui_drawEnable", "1", FCVAR_RELEASE, "Draws the RUI if set", false, 0.f, false, 0.f, "1 = draw; 0 (zero) = no draw");
 static ConVar rui_codeAsserts("rui_codeAsserts", "0", FCVAR_RELEASE, "Prints the RUI code assertions that fail to the console if set", false, 0.f, false, 0.f, "1 = print; 0 (zero) = no print");
+
+static float s_reticleColorLinear[3];
+static bool s_reticleColorCustom = false;
+
+static void ReticleColor_Changed_f(IConVar* var, const char* pOldValue, float flOldValue, ChangeUserData_t pUserData);
+
+// The menu uses the last four to remember the position of its sliders.
+static ConVar reticle_color("reticle_color", "", FCVAR_RELEASE | FCVAR_ARCHIVE, "Color of the reticles of optics.", ReticleColor_Changed_f, "\"R G B\", each 0 to 255; empty = default");
+static ConVar reticle_color_mode("reticle_color_mode", "0", FCVAR_RELEASE | FCVAR_ARCHIVE, "Whether the menu shows a custom reticle color.", true, 0.f, true, 1.f);
+static ConVar reticle_color_r("reticle_color_r", "255", FCVAR_RELEASE | FCVAR_ARCHIVE, "Red of the custom reticle color.", true, 0.f, true, 255.f);
+static ConVar reticle_color_g("reticle_color_g", "45", FCVAR_RELEASE | FCVAR_ARCHIVE, "Green of the custom reticle color.", true, 0.f, true, 255.f);
+static ConVar reticle_color_b("reticle_color_b", "13", FCVAR_RELEASE | FCVAR_ARCHIVE, "Blue of the custom reticle color.", true, 0.f, true, 255.f);
+
+static void ReticleColor_Changed_f(IConVar* var, const char* pOldValue, float flOldValue, ChangeUserData_t pUserData)
+{
+	int rgb[3];
+	s_reticleColorCustom = sscanf(reticle_color.GetString(), "%d %d %d", &rgb[0], &rgb[1], &rgb[2]) == 3;
+
+	if (!s_reticleColorCustom)
+		return;
+
+	for (int i = 0; i < 3; i++)
+		s_reticleColorLinear[i] = SrgbGammaToLinear(clamp(rgb[i], 0, 255) / 255.0f);
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: gives ui_sdk.dll the custom color for the reticles of optics
+// Output : linear RGB, or null if the default color should be used
+//-----------------------------------------------------------------------------
+DLL_EXPORT const float* Rui_GetReticleColor()
+{
+	return s_reticleColorCustom ? s_reticleColorLinear : nullptr;
+}
 
 //-----------------------------------------------------------------------------
 // Purpose: draw RUI frame

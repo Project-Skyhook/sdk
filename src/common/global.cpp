@@ -24,8 +24,8 @@ ConVar enable_motd("enable_motd", "1", FCVAR_ARCHIVE | FCVAR_RELEASE, "Controls 
 ConVar open_motd_once_per_server("open_motd_once_per_server", "1", FCVAR_ARCHIVE | FCVAR_RELEASE, "Controls whether to show the server message of the day only once per server.", true, 0.f, true, 1.f);
 
 ConVar serverbrowser_hideEmptyServers("serverbrowser_hideEmptyServers", "0", FCVAR_RELEASE, "Hide empty servers in the server browser.", true, 0.f, true, 1.f);
-ConVar serverbrowser_mapFilter("serverbrowser_mapFilter", "0", FCVAR_RELEASE, "Filter servers by map in the server browser.", true, 0.f, true, 1.f);
-ConVar serverbrowser_gameModeFilter("serverbrowser_gameModeFilter", "0", FCVAR_RELEASE, "Filter servers by game mode in the server browser.", true, 0.f, true, 1.f);
+ConVar serverbrowser_mapFilter("serverbrowser_mapFilter", "0", FCVAR_RELEASE, "Filter servers by map in the server browser.", true, 0.f, false, 0.f);
+ConVar serverbrowser_gameModeFilter("serverbrowser_gameModeFilter", "0", FCVAR_RELEASE, "Filter servers by game mode in the server browser.", true, 0.f, false, 0.f);
 
 ConVar cl_showpos_archived("cl_showpos_archived", "0", FCVAR_ARCHIVE | FCVAR_RELEASE, "Stores preference for cl_showpos.", true, 0.f, true, 1.f);
 ConVar cl_showfps_archived("cl_showfps_archived", "0", FCVAR_ARCHIVE | FCVAR_RELEASE, "Stores preference for cl_showfps.", true, 0.f, true, 1.f);
