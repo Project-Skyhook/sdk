@@ -5,6 +5,7 @@
 //===========================================================================//
 #include "tier0/commandline.h"
 #include "rtech/pak/pakstate.h"
+#include "rtech/pak/paktools.h"
 #include "particles.h"
 #include "pluginsystem/pluginsystem.h"
 
@@ -23,6 +24,10 @@ static void ParticleSystem_Init()
 	if (!loadUnbaked || CommandLine()->FindParm("-bakedparticles"))
 	{
 		const char* const pakName = "effects_sdk.rpak";
+
+		if (!Pak_IsOptionalPakInstalled(pakName))
+			return;
+
 		const PakHandle_t pakId = g_pakLoadApi->LoadAsyncAndWait(pakName, AlignedMemAlloc(), 3, nullptr);
 		
 		if (pakId == PAK_INVALID_HANDLE)

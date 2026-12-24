@@ -174,9 +174,14 @@ bool CustomPakData_s::UnloadAndRemovePreloaded()
 //-----------------------------------------------------------------------------
 PakHandle_t CustomPakData_s::LoadBasePak(const char* const pakFile, const PakType_e type)
 {
+    if (!Pak_IsOptionalPakInstalled(pakFile))
+    {
+        handles[type] = PAK_INVALID_HANDLE;
+        return PAK_INVALID_HANDLE;
+    }
+
     const PakHandle_t pakId = g_pakLoadApi->LoadAsync(pakFile, AlignedMemAlloc(), 4, 0);
 
-    // the file is most likely missing
     assert(pakId != PAK_INVALID_HANDLE);
     handles[type] = pakId;
 

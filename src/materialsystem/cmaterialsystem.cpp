@@ -9,6 +9,7 @@
 #include "tier1/cvar.h"
 #include "tier1/keyvalues.h"
 #include "rtech/pak/pakstate.h"
+#include "rtech/pak/paktools.h"
 #include "engine/cmodel_bsp.h"
 #include "engine/sys_engine.h"
 #include "engine/sys_dll2.h"
@@ -50,7 +51,8 @@ InitReturnVal_t CMaterialSystem::Init(CMaterialSystem* thisptr)
 	// Only load the startup pak files, as 'common_early.rpak' has assets
 	// that references assets in 'startup.rpak'.
 	g_pakLoadApi->LoadAsyncAndWait("startup.rpak", AlignedMemAlloc(), 5, 0);
-	g_pakLoadApi->LoadAsyncAndWait("startup_sdk.rpak", AlignedMemAlloc(), 5, 0);
+	if (Pak_IsOptionalPakInstalled("startup_sdk.rpak"))
+		g_pakLoadApi->LoadAsyncAndWait("startup_sdk.rpak", AlignedMemAlloc(), 5, 0);
 
 	// Trick: return INIT_FAILED to disable the loading of hardware
 	// configuration data, since we don't need it on the dedi.
@@ -77,7 +79,8 @@ InitReturnVal_t CMaterialSystem::Init(CMaterialSystem* thisptr)
 	// to load startup_sdk.rpak after startup.rpak. This pak file can be
 	// used to load paks as early as startup.rpak, while still offering the
 	// ability to patch/update its containing assets on time.
-	g_pakLoadApi->LoadAsyncAndWait("startup_sdk.rpak", AlignedMemAlloc(), 5, 0);
+	if (Pak_IsOptionalPakInstalled("startup_sdk.rpak"))
+		g_pakLoadApi->LoadAsyncAndWait("startup_sdk.rpak", AlignedMemAlloc(), 5, 0);
 	return result;
 #endif
 }

@@ -1,6 +1,7 @@
 #include "core/stdafx.h"
 #include "tier0/commandline.h"
 #include "rtech/pak/pakstate.h"
+#include "rtech/pak/paktools.h"
 #include "host_cmd.h"
 #include "common.h"
 #include "client/client.h"
@@ -42,6 +43,10 @@ static void Host_SetupUIMaterials()
 	for (size_t i = 0; i < V_ARRAYSIZE(s_paksToLoad); i++)
 	{
 		const char* const pakFileName = s_paksToLoad[i];
+
+		// None of these ship with the retail game.
+		if (!Pak_IsOptionalPakInstalled(pakFileName))
+			continue;
 
 		// NOTE: make sure to wait for the async load request, as these paks
 		// must be loaded before we continue processing anything else.

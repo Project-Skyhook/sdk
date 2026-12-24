@@ -5,6 +5,7 @@
 //=============================================================================//
 #include "tier0/binstream.h"
 #include "rtech/ipakfile.h"
+#include "rtech/async/asyncio.h"
 
 #include "pakstate.h"
 #include "paktools.h"
@@ -59,6 +60,27 @@ int Pak_FileExists(const char* const pakFilePath)
     // check the platform's default path
     snprintf(fullPath, sizeof(fullPath), "%s%s", Pak_GetReadPath(), pakFilePath);
     return FileExists(fullPath);
+}
+
+//----------------------------------------------------------------------------------
+// checks if a pak file the game can run without is installed, uses the same lookup
+// as the pak loader so that paks provided by mods are found as well
+//----------------------------------------------------------------------------------
+bool Pak_IsOptionalPakInstalled(const char* const pakFileName)
+{
+	char fullPath[MAX_OSPATH];
+	snprintf(fullPath, sizeof(fullPath), "%s%s", Pak_GetReadPath(), pakFileName);
+
+	const int fileHandle = FS_OpenAsyncFile(fullPath, 4, nullptr);
+
+	if (fileHandle == FS_ASYNC_FILE_INVALID)
+	{
+		Warning(eDLL_T::RTECH, "Optional pak file '%s' is not installed; skipping\n", pakFileName);
+		return false;
+	}
+
+	g_pakLoadApi->CloseAsyncFile(fileHandle);
+	return true;
 }
 
 //-----------------------------------------------------------------------------
