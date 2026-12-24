@@ -29,6 +29,8 @@
 
 #include "liveapi/liveapi.h"
 #include "vscript_server.h"
+#include "game/shared/arenas/weapon_spread.h"
+#include "game/shared/arenas/akimbo/akimbo.h"
 #include "player.h"
 #include "detour_impl.h"
 
@@ -718,6 +720,9 @@ void Script_RegisterServerFunctions(CSquirrelVM* s)
 
     Script_RegisterLiveAPIFunctions(s);
 
+    WeaponSpread_ClearBindings(WeaponSpreadRole::Server);
+    ArenasAkimbo_RegisterServerFunctions(s);
+
     // NOTE: plugin functions must always come after SDK functions!
     for (auto& callback : !PluginSystem()->GetRegisterServerScriptFuncsCallbacks())
     {
@@ -833,6 +838,7 @@ static void Script_RegisterServerWeaponClassFuncs()
         return;
 
     initialized = true;
+    WeaponSpread_RegisterServerFunctions(g_serverScriptWeaponStruct);
     PluginSystem()->WeaponClassReady(g_serverScriptWeaponStruct, true);
 }
 //---------------------------------------------------------------------------------

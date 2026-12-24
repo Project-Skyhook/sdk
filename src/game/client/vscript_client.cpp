@@ -37,6 +37,8 @@
 #include "game/shared/vscript_debug_overlay_shared.h"
 
 #include "vscript_client.h"
+#include "arenas/cl_arenas.h"
+#include "game/shared/arenas/akimbo/akimbo.h"
 
 /*
 =====================
@@ -635,6 +637,8 @@ void Script_RegisterClientFunctions(CSquirrelVM* s)
 {
     Script_RegisterCommonAbstractions(s);
     Script_RegisterCoreClientFunctions(s);
+    Arenas_RegisterClientFunctions(s);
+    ArenasAkimbo_RegisterClientFunctions(s);
 
     // NOTE: plugin functions must always come after SDK functions!
     for (auto& callback : !PluginSystem()->GetRegisterClientScriptFuncsCallbacks())
@@ -691,6 +695,8 @@ void Script_RegisterUIFunctions(CSquirrelVM* s)
     DEFINE_UI_SCRIPTFUNC_NAMED(s, ConnectToServer, "Joins server by ip address and encryption key", "void", "string address, string key", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, ConnectToListedServer, "Joins listed server by index", "void", "int index", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, ConnectToHiddenServer, "Joins hidden server by token", "void", "string token", false);
+
+    Arenas_RegisterUIFunctions(s);
 
     // NOTE: plugin functions must always come after SDK functions!
     for (auto& callback : !PluginSystem()->GetRegisterUIScriptFuncsCallbacks())
@@ -760,6 +766,7 @@ static void Script_RegisterClientWeaponClassFuncs()
         return;
 
     initialized = true;
+    WeaponSpread_RegisterClientFunctions(g_clientScriptWeaponStruct);
     PluginSystem()->WeaponClassReady(g_clientScriptWeaponStruct, false);
 }
 //---------------------------------------------------------------------------------

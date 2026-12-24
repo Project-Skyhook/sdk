@@ -20,6 +20,7 @@
 #include "materialsystem/cmaterialsystem.h"
 #include "engine/gl_water.h"
 #include "pluginsystem/pluginsystem.h"
+#include "game/client/arenas/cl_arenas.h"
 #endif // !DEDICATED
 /*****************************************************************************/
 
@@ -47,6 +48,7 @@ int CHLClient::PostInit(CHLClient* thisptr)
 static void* CHLClient_LevelShutdown(CHLClient* thisptr)
 {
     CALL_PLUGIN_CALLBACKS(PluginSystem()->GetLevelShutdownCallbacks(), false);
+    Arenas_ClientLevelShutdown();
     Water_LevelShutdown();
     return CHLClient__LevelShutdown(thisptr);
 }
@@ -82,6 +84,7 @@ void FrameStageNotify_Pre(const ClientFrameStage_t frameStage)
 //-----------------------------------------------------------------------------
 void FrameStageNotify_Post(const ClientFrameStage_t frameStage)
 {
+    Arenas_ClientFrameStage(static_cast<int>(frameStage));
     if (const auto callbacks = PluginSystem()->GetClientFrameStageCallbacks().Snapshot())
         for (const auto& cb : *callbacks)
             cb.Function()(static_cast<int>(frameStage));

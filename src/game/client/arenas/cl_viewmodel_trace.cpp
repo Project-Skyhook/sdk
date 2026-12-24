@@ -1,4 +1,10 @@
-#include "runtime.h"
+//=============================================================================//
+//
+// Purpose: laser particles that trace along their viewmodel attachment
+//
+//=============================================================================//
+#include "core/stdafx.h"
+#include "tier0/threadtools_iface.h"
 #include <cmath>
 #include <atomic>
 #include <mutex>
@@ -12,6 +18,7 @@
 #include "public/gametrace.h"
 #include "public/worldsize.h"
 #include "public/globalvars_base.h"
+#include "cl_arenas.h"
 
 namespace
 {
@@ -131,9 +138,9 @@ C_BaseEntity* ResolveNativeClientEntity(const CBaseHandle& handle)
     // legacy inline currently returns the entire encoded handle as index.
     const unsigned int value = static_cast<unsigned int>(handle.ToInt());
     const unsigned int index = value & 0xFFFF;
-    if (!g_host->ClientEntities() || value == 0xFFFFFFFF || index >= NUM_ENT_ENTRIES)
+    if (!g_clientEntityList || value == 0xFFFFFFFF || index >= NUM_ENT_ENTRIES)
         return nullptr;
-    const C_EntInfo* const info = g_host->ClientEntities()->GetEntInfoPtrByIndex(static_cast<int>(index));
+    const C_EntInfo* const info = g_clientEntityList->GetEntInfoPtrByIndex(static_cast<int>(index));
     if (static_cast<unsigned int>(info->m_SerialNumber) != (value >> 16))
         return nullptr;
     return static_cast<C_BaseEntity*>(info->m_pEntity);
@@ -192,12 +199,12 @@ bool TraceFromViewModel(C_BaseEntity* player, C_BaseEntity* viewModel, const Vie
 
 int PrepareWorldHit(ParticleCollectionView* collection, const ViewModelTraceBinding& binding, int frame)
 {
-    if (!g_host->InMainThread())
+    if (!ThreadInMainThread())
         return 2;
     if (frame < 0)
         return 15;
     if (!s_getAttachmentMatrix || !v_FormatViewModelAttachment || !s_traceClientLine || !s_nativeTraceInterface ||
-        !g_host->ClientTrace() || *s_nativeTraceInterface != g_host->ClientTrace())
+        !g_pEngineTraceClient || *s_nativeTraceInterface != g_pEngineTraceClient)
         return 1;
     if (ResolveScriptParticle(binding.effectHandle) != collection)
         return 8;
@@ -334,13 +341,13 @@ void UpdateBoundTrace(ParticleFollowEffect* effect, int index)
         return;
     }
     const int frame = NativeClientFrame();
-    if (!g_host->InMainThread())
+    if (!ThreadInMainThread())
     {
         UpdateWorkerTrace(effect, binding, frame);
         return;
     }
-    const CBaseHandle current = g_host->ClientEntities()->GetNetworkableHandle(binding.playerIndex);
-    auto* const player = static_cast<C_BaseEntity*>(g_host->ClientEntities()->LookupEntityByNetworkIndex(binding.playerIndex));
+    const CBaseHandle current = g_clientEntityList->GetNetworkableHandle(binding.playerIndex);
+    auto* const player = static_cast<C_BaseEntity*>(g_clientEntityList->LookupEntityByNetworkIndex(binding.playerIndex));
     if (current != binding.playerHandle || !player || !CallVFunc<bool>(0x4B8 / sizeof(void*), player))
     {
 
@@ -434,11 +441,11 @@ bool ClientParticle_BindViewModelTrace(int effectHandle, int playerIndex, float 
         ClientParticle_UnbindViewModelTrace(effectHandle);
         return false;
     };
-    if (!g_host->InMainThread())
+    if (!ThreadInMainThread())
         return unbindAndFail();
     if (!s_updateFollowPoint || !s_setControlPoint || !s_getAttachmentMatrix ||
-        !s_traceClientLine || !v_FormatViewModelAttachment || !g_host->ClientEntities() ||
-        !s_nativeTraceInterface || !g_host->ClientTrace() || *s_nativeTraceInterface != g_host->ClientTrace())
+        !s_traceClientLine || !v_FormatViewModelAttachment || !g_clientEntityList ||
+        !s_nativeTraceInterface || !g_pEngineTraceClient || *s_nativeTraceInterface != g_pEngineTraceClient)
         return unbindAndFail();
     if (playerIndex < 1 || playerIndex > MAX_PLAYERS || attachment < 1 || !std::isfinite(beamLength) ||
         !std::isfinite(traceRange) || beamLength <= 0.0f || traceRange < beamLength || traceRange > MAX_TRACE_LENGTH)
@@ -448,8 +455,8 @@ bool ClientParticle_BindViewModelTrace(int effectHandle, int playerIndex, float 
         return unbindAndFail();
     if (!collection->SupportsViewModelTrace())
         return unbindAndFail();
-    const CBaseHandle playerHandle = g_host->ClientEntities()->GetNetworkableHandle(playerIndex);
-    auto* const player = static_cast<C_BaseEntity*>(g_host->ClientEntities()->LookupEntityByNetworkIndex(playerIndex));
+    const CBaseHandle playerHandle = g_clientEntityList->GetNetworkableHandle(playerIndex);
+    auto* const player = static_cast<C_BaseEntity*>(g_clientEntityList->LookupEntityByNetworkIndex(playerIndex));
     if (!playerHandle.IsValid() || !player || !CallVFunc<bool>(0x4B8 / sizeof(void*), player))
         return unbindAndFail();
     // Native7FB590 resolves collection+7B0 as its ParticleProperty owner.
@@ -549,15 +556,15 @@ static bool IsVerifiedNativeRenderStart(int frameStage)
 }
 
 
-void FrameStage(int stage)
+void Arenas_ClientFrameStage(int stage)
 {
     if (IsVerifiedNativeRenderStart(stage))
         ClientParticle_PrepareViewModelTraces();
 }
 
-bool ParticleHooks(bool attach)
+bool Arenas_AttachParticleHooks()
 {
     return s_setControlPoint && s_getAttachmentMatrix && s_traceClientLine && s_scriptParticles &&
         s_nativeTraceInterface && s_nativeClientGlobals &&
-        QueueHook(&s_updateFollowPoint, UpdateFollowPoint, attach);
+        Arenas_QueueHook(&s_updateFollowPoint, UpdateFollowPoint);
 }

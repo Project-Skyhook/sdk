@@ -1,10 +1,10 @@
 // Lets a player hold two of the same pistol. A weapon only takes this path once a
 // script binds it as a pair.
 #include "core/stdafx.h"
-#include "pluginsdk/ifactory.h"
-#include "pluginsystem/ipluginsystem.h"
-#include "vscript/languages/squirrel_re/vsquirrel_bridge.h"
+#include "game/shared/vscript_gamedll_defs.h"
+#include "vscript/languages/squirrel_re/include/sqvm.h"
 #include "vscript/languages/squirrel_re/vsquirrel.h"
+#include "akimbo.h"
 #include "pair_core.h"
 #include "burst_pair.h"
 #include "activity_modifiers.h"
@@ -16,7 +16,6 @@
 #include "native_symbol_lock.h"
 #include "draw_transition.h"
 #include "queue_resume.h"
-#include "native_lifecycle.h"
 #include "overhead_redirect.h"
 #include "ability_backend.h"
 #include "ability_policy.h"
@@ -50,14 +49,9 @@ constexpr std::array<size_t,6> clientModifierReturns = {
 
 constexpr unsigned maxEdicts = 1u << 14;
 constexpr size_t maxPairs = 256;
-constexpr char interfaceName[] = "VFactorySystem002";
-IPluginSystem* pluginSystem{};
-CSquirrelVMBridge* bridge{};
 unsigned char* image{};
 std::atomic<bool> attached{false};
-std::atomic<bool> hasRegisteredVM{false};
 bool dedicatedProcess = false;
-arenas::native_lifecycle::Role hostRole = arenas::native_lifecycle::Role::Unknown;
 bool traceEnabled = false;
 // Counters only: no additional retained VM or entity pointers. Published VM
 // closures capture an integer generation to reject a replaced VM's facade.
@@ -159,10 +153,9 @@ template <typename T> T Read(const void* base, size_t offset)
 
 void Log(const char* format, ...)
 {
-    if (!pluginSystem) return;
     va_list arguments;
     va_start(arguments, format);
-    pluginSystem->CoreMsgV(LogType_t::LOG_INFO, LogLevel_t::LEVEL_CONSOLE,
+    CoreMsgV(LogType_t::LOG_INFO, LogLevel_t::LEVEL_CONSOLE,
         eDLL_T::COMMON, "sdk", format, arguments, 0, nullptr);
     va_end(arguments);
 }
@@ -1098,8 +1091,8 @@ bool ServerPrimary(void* weapon) { return Primary(Side::Server, weapon); }
 template <Side side> bool ScriptIdentity(HSQUIRRELVM vm, int firstArgument, Identity& identity)
 {
     SQInteger index = 0, encoded = 0;
-    return SQ_SUCCEEDED(bridge->StackGetInteger(vm, firstArgument, &index)) &&
-        SQ_SUCCEEDED(bridge->StackGetInteger(vm, firstArgument + 1, &encoded)) &&
+    return SQ_SUCCEEDED(sq_getinteger(vm, firstArgument, &index)) &&
+        SQ_SUCCEEDED(sq_getinteger(vm, firstArgument + 1, &encoded)) &&
         ResolveScript(side, index, encoded, identity);
 }
 
@@ -1114,8 +1107,8 @@ template <Side side> SQRESULT ScriptBind(HSQUIRRELVM vm)
     if (!ok && traceEnabled && runtime[Index(side)].rejectedBindTraces++ < 16)
     {
         SQInteger a=-1, ah=-1, b=-1, bh=-1;
-        bridge->StackGetInteger(vm, 2, &a); bridge->StackGetInteger(vm, 3, &ah);
-        bridge->StackGetInteger(vm, 4, &b); bridge->StackGetInteger(vm, 5, &bh);
+        sq_getinteger(vm, 2, &a); sq_getinteger(vm, 3, &ah);
+        sq_getinteger(vm, 4, &b); sq_getinteger(vm, 5, &bh);
         const auto& layout = layouts[Index(side)];
         Log("[ArenasAkimbo trace] bind rejected %s stage=%s thread=%lu/%lu args=%lld:%lld/%lld:%lld native=%08X/%08X vtables=%p/%p names=%s/%s\n",
             side == Side::Server ? "SERVER" : "CLIENT", reason, GetCurrentThreadId(), runtime[Index(side)].scriptThread,
@@ -1125,7 +1118,7 @@ template <Side side> SQRESULT ScriptBind(HSQUIRRELVM vm)
             first.pointer && Read<void*>(first.pointer,0)==image+layout.weaponVtable ? static_cast<char*>(first.pointer)+layout.name : "?",
             second.pointer && Read<void*>(second.pointer,0)==image+layout.weaponVtable ? static_cast<char*>(second.pointer)+layout.name : "?");
     }
-    bridge->StackPushBool(vm, ok);
+    sq_pushbool(vm, ok);
     return SQ_OK;
 }
 
@@ -1141,7 +1134,7 @@ template <Side side> SQRESULT ScriptUnbind(HSQUIRRELVM vm)
             unsigned hand = 0;
             if (Find(side, identity.pointer, pair, hand) && !SelectServerPair(pair, false))
             {
-                bridge->StackPushBool(vm, false);
+                sq_pushbool(vm, false);
                 return SQ_OK;
             }
         }
@@ -1152,7 +1145,7 @@ template <Side side> SQRESULT ScriptUnbind(HSQUIRRELVM vm)
             { it = state.pairs.erase(it); removed = true; }
             else ++it;
     }
-    bridge->StackPushBool(vm, removed);
+    sq_pushbool(vm, removed);
     return SQ_OK;
 }
 
@@ -1168,7 +1161,7 @@ template <Side side> SQRESULT ScriptCount(HSQUIRRELVM vm)
         GetSnapshot(side, pair, identity.pointer, snapshot))
         count = PairMode(side, pair) == 1 ? snapshot.clip[0] :
             PairMode(side, pair) == 0 ? snapshot.clip[0] + snapshot.clip[1] : -1;
-    bridge->StackPushInteger(vm, count);
+    sq_pushinteger(vm, count);
     return SQ_OK;
 }
 
@@ -1181,7 +1174,7 @@ template <Side side> SQRESULT ScriptDebugState(HSQUIRRELVM vm)
     if (OwnsVM<side>(vm) &&
         ScriptIdentity<side>(vm, 2, identity) && Find(side, identity.pointer, pair, hand))
         DescribePair(side, pair, detail, sizeof(detail));
-    bridge->StackPushString(vm, detail, -1);
+    sq_pushstring(vm, detail, -1);
     return SQ_OK;
 }
 
@@ -1198,7 +1191,7 @@ SQRESULT ScriptPrepareActivation(HSQUIRRELVM vm)
     if (ok) { stage = "native"; ok = PrepareServerPairActivation(pair); }
     if (traceEnabled && runtime[1].prepareTraces.fetch_add(1, std::memory_order_relaxed) < 24)
         Log("Prepare API SERVER stage=%s accepted=%d hand=%u capabilities=255.\n", stage, ok, hand);
-    bridge->StackPushBool(vm, ok);
+    sq_pushbool(vm, ok);
     return SQ_OK;
 }
 
@@ -1210,7 +1203,7 @@ SQRESULT ScriptSetActive(HSQUIRRELVM vm)
     SQBool enabled = false;
     bool ok = OwnsVM<Side::Server>(vm) &&
         ScriptIdentity<Side::Server>(vm, 2, identity) &&
-        SQ_SUCCEEDED(bridge->StackGetBool(vm, 4, &enabled)) &&
+        SQ_SUCCEEDED(sq_getbool(vm, 4, &enabled)) &&
         Find(Side::Server, identity.pointer, pair, hand) && hand == 0;
     if (ok)
     {
@@ -1228,7 +1221,7 @@ SQRESULT ScriptSetActive(HSQUIRRELVM vm)
             }
         }
     }
-    bridge->StackPushBool(vm, ok);
+    sq_pushbool(vm, ok);
     return SQ_OK;
 }
 
@@ -1261,7 +1254,7 @@ template <Side side> SQRESULT ScriptBalance(HSQUIRRELVM vm)
                 Read<int>(pair.hands[1].pointer, layout.clip) == result.second;
         }
     }
-    bridge->StackPushBool(vm, ok);
+    sq_pushbool(vm, ok);
     return SQ_OK;
 }
 
@@ -1269,7 +1262,7 @@ template <Side side> SQRESULT ScriptCapabilities(HSQUIRRELVM vm)
 {
     // This reports the implemented backend API. It is not release acceptance
     // of the mod's model, shop, activation or multiplayer prediction pipeline.
-    bridge->StackPushInteger(vm, attached && OwnsVM<side>(vm) ? 0x3FF : 0);
+    sq_pushinteger(vm, attached && OwnsVM<side>(vm) ? 0x3FF : 0);
     return SQ_OK;
 }
 
@@ -1279,19 +1272,19 @@ void AddBinding(CSquirrelVM* vm, const char* name, const char* result,
     ScriptFunctionBinding_t binding;
     binding.Init(name, name, "Experimental scoped Arenas akimbo backend", result,
         arguments, false, callback);
-    bridge->RegisterFunction(vm, &binding, true);
+    vm->RegisterFunction(&binding, true);
 }
 
 template <Side side> bool OwnsAbilityVM(HSQUIRRELVM vm, int generationArgument)
 {
     SQInteger generation = 0;
-    return OwnsVM<side>(vm) && SQ_SUCCEEDED(bridge->StackGetInteger(vm, generationArgument, &generation)) &&
+    return OwnsVM<side>(vm) && SQ_SUCCEEDED(sq_getinteger(vm, generationArgument, &generation)) &&
         arenas::ability::CurrentGeneration(generation, abilityGeneration[Index(side)].load());
 }
 
 template <Side side> SQRESULT ScriptAbilityCapabilities(HSQUIRRELVM vm)
 {
-    bridge->StackPushInteger(vm, arenas::ability::Capabilities(arenas::ability::Ready(), attached.load(), OwnsAbilityVM<side>(vm, 2)));
+    sq_pushinteger(vm, arenas::ability::Capabilities(arenas::ability::Ready(), attached.load(), OwnsAbilityVM<side>(vm, 2)));
     return SQ_OK;
 }
 
@@ -1325,7 +1318,7 @@ SQRESULT ScriptAbilityMarkTeleportNoInterp(HSQUIRRELVM vm)
             return gate;
         }, [&] { return NativeAddNoInterp(player.pointer); }, [&] { return Parity(player.pointer); });
     }
-    bridge->StackPushInteger(vm, result);
+    sq_pushinteger(vm, result);
     return SQ_OK;
 }
 
@@ -1333,7 +1326,7 @@ bool AddAbilityBinding(CSquirrelVM* vm, const char* name, const char* arguments,
 {
     ScriptFunctionBinding_t binding;
     binding.Init(name, name, "Guarded native Arenas ability backend", "int", arguments, false, callback);
-    return SQ_SUCCEEDED(bridge->RegisterFunction(vm, &binding, true));
+    return SQ_SUCCEEDED(vm->RegisterFunction(&binding, true));
 }
 
 template <Side side> void RegisterAbilityFunctions(CSquirrelVM* vm)
@@ -1355,7 +1348,7 @@ template <Side side> void RegisterAbilityFunctions(CSquirrelVM* vm)
         script += R"SQ(    , MarkTeleportNoInterp = int function( int index, int handle ) : (arenasAbilityGeneration) { return ArenasAbility_MarkTeleportNoInterp( index, handle, arenasAbilityGeneration ) }
 )SQ";
     script += "}\ntable arenasAbilityRoot = getroottable()\narenasAbilityRoot.ArenasAbility_NativeApi <- arenasAbilityApi\n";
-    if (!bridge->Run(vm, script.c_str())) Log("Ability native facade publication failed.\n");
+    if (!vm->Run(script.c_str())) Log("Ability native facade publication failed.\n");
 }
 
 
@@ -1383,7 +1376,7 @@ template <Side side> bool PublishScriptApi(CSquirrelVM* vm)
     , ArenasRetailPistols_UpdateUiInputs = bool function( int index, int handle, float fov, bool cloaked ) { return ArenasRetailPistols_UpdateUiInputs( index, handle, fov, cloaked ) }
 )SQ";
     script += "\n}\ntable arenasRoot = getroottable()\narenasRoot.ArenasAkimbo_NativeApi <- arenasApi\n";
-    return bridge->Run(vm, script.c_str());
+    return vm->Run(script.c_str());
 }
 
 SQRESULT ScriptRetailUiInputs(HSQUIRRELVM vm)
@@ -1393,10 +1386,10 @@ SQRESULT ScriptRetailUiInputs(HSQUIRRELVM vm)
     SQFloat fov=0;
     SQBool cloaked=false;
     bool ok=OwnsVM<Side::Client>(vm) &&
-        SQ_SUCCEEDED(bridge->StackGetInteger(vm,2,&index)) &&
-        SQ_SUCCEEDED(bridge->StackGetInteger(vm,3,&encoded)) &&
-        SQ_SUCCEEDED(bridge->StackGetFloat(vm,4,&fov)) &&
-        SQ_SUCCEEDED(bridge->StackGetBool(vm,5,&cloaked));
+        SQ_SUCCEEDED(sq_getinteger(vm,2,&index)) &&
+        SQ_SUCCEEDED(sq_getinteger(vm,3,&encoded)) &&
+        SQ_SUCCEEDED(sq_getfloat(vm,4,&fov)) &&
+        SQ_SUCCEEDED(sq_getbool(vm,5,&cloaked));
     const bool clear=ok && index==0 && encoded==0;
     if(ok && !clear)ok=ResolveScript(Side::Client,index,encoded,player) && IsPlayer(Side::Client,player.pointer)
         && std::isfinite(fov) && fov>=1.0f && fov<179.0f;
@@ -1407,22 +1400,11 @@ SQRESULT ScriptRetailUiInputs(HSQUIRRELVM vm)
     if(ok && setter)ok=GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
         reinterpret_cast<LPCSTR>(setter),&pinned)!=0 && setter(fov,cloaked?1:0,!clear);
     else ok=false;
-    bridge->StackPushBool(vm,ok); return SQ_OK;
+    sq_pushbool(vm,ok); return SQ_OK;
 }
 
 template <Side side> void RegisterFunctions(CSquirrelVM* vm)
 {
-    // This SDK calls FreeLibrary even when OnUnload refuses. Once the VM owns
-    // our native closures, pin the module so neither those closures nor the
-    // installed detours can ever target unmapped code during a plugin reload.
-    HMODULE pinnedModule{};
-    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-        reinterpret_cast<LPCSTR>(&hasRegisteredVM), &pinnedModule))
-    {
-        Log("Could not pin native callbacks; no akimbo script API registered.\n");
-        return;
-    }
-    hasRegisteredVM = true;
     auto& state = runtime[Index(side)];
     {
         std::lock_guard<std::mutex> lock(state.mutex);
@@ -1454,21 +1436,6 @@ template <Side side> void RegisterFunctions(CSquirrelVM* vm)
     Log("Registered %s coded natives; root API publication: %s.\n",
         side == Side::Server ? "SERVER" : "CLIENT", published ? "success" : "failed");
     RegisterAbilityFunctions<side>(vm);
-}
-
-void ServerRegister(CSquirrelVM* vm) { RegisterFunctions<Side::Server>(vm); }
-void ClientRegister(CSquirrelVM* vm) { RegisterFunctions<Side::Client>(vm); }
-
-void Callback(bool install, bool server)
-{
-    PluginOperation_s operation{};
-    operation.commandId = install ? PluginOperation_s::PluginCommand_e::PLUGIN_INSTALL_CALLBACK :
-        PluginOperation_s::PluginCommand_e::PLUGIN_REMOVE_CALLBACK;
-    operation.callbackId = server ? PluginOperation_s::PluginCallback_e::OnRegisterServerScriptFunctions :
-        PluginOperation_s::PluginCallback_e::OnRegisterClientScriptFunctions;
-    operation.name = server ? "ArenasAkimbo_ServerRegister" : "ArenasAkimbo_ClientRegister";
-    operation.function = server ? reinterpret_cast<void*>(ServerRegister) : reinterpret_cast<void*>(ClientRegister);
-    pluginSystem->RunOperation(&operation);
 }
 
 bool KnownExecutable()
@@ -1642,95 +1609,26 @@ bool InstallHooks(bool dedicated)
     attached = true;
     return true;
 }
-
-bool RemoveHooks()
-{
-    if (!attached) return true;
-    if (DetourTransactionBegin() != NO_ERROR) return false;
-    LONG error = DetourUpdateThread(GetCurrentThread());
-    if (error==NO_ERROR && !dedicatedProcess)
-        error=DetourDetach(reinterpret_cast<PVOID*>(&originalClientModifiers),reinterpret_cast<PVOID>(ClientBuildPairModifiers));
-    if (error==NO_ERROR && !dedicatedProcess)
-        error=DetourDetach(reinterpret_cast<PVOID*>(&originalClientZoomIn),reinterpret_cast<PVOID>(ClientPairZoomIn));
-    for (unsigned i = dedicatedProcess ? 1u : 0u; i < 2 && error == NO_ERROR; ++i)
-    {
-        error = DetourDetach(reinterpret_cast<PVOID*>(&runtime[i].primary),
-            i ? reinterpret_cast<PVOID>(ServerPrimary) : reinterpret_cast<PVOID>(ClientPrimary));
-        if (error == NO_ERROR)
-            error = DetourDetach(reinterpret_cast<PVOID*>(&runtime[i].burstAmmo),
-                i ? reinterpret_cast<PVOID>(ServerBurstAmmo) : reinterpret_cast<PVOID>(ClientBurstAmmo));
-        if (error == NO_ERROR)
-            error = DetourDetach(reinterpret_cast<PVOID*>(&runtime[i].canZoom),
-                i ? reinterpret_cast<PVOID>(ServerCanZoom) : reinterpret_cast<PVOID>(ClientCanZoom));
-        if (error == NO_ERROR)
-            error = DetourDetach(reinterpret_cast<PVOID*>(&runtime[i].dualPrimary),
-                i ? reinterpret_cast<PVOID>(ServerDualPrimary) : reinterpret_cast<PVOID>(ClientDualPrimary));
-        if (error == NO_ERROR)
-            error = DetourDetach(reinterpret_cast<PVOID*>(&runtime[i].selectSequence),
-                i ? reinterpret_cast<PVOID>(ServerSelectPairSequence) : reinterpret_cast<PVOID>(ClientSelectPairSequence));
-        if (error == NO_ERROR)
-            error = DetourDetach(reinterpret_cast<PVOID*>(&runtime[i].reload),
-                i ? reinterpret_cast<PVOID>(ServerReload) : reinterpret_cast<PVOID>(ClientReload));
-        if (error == NO_ERROR)
-            error = DetourDetach(reinterpret_cast<PVOID*>(&runtime[i].mapActivity),
-                i ? reinterpret_cast<PVOID>(ServerMapPairDrawActivity) : reinterpret_cast<PVOID>(ClientMapPairDrawActivity));
-        if (error == NO_ERROR)
-            error = DetourDetach(reinterpret_cast<PVOID*>(&runtime[i].oneHanded),
-                i ? reinterpret_cast<PVOID>(ServerOneHandedForPairDraw) : reinterpret_cast<PVOID>(ClientOneHandedForPairDraw));
-
-    }
-    if (error != NO_ERROR) { DetourTransactionAbort(); return false; }
-    if (DetourTransactionCommit() != NO_ERROR) return false;
-    attached = false;
-    return true;
-}
 }
 
-extern "C" __declspec(dllexport) bool PluginInstance_OnLoad(const char*, const char* sdkModule)
+//-----------------------------------------------------------------------------
+// Purpose: attach the akimbo hooks; dedicated servers only get the server side
+//-----------------------------------------------------------------------------
+bool ArenasAkimbo_Init(const bool dedicated)
 {
-    if (!sdkModule || attached) return false;
-    hostRole = arenas::native_lifecycle::SdkRole(sdkModule);
-    if (hostRole == arenas::native_lifecycle::Role::Unknown) return false;
-    const HMODULE sdk = GetModuleHandleA(sdkModule);
-    const auto factory = sdk ? reinterpret_cast<InstantiateInterfaceFn>(GetProcAddress(sdk, "GetFactorySystem")) : nullptr;
-    auto* interfaces = factory ? static_cast<IFactorySystem*>(factory()) : nullptr;
-    if (!interfaces || strcmp(interfaces->GetVersion(), interfaceName) != 0) return false;
-    pluginSystem = static_cast<IPluginSystem*>(interfaces->GetFactory(INTERFACEVERSION_PLUGINSYSTEM));
-    bridge = static_cast<CSquirrelVMBridge*>(interfaces->GetFactory(SQUIRRELVM_BRIDGE_INTERFACE_VERSION));
-    if (!pluginSystem || !bridge || !KnownExecutable()) return false;
+    if (attached || !KnownExecutable()) return false;
     image = reinterpret_cast<unsigned char*>(GetModuleHandleW(nullptr));
-    if (!arenas::ability::Bind(image)) Log("NoInterp backend unavailable (%s); capability stays zero.\n", arenas::ability::BindFailure());
-    dedicatedProcess = hostRole == arenas::native_lifecycle::Role::Dedicated;
+    dedicatedProcess = dedicated;
     // Explicit local verification opt-in; shipping servers never trace player
     // identities or shots by default.
     traceEnabled = wcsstr(GetCommandLineW(), L"-arenasweaponverify") != nullptr;
-    if (!arenas::native_lifecycle::Start(hostRole, InstallHooks,
-        [] { return arenas::overhead_redirect::Install([](const char* line) {
-            if (traceEnabled) Log("%s", line);
-        }); },
-        [] {
-            const bool removed = RemoveHooks();
-            if (!removed) Log("Akimbo rollback refused; SDK must retain this module and retry cleanup.\n");
-            return removed;
-        })) return false;
-    Callback(true, true);
-    if (!dedicatedProcess) Callback(true, false);
-    Log("Experimental backend loaded; no weapons are opted in automatically.\n");
+    if (!arenas::ability::Bind(image))
+        Log("NoInterp backend unavailable (%s); capability stays zero.\n", arenas::ability::BindFailure());
+    if (!InstallHooks(dedicated)) return false;
+    if (!dedicated && !arenas::overhead_redirect::Install([](const char* line) { if (traceEnabled) Log("%s", line); }))
+        Log("Overhead name redirect unavailable.\n");
     return true;
 }
 
-extern "C" __declspec(dllexport) bool PluginInstance_OnUnload()
-{
-    arenas::ability::Disable();
-    // A live VM retains native function pointers. Letting the loader unmap this
-    // DLL would strand those pointers. This candidate therefore needs a game
-    // restart for replacement and refuses runtime unloading once registered.
-    if (!arenas::native_lifecycle::Stop(hostRole, hasRegisteredVM.load(),
-        arenas::overhead_redirect::Remove, RemoveHooks)) return false;
-    if (pluginSystem)
-    {
-        Callback(false, true);
-        if (!dedicatedProcess) Callback(false, false);
-    }
-    return true;
-}
+void ArenasAkimbo_RegisterServerFunctions(CSquirrelVM* vm) { RegisterFunctions<Side::Server>(vm); }
+void ArenasAkimbo_RegisterClientFunctions(CSquirrelVM* vm) { RegisterFunctions<Side::Client>(vm); }

@@ -97,6 +97,35 @@ add_sources( SOURCE_GROUP "ModSystem"
     "shared/pluginsystem/modsystem.h"
 )
 
+add_sources( SOURCE_GROUP "Arenas"
+    "shared/arenas/weapon_spread.cpp"
+    "shared/arenas/weapon_spread.h"
+)
+
+add_sources( SOURCE_GROUP "Arenas/Akimbo"
+    "shared/arenas/akimbo/ability_backend.cpp"
+    "shared/arenas/akimbo/ability_backend.h"
+    "shared/arenas/akimbo/ability_native_pins.h"
+    "shared/arenas/akimbo/ability_policy.h"
+    "shared/arenas/akimbo/activity_modifiers.h"
+    "shared/arenas/akimbo/akimbo.cpp"
+    "shared/arenas/akimbo/akimbo.h"
+    "shared/arenas/akimbo/burst_pair.h"
+    "shared/arenas/akimbo/draw_transition.h"
+    "shared/arenas/akimbo/empty_reload_context.h"
+    "shared/arenas/akimbo/known_native.inc"
+    "shared/arenas/akimbo/native_modifier_output.h"
+    "shared/arenas/akimbo/native_symbol_lock.h"
+    "shared/arenas/akimbo/overhead_policy.h"
+    "shared/arenas/akimbo/overhead_redirect.cpp"
+    "shared/arenas/akimbo/overhead_redirect.h"
+    "shared/arenas/akimbo/pair_core.h"
+    "shared/arenas/akimbo/paired_zoom.h"
+    "shared/arenas/akimbo/queue_resume.h"
+    "shared/arenas/akimbo/reload_pair.h"
+    "shared/arenas/akimbo/selection_policy.h"
+)
+
 endif()
 
 if( ${PROJECT_NAME} STREQUAL "server_static" )
@@ -217,6 +246,13 @@ endif()
 
 if( ${PROJECT_NAME} STREQUAL "client_static" )
 
+add_sources( SOURCE_GROUP "Arenas"
+    "client/arenas/cl_arenas.cpp"
+    "client/arenas/cl_arenas.h"
+    "client/arenas/cl_arenas_rui.cpp"
+    "client/arenas/cl_viewmodel_trace.cpp"
+)
+
 add_sources( SOURCE_GROUP "Entity"
     "client/c_baseentity.cpp"
     "client/c_baseentity.h"
@@ -314,3 +350,8 @@ endmacro()
 add_game_project( "server_static" )
 add_game_project( "client_static" )
 add_game_project( "game_shared_static" )
+
+option( OPTION_BUILD_ARENAS_TESTS "Build the unit tests of the Arenas weapon code" OFF )
+if( OPTION_BUILD_ARENAS_TESTS )
+    add_subdirectory( shared/arenas/akimbo/tests )
+endif()

@@ -1,9 +1,16 @@
-#include "runtime.h"
+//=============================================================================//
+//
+// Purpose: signed weapon spread kick, for weapons that tighten while firing
+//
+//=============================================================================//
+#include "core/stdafx.h"
+#include "game/shared/vscript_gamedll_defs.h"
 #include "public/const.h"
 #include "public/globalvars_base.h"
 #include "vscript/vscript.h"
 #include "vscript/languages/squirrel_re/include/sqvm.h"
 #include "vscript/languages/squirrel_re/vsquirrel.h"
+#include "weapon_spread.h"
 
 #include <algorithm>
 #include <cmath>
@@ -387,11 +394,11 @@ template <WeaponSpreadRole role>
 static SQRESULT ScriptSetWeaponSpreadKickMinimum(HSQUIRRELVM v)
 {
     SQEntity weapon = nullptr;
-    if (!g_host->GetScriptEntity(v, &weapon))
+    if (!v_sq_getentity(v, &weapon))
         SCRIPT_CHECK_AND_RETURN(v, SQ_ERROR);
     SQFloat minimum = 0.0f;
-    const bool valid = SQ_SUCCEEDED(g_vm->StackGetFloat(v, 2, &minimum));
-    g_vm->StackPushBool(v, valid && SetSpreadKickMinimum(role, weapon, minimum));
+    const bool valid = SQ_SUCCEEDED(sq_getfloat(v, 2, &minimum));
+    sq_pushbool(v, valid && SetSpreadKickMinimum(role, weapon, minimum));
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
@@ -402,7 +409,7 @@ template <WeaponSpreadRole role>
 static SQRESULT ScriptClearWeaponSpreadKickMinimum(HSQUIRRELVM v)
 {
     SQEntity weapon = nullptr;
-    if (!g_host->GetScriptEntity(v, &weapon))
+    if (!v_sq_getentity(v, &weapon))
         SCRIPT_CHECK_AND_RETURN(v, SQ_ERROR);
     ClearSpreadKickMinimum(role, weapon);
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
@@ -452,7 +459,7 @@ void WeaponSpread_RegisterServerFunctions(ScriptClassDescriptor_t* descriptor)
 //-----------------------------------------------------------------------------
 // Purpose: locate native spread functions, globals and entity pools for the requested roles
 //-----------------------------------------------------------------------------
-bool WeaponSpread_DiscoverFunctions(bool discoverClient, bool discoverServer)
+static bool WeaponSpread_DiscoverFunctions(bool discoverClient, bool discoverServer)
 {
     if (discoverClient)
     {
@@ -496,19 +503,38 @@ bool WeaponSpread_DiscoverFunctions(bool discoverClient, bool discoverServer)
 }
 
 //-----------------------------------------------------------------------------
-// Publish both sides only after the transaction has been staged.
-bool SpreadHooks(bool attach)
+// Purpose: queue the hooks of every side that was found
+//-----------------------------------------------------------------------------
+static bool WeaponSpread_AttachHooks()
 {
     for (size_t i = 0; i < 2; ++i)
     {
         auto& functions = native[i];
         if (!functions.shot && !functions.decay && !functions.getter) continue;
-        if (!functions.globals || !functions.entityPool ||
-            !QueueHook(&functions.shot, i == 0 ? ClientApplyShotSpreadKick : ServerApplyShotSpreadKick, attach) ||
-            !QueueHook(&functions.decay, i == 0 ? ClientUpdateSpreadKickRecovery : ServerUpdateSpreadKickRecovery, attach) ||
-            !QueueHook(&functions.getter, i == 0 ? ClientGetTotalSpread : ServerGetTotalSpread, attach))
+        if (!Arenas_QueueHook(&functions.shot, i == 0 ? ClientApplyShotSpreadKick : ServerApplyShotSpreadKick) ||
+            !Arenas_QueueHook(&functions.decay, i == 0 ? ClientUpdateSpreadKickRecovery : ServerUpdateSpreadKickRecovery) ||
+            !Arenas_QueueHook(&functions.getter, i == 0 ? ClientGetTotalSpread : ServerGetTotalSpread))
             return false;
-        functions.attached = attach;
     }
+    return true;
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: find the engine functions and attach the hooks, or none of them
+//-----------------------------------------------------------------------------
+bool WeaponSpread_Init(bool client, bool server)
+{
+    if (!WeaponSpread_DiscoverFunctions(client, server) || DetourTransactionBegin() != NO_ERROR)
+        return false;
+    if (DetourUpdateThread(GetCurrentThread()) != NO_ERROR || !WeaponSpread_AttachHooks())
+    {
+        DetourTransactionAbort();
+        return false;
+    }
+    if (DetourTransactionCommit() != NO_ERROR)
+        return false;
+
+    native[RoleIndex(WeaponSpreadRole::Client)].attached = client;
+    native[RoleIndex(WeaponSpreadRole::Server)].attached = server;
     return true;
 }

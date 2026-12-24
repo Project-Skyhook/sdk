@@ -1,11 +1,19 @@
-#include "runtime.h"
+//=============================================================================//
+//
+// Purpose: RUI layout variants, token aliases and layer hides for Arenas
+//
+//=============================================================================//
+#include "core/stdafx.h"
+#include "tier0/threadtools_iface.h"
 #include "rtech/rui/rui.h"
 #include "rtech/pak/pakstate.h"
+#include "rtech/pak/paktools.h"
 #include <vscript/languages/squirrel_re/include/squirrel.h>
 #include <vscript/languages/squirrel_re/include/sqvm.h>
 #include <vscript/languages/squirrel_re/include/sqarray.h>
 #include <vscript/languages/squirrel_re/include/sqstring.h>
 #include <vscript/languages/squirrel_re/vsquirrel.h>
+#include "cl_arenas.h"
 
 #include <algorithm>
 #include <atomic>
@@ -13,9 +21,9 @@
 #include <mutex>
 #include <string>
 #include <vector>
-inline void*(*v_Rui_ResolveScriptHud)(SQVM* vm, const void* object, const void* classTag);
-inline const void* s_ruiScriptHudClassTag = nullptr;
-inline void(*v_Rui_SetOwnedString)(RuiScriptInstance_s* instance, const char** arg, const char* value);
+static void*(*v_Rui_ResolveScriptHud)(SQVM* vm, const void* object, const void* classTag);
+static const void* s_ruiScriptHudClassTag = nullptr;
+static void(*v_Rui_SetOwnedString)(RuiScriptInstance_s* instance, const char** arg, const char* value);
 
 struct RuiLocalizationAlias
 {
@@ -64,8 +72,8 @@ static std::atomic<bool> s_hasRuiPanelVariants{false};
 static RuiPanelSlot* Rui_GetPanelSlot(SQVM* vm, void*& panel)
 {
 	HSQOBJECT object;
-	if (!g_host->InMainThread() || !v_Rui_ResolveScriptHud || !s_ruiScriptHudClassTag ||
-		SQ_FAILED(g_vm->StackGetObject(vm, 2, &object)))
+	if (!ThreadInMainThread() || !v_Rui_ResolveScriptHud || !s_ruiScriptHudClassTag ||
+		SQ_FAILED(sq_getstackobj(vm, 2, &object)))
 		return nullptr;
 
 	void* nativeHud = v_Rui_ResolveScriptHud(vm, &object, s_ruiScriptHudClassTag);
@@ -101,7 +109,7 @@ static RuiScriptInstance_s* Rui_GetLiveSlot(const u32 handle)
 
 static RuiHeader_s* Rui_FindPanelVariantAsset(const char* name)
 {
-	if (!g_host->PakState())
+	if (!g_pakGlobals)
 		return nullptr;
 
 	std::string path(name);
@@ -109,7 +117,7 @@ static RuiHeader_s* Rui_FindPanelVariantAsset(const char* name)
 	if (path.size() < extensionLength || V_stricmp(path.c_str() + path.size() - extensionLength, ".rpak"))
 		path += ".rpak";
 	std::replace(path.begin(), path.end(), '/', '\\');
-	const PakGuid_t guid = g_host->PakGuid(path.c_str());
+	const PakGuid_t guid = Pak_StringToGuid(path.c_str());
 	if (!guid)
 		return nullptr;
 
@@ -119,7 +127,7 @@ static RuiHeader_s* Rui_FindPanelVariantAsset(const char* name)
 	u32 index = static_cast<u32>(guid) & PAK_MAX_LOADED_ASSETS_MASK;
 	for (u32 checked = 0; checked < PAK_MAX_LOADED_ASSETS; ++checked)
 	{
-		const PakAssetShort_s& entry = g_host->PakState()->loadedAssets[index];
+		const PakAssetShort_s& entry = g_pakGlobals->loadedAssets[index];
 		if (!entry.guid)
 			return nullptr;
 		if (entry.guid == guid)
@@ -127,9 +135,9 @@ static RuiHeader_s* Rui_FindPanelVariantAsset(const char* name)
 			if (!entry.head || entry.trackerIndex >= PAK_MAX_TRACKED_ASSETS)
 				return nullptr;
 
-			const PakAssetTracker_s& tracker = g_host->PakState()->trackedAssets[entry.trackerIndex];
+			const PakAssetTracker_s& tracker = g_pakGlobals->trackedAssets[entry.trackerIndex];
 			if (tracker.assetTypeHashIdx >= PAK_MAX_TRACKED_TYPES ||
-				g_host->PakState()->assetBindings[tracker.assetTypeHashIdx].extension != uiAssetType)
+				g_pakGlobals->assetBindings[tracker.assetTypeHashIdx].extension != uiAssetType)
 				return nullptr;
 
 			return static_cast<RuiHeader_s*>(entry.head);
@@ -214,8 +222,8 @@ static bool Rui_SetPanelVariant(SQVM* vm)
 	const char* assetName = nullptr;
 	HSQOBJECT args;
 	if (!slot || !v_Rui_LoadAssetForVGuiPanel || !v_Rui_Destroy || !v_Rui_SetOwnedString ||
-		SQ_FAILED(g_vm->StackGetString(vm, 3, &assetName)) || !assetName || !*assetName ||
-		SQ_FAILED(g_vm->StackGetObject(vm, 4, &args)) || sq_type(args) != OT_ARRAY || _array(args)->Size() > 64)
+		SQ_FAILED(sq_getstring(vm, 3, &assetName)) || !assetName || !*assetName ||
+		SQ_FAILED(sq_getstackobj(vm, 4, &args)) || sq_type(args) != OT_ARRAY || _array(args)->Size() > 64)
 		return false;
 
 	{
@@ -300,13 +308,13 @@ static bool Rui_ResetPanelVariant(SQVM* vm)
 
 int Rui_SetPanelVariantFromScript(SQVM* vm)
 {
-	g_vm->StackPushBool(vm, Rui_SetPanelVariant(vm));
+	sq_pushbool(vm, Rui_SetPanelVariant(vm));
 	return 1;
 }
 
 int Rui_ResetPanelVariantFromScript(SQVM* vm)
 {
-	g_vm->StackPushBool(vm, Rui_ResetPanelVariant(vm));
+	sq_pushbool(vm, Rui_ResetPanelVariant(vm));
 	return 1;
 }
 
@@ -315,7 +323,7 @@ int Rui_GetPanelLayoutNameFromScript(SQVM* vm)
 	void* panel = nullptr;
 	const RuiPanelSlot* const slot = Rui_GetPanelSlot(vm, panel);
 	const char* const name = slot && slot->header ? slot->header->name : nullptr;
-	g_vm->StackPushString(vm, name ? name : "", -1);
+	sq_pushstring(vm, name ? name : "", -1);
 	return 1;
 }
 
@@ -453,12 +461,8 @@ static const char* Rui_Localize(RuiInstance_s* rui, const char* key, __int64 a3,
 
 //-----------------------------------------------------------------------------
 
-void DiscoverRui()
+void Arenas_DiscoverRui()
 {
-    s_ruiApi = g_host->RuiFunctions();
-    s_ruiTracker = g_host->RuiTracker();
-    v_Rui_Destroy = g_host->DestroyRui;
-    v_Rui_LoadAssetForVGuiPanel = g_host->LoadPanelRui;
     if (s_ruiApi) s_nativeRuiLocalize = s_ruiApi->Localize;
     const CMemory hudGetRui = Module_FindPattern(g_GameDll, "48 89 5C 24 10 56 48 83 EC 30 48 8B 41 58 4C 8D 05 ?? ?? ?? ?? 48 8D 54 24 20 48 8B D9 0F 10 40 10 0F 11 44 24 20 E8");
     if (hudGetRui)
@@ -471,10 +475,10 @@ void DiscoverRui()
     	CMemory(applyRuiSettings).Offset(0x2A8).FollowNearCallSelf().GetPtr(v_Rui_SetOwnedString);
 }
 
-bool RuiHooks(bool attach)
+bool Arenas_AttachRuiHooks()
 {
     return s_ruiTracker && v_Rui_LoadAssetForVGuiPanel && v_Rui_ResolveScriptHud &&
         s_ruiScriptHudClassTag && v_Rui_SetOwnedString &&
-        QueueHook(&v_Rui_Destroy, Rui_DestroyPanelVariant, attach) &&
-        QueueHook(&s_nativeRuiLocalize, Rui_Localize, attach);
+        Arenas_QueueHook(&v_Rui_Destroy, Rui_DestroyPanelVariant) &&
+        Arenas_QueueHook(&s_nativeRuiLocalize, Rui_Localize);
 }

@@ -1,9 +1,19 @@
-#include "runtime.h"
+//=============================================================================//
+//
+// Purpose: client support for the Arenas game mode scripts
+//
+//=============================================================================//
+#include "core/stdafx.h"
+#include "tier0/threadtools_iface.h"
+#include "engine/client/cl_splitscreen.h"
+#include "game/shared/vscript_gamedll_defs.h"
 #include "game/client/cliententitylist.h"
 #include "game/client/vscript_client.h"
 #include "game/client/r1/c_weapon_x.h"
 #include "public/edict.h"
 #include "vscript/languages/squirrel_re/include/sqvm.h"
+#include "vscript/languages/squirrel_re/vsquirrel.h"
+#include "cl_arenas.h"
 #include <atomic>
 #include <cmath>
 
@@ -70,23 +80,23 @@ static SQRESULT ClientScript_SetEntityLocalRenderHidden(HSQUIRRELVM v)
     SQBool hidden = false;
     const auto finish = [v](bool changed)
     {
-        g_vm->StackPushBool(v, changed);
+        sq_pushbool(v, changed);
         return SQ_OK;
     };
 
-    if (SQ_FAILED(g_vm->StackGetInteger(v, 2, &entityIndex)) ||
-        SQ_FAILED(g_vm->StackGetInteger(v, 3, &encodedHandle)) ||
-        SQ_FAILED(g_vm->StackGetInteger(v, 4, &viewSlot)) ||
-        SQ_FAILED(g_vm->StackGetBool(v, 5, &hidden)) ||
+    if (SQ_FAILED(sq_getinteger(v, 2, &entityIndex)) ||
+        SQ_FAILED(sq_getinteger(v, 3, &encodedHandle)) ||
+        SQ_FAILED(sq_getinteger(v, 4, &viewSlot)) ||
+        SQ_FAILED(sq_getbool(v, 5, &hidden)) ||
         entityIndex <= 0 || entityIndex >= MAX_EDICTS ||
         viewSlot < 0 || viewSlot >= MAX_SPLITSCREEN_CLIENTS ||
-        !g_host->InMainThread() || !g_host->ClientEntities() ||
-        (hidden && !g_host->ValidViewSlot(static_cast<int>(viewSlot))))
+        !ThreadInMainThread() || !g_clientEntityList ||
+        (hidden && !g_pSplitScreenMgr->IsValidSplitScreenSlot(static_cast<int>(viewSlot))))
         return finish(false);
 
     const int index = static_cast<int>(entityIndex);
-    const CBaseHandle handle = g_host->ClientEntities()->GetNetworkableHandle(index);
-    auto* const entity = static_cast<C_BaseEntity*>(g_host->ClientEntities()->LookupEntityByNetworkIndex(index));
+    const CBaseHandle handle = g_clientEntityList->GetNetworkableHandle(index);
+    auto* const entity = static_cast<C_BaseEntity*>(g_clientEntityList->LookupEntityByNetworkIndex(index));
     if (!entity || !handle.IsValid())
         return finish(false);
 
@@ -114,23 +124,23 @@ static SQRESULT ClientScript_TransformViewModelPosition(HSQUIRRELVM v, const boo
 {
     SQInteger playerIndex = 0;
     const SQVector3D* position = nullptr;
-    if (SQ_FAILED(g_vm->StackGetInteger(v, 2, &playerIndex)) ||
-        SQ_FAILED(g_vm->StackGetVector(v, 3, &position)) || !position ||
+    if (SQ_FAILED(sq_getinteger(v, 2, &playerIndex)) ||
+        SQ_FAILED(sq_getvector(v, 3, &position)) || !position ||
         !std::isfinite(position->x) || !std::isfinite(position->y) || !std::isfinite(position->z) ||
-        !g_host->ClientEntities() || playerIndex < 1 || playerIndex > MAX_PLAYERS ||
+        !g_clientEntityList || playerIndex < 1 || playerIndex > MAX_PLAYERS ||
         !v_FormatViewModelAttachment)
     {
-        g_vm->RaiseError(v, inverse
+        v_SQVM_RaiseError(v, inverse
             ? "WorldToViewModelPosition requires a valid client player index and vector"
             : "ViewModelToWorldPosition requires a valid client player index and vector");
         SCRIPT_CHECK_AND_RETURN(v, SQ_ERROR);
     }
 
-    const CBaseHandle playerHandle = g_host->ClientEntities()->GetNetworkableHandle(playerIndex);
-    C_BaseEntity* const player = static_cast<C_BaseEntity*>(g_host->ClientEntities()->LookupEntityByNetworkIndex(playerIndex));
+    const CBaseHandle playerHandle = g_clientEntityList->GetNetworkableHandle(playerIndex);
+    C_BaseEntity* const player = static_cast<C_BaseEntity*>(g_clientEntityList->LookupEntityByNetworkIndex(playerIndex));
     if (!playerHandle.IsValid() || !ClientScript_IsPlayerEntity(player))
     {
-        g_vm->RaiseError(v, inverse
+        v_SQVM_RaiseError(v, inverse
             ? "WorldToViewModelPosition player is no longer available"
             : "ViewModelToWorldPosition player is no longer available");
         SCRIPT_CHECK_AND_RETURN(v, SQ_ERROR);
@@ -143,13 +153,13 @@ static SQRESULT ClientScript_TransformViewModelPosition(HSQUIRRELVM v, const boo
     v_FormatViewModelAttachment(player, &projected, inverse);
     if (!std::isfinite(projected.x) || !std::isfinite(projected.y) || !std::isfinite(projected.z))
     {
-        g_vm->RaiseError(v, inverse
+        v_SQVM_RaiseError(v, inverse
             ? "WorldToViewModelPosition produced a non-finite position"
             : "ViewModelToWorldPosition produced a non-finite position");
         SCRIPT_CHECK_AND_RETURN(v, SQ_ERROR);
     }
     const SQVector3D result(projected.x, projected.y, projected.z);
-    g_vm->StackPushVector(v, &result);
+    sq_pushvector(v, &result);
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
@@ -189,40 +199,40 @@ static SQRESULT ClientScript_GetWeaponGrenadePreviewEndpoint(HSQUIRRELVM v)
 {
     SQInteger playerIndex = 0;
     SQInteger weaponIndex = 0;
-    if (SQ_FAILED(g_vm->StackGetInteger(v, 2, &playerIndex)) ||
-        SQ_FAILED(g_vm->StackGetInteger(v, 3, &weaponIndex)) ||
-        !g_host->ClientEntities() ||
+    if (SQ_FAILED(sq_getinteger(v, 2, &playerIndex)) ||
+        SQ_FAILED(sq_getinteger(v, 3, &weaponIndex)) ||
+        !g_clientEntityList ||
         !v_InitWeaponGrenadeArcRequest || !v_SimulateWeaponGrenadeArcSegment ||
         playerIndex < 1 || playerIndex > MAX_PLAYERS ||
         weaponIndex <= 0 || weaponIndex >= MAX_EDICTS)
     {
-        g_vm->StackPushNull(v);
+        v->PushNull();
         SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
     }
 
-    const CBaseHandle playerHandle = g_host->ClientEntities()->GetNetworkableHandle(playerIndex);
-    const CBaseHandle weaponHandle = g_host->ClientEntities()->GetNetworkableHandle(weaponIndex);
+    const CBaseHandle playerHandle = g_clientEntityList->GetNetworkableHandle(playerIndex);
+    const CBaseHandle weaponHandle = g_clientEntityList->GetNetworkableHandle(weaponIndex);
     // Resolve bounded network slots directly; retain serial-bearing handles
     // for inventory/owner equality instead of treating an encoded handle as an index.
-    C_BaseEntity* const playerEntity = static_cast<C_BaseEntity*>(g_host->ClientEntities()->LookupEntityByNetworkIndex(playerIndex));
+    C_BaseEntity* const playerEntity = static_cast<C_BaseEntity*>(g_clientEntityList->LookupEntityByNetworkIndex(playerIndex));
     if (!playerHandle.IsValid() || !weaponHandle.IsValid() || !ClientScript_IsPlayerEntity(playerEntity))
     {
-        g_vm->StackPushNull(v);
+        v->PushNull();
         SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
     }
     C_Player* const player = static_cast<C_Player*>(playerEntity);
     if (!player->HasInventoryWeapon(weaponHandle))
     {
-        g_vm->StackPushNull(v);
+        v->PushNull();
         SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
     }
 
     // An inventory handle identifies a C_WeaponX. Check its native owner too
     // so a network update during equipping cannot preview another player's weapon.
-    C_WeaponX* const weapon = reinterpret_cast<C_WeaponX*>(g_host->ClientEntities()->LookupEntityByNetworkIndex(weaponIndex));
+    C_WeaponX* const weapon = reinterpret_cast<C_WeaponX*>(g_clientEntityList->LookupEntityByNetworkIndex(weaponIndex));
     if (!weapon || !weapon->IsOwnedBy(playerHandle))
     {
-        g_vm->StackPushNull(v);
+        v->PushNull();
         SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
     }
 
@@ -231,7 +241,7 @@ static SQRESULT ClientScript_GetWeaponGrenadePreviewEndpoint(HSQUIRRELVM v)
     v_InitWeaponGrenadeArcRequest(&request, player, weapon);
     if (!std::isfinite(request.duration) || request.duration <= 0.0f)
     {
-        g_vm->StackPushNull(v);
+        v->PushNull();
         SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
     }
 
@@ -240,12 +250,12 @@ static SQRESULT ClientScript_GetWeaponGrenadePreviewEndpoint(HSQUIRRELVM v)
         !std::isfinite(result.endpoint[0]) || !std::isfinite(result.endpoint[1]) ||
         !std::isfinite(result.endpoint[2]))
     {
-        g_vm->StackPushNull(v);
+        v->PushNull();
         SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
     }
 
     const SQVector3D endpoint(result.endpoint[0], result.endpoint[1], result.endpoint[2]);
-    g_vm->StackPushVector(v, &endpoint);
+    sq_pushvector(v, &endpoint);
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
@@ -257,14 +267,14 @@ static SQRESULT ClientScript_RuiSetLocalizationAlias(HSQUIRRELVM v)
     const SQChar* ruiName = nullptr;
     const SQChar* token = nullptr;
     const SQChar* replacement = nullptr;
-    g_vm->StackGetString(v, 2, &ruiName);
-    g_vm->StackGetString(v, 3, &token);
-    g_vm->StackGetString(v, 4, &replacement);
+    sq_getstring(v, 2, &ruiName);
+    sq_getstring(v, 3, &token);
+    sq_getstring(v, 4, &replacement);
 
     if (!VALID_CHARSTAR(ruiName) || !token || token[0] != '#' || !token[1] ||
         !replacement || replacement[0] != '#' || !replacement[1])
     {
-        g_vm->RaiseError(v, "Expected a RUI name and two non-empty localization tokens beginning with #.");
+        v_SQVM_RaiseError(v, "Expected a RUI name and two non-empty localization tokens beginning with #.");
         SCRIPT_CHECK_AND_RETURN(v, SQ_ERROR);
     }
 
@@ -277,14 +287,14 @@ static SQRESULT ClientScript_RuiSetLayerHidden(HSQUIRRELVM v)
     const SQChar* ruiName = nullptr;
     SQInteger transformIndex = -1, expectedTransformCount = 0;
     SQBool hidden = false;
-    const bool valid = SQ_SUCCEEDED(g_vm->StackGetString(v, 2, &ruiName)) &&
-        SQ_SUCCEEDED(g_vm->StackGetInteger(v, 3, &transformIndex)) &&
-        SQ_SUCCEEDED(g_vm->StackGetInteger(v, 4, &expectedTransformCount)) &&
-        SQ_SUCCEEDED(g_vm->StackGetBool(v, 5, &hidden));
+    const bool valid = SQ_SUCCEEDED(sq_getstring(v, 2, &ruiName)) &&
+        SQ_SUCCEEDED(sq_getinteger(v, 3, &transformIndex)) &&
+        SQ_SUCCEEDED(sq_getinteger(v, 4, &expectedTransformCount)) &&
+        SQ_SUCCEEDED(sq_getbool(v, 5, &hidden));
     const bool applied = valid && VALID_CHARSTAR(ruiName) && transformIndex >= 0 && transformIndex < 4096 &&
         expectedTransformCount > 0 && expectedTransformCount <= 4096 &&
         Rui_SetLayerHidden(ruiName, static_cast<int>(transformIndex), static_cast<int>(expectedTransformCount), hidden != 0);
-    g_vm->StackPushBool(v, applied);
+    sq_pushbool(v, applied);
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
@@ -296,11 +306,11 @@ static SQRESULT ClientScript_EffectBindViewModelTrace(HSQUIRRELVM v)
 {
     SQInteger handle = -1, playerIndex = 0, attachment = 0;
     SQFloat length = 0.0f, range = 0.0f;
-    const bool valid = SQ_SUCCEEDED(g_vm->StackGetInteger(v, 2, &handle)) &&
-        SQ_SUCCEEDED(g_vm->StackGetInteger(v, 3, &playerIndex)) &&
-        SQ_SUCCEEDED(g_vm->StackGetFloat(v, 4, &length)) && SQ_SUCCEEDED(g_vm->StackGetFloat(v, 5, &range)) &&
-        SQ_SUCCEEDED(g_vm->StackGetInteger(v, 6, &attachment));
-    g_vm->StackPushBool(v, valid && ClientParticle_BindViewModelTrace(handle, playerIndex, length, range, attachment));
+    const bool valid = SQ_SUCCEEDED(sq_getinteger(v, 2, &handle)) &&
+        SQ_SUCCEEDED(sq_getinteger(v, 3, &playerIndex)) &&
+        SQ_SUCCEEDED(sq_getfloat(v, 4, &length)) && SQ_SUCCEEDED(sq_getfloat(v, 5, &range)) &&
+        SQ_SUCCEEDED(sq_getinteger(v, 6, &attachment));
+    sq_pushbool(v, valid && ClientParticle_BindViewModelTrace(handle, playerIndex, length, range, attachment));
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
@@ -310,7 +320,7 @@ static SQRESULT ClientScript_EffectBindViewModelTrace(HSQUIRRELVM v)
 static SQRESULT ClientScript_EffectUnbindViewModelTrace(HSQUIRRELVM v)
 {
     SQInteger handle = -1;
-    if (SQ_SUCCEEDED(g_vm->StackGetInteger(v, 2, &handle)))
+    if (SQ_SUCCEEDED(sq_getinteger(v, 2, &handle)))
         ClientParticle_UnbindViewModelTrace(handle);
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
@@ -332,9 +342,9 @@ static SQRESULT UIScript_Hud_GetRuiLayoutName(HSQUIRRELVM v)
 }
 
 
-void RegisterClient(CSquirrelVM* s)
+void Arenas_RegisterClientFunctions(CSquirrelVM* s)
 {
-    LevelShutdown(false);
+    Arenas_ClientLevelShutdown();
     DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, EffectBindViewModelTrace, "Traces an attached viewmodel laser along its attachment's forward axis", "bool", "int effectHandle, int playerIndex, float beamLength, float traceRange, int attachment", false);
     DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, EffectUnbindViewModelTrace, "Releases an opt-in viewmodel laser trace provider", "void", "int effectHandle", false);
     DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, RuiSetLocalizationAlias, "Substitutes a localization token for an exact RUI header name until client level shutdown", "void", "string ruiName, string token, string replacement", false);
@@ -345,24 +355,23 @@ void RegisterClient(CSquirrelVM* s)
     DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, GetWeaponGrenadePreviewEndpoint, "Gets the world-space endpoint of an owned weapon's first native grenade preview segment", "vector ornull", "int playerIndex, int weaponIndex", false);
 }
 
-void RegisterUi(CSquirrelVM* s)
+void Arenas_RegisterUIFunctions(CSquirrelVM* s)
 {
     DEFINE_UI_SCRIPTFUNC_NAMED(s, Hud_SetRuiVariant, "Sets an alternate RUI on a closed VGUI control and copies named compatible arguments", "bool", "var panel, string assetName, array< string > argsToCopy", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, Hud_ResetRuiVariant, "Restores the original RUI on a closed VGUI control", "bool", "var panel", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, Hud_GetRuiLayoutName, "Returns the internal RUI layout name on a VGUI control", "string", "var panel", false);
 }
 
-void LevelShutdown(bool server)
+void Arenas_ClientLevelShutdown()
 {
-    WeaponSpread_ClearBindings(server ? WeaponSpreadRole::Server : WeaponSpreadRole::Client);
-    if (server) return;
+    WeaponSpread_ClearBindings(WeaponSpreadRole::Client);
     ClientParticle_ClearViewModelTraces();
     Rui_ClearLocalizationAliases();
     Rui_ClearLayerHides();
     ClearScriptLocalRenderHides();
 }
 
-void DiscoverClient()
+static void Arenas_DiscoverClient()
 {
     Module_FindPattern(g_GameDll, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 81 EC B0 00 00 00 33 DB 41 0F B6 E8 48 8B F2 48 8B F9 48 85 C9")
     	.GetPtr(v_FormatViewModelAttachment);
@@ -374,12 +383,29 @@ void DiscoverClient()
     if (segment) CMemory(segment).FollowNearCallSelf().GetPtr(v_SimulateWeaponGrenadeArcSegment);
     Module_FindPattern(g_GameDll, "40 53 57 48 83 EC 28 8B DA 48 8B F9 48 85 C9 75 57 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 4C 89 74 24 50 85 DB").GetPtr(v_C_BaseEntity__IsHiddenForLocalView);
     ClientParticle_DiscoverViewModelTraceFunctions();
-    DiscoverRui();
+    Arenas_DiscoverRui();
 }
 
-bool ClientHooks(bool attach)
+static bool Arenas_AttachClientHooks()
 {
     return v_FormatViewModelAttachment && v_InitWeaponGrenadeArcRequest && v_SimulateWeaponGrenadeArcSegment &&
-        QueueHook(&v_C_BaseEntity__IsHiddenForLocalView, IsHiddenForLocalView, attach) &&
-        ParticleHooks(attach) && RuiHooks(attach);
+        Arenas_QueueHook(&v_C_BaseEntity__IsHiddenForLocalView, IsHiddenForLocalView) &&
+        Arenas_AttachParticleHooks() && Arenas_AttachRuiHooks();
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: find the engine functions and attach all client hooks, or none
+//-----------------------------------------------------------------------------
+bool Arenas_InitClient()
+{
+    Arenas_DiscoverClient();
+
+    if (DetourTransactionBegin() != NO_ERROR)
+        return false;
+    if (DetourUpdateThread(GetCurrentThread()) != NO_ERROR || !Arenas_AttachClientHooks())
+    {
+        DetourTransactionAbort();
+        return false;
+    }
+    return DetourTransactionCommit() == NO_ERROR;
 }

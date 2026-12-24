@@ -100,7 +100,6 @@ add_subdirectory( loader )
 
 set( FOLDER_CONTEXT "Plugins" )
 add_subdirectory( pluginsdk )
-add_subdirectory( plugins )
 
 set( FOLDER_CONTEXT "Game" )
 add_subdirectory( vscript )

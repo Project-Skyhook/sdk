@@ -49,6 +49,11 @@ void AudioPluginBridge_RemoveOwner(uint64_t) {}
 #endif // !DEDICATED
 #include "vscript/languages/squirrel_re/vsquirrel_bridge.h"
 #include "vstdlib/keyvaluessystem.h"
+#include "game/shared/arenas/weapon_spread.h"
+#include "game/shared/arenas/akimbo/akimbo.h"
+#ifndef DEDICATED
+#include "game/client/arenas/cl_arenas.h"
+#endif // !DEDICATED
 
 //-----------------------------------------------------------------------------
 // Purpose: 
@@ -113,6 +118,33 @@ static const PluginGameServices* GetPluginGameServices()
     return &services;
 }
 
+//-----------------------------------------------------------------------------
+// Purpose: attach the engine hooks behind the Arenas script functions
+//-----------------------------------------------------------------------------
+static void Arenas_Init()
+{
+#ifdef DEDICATED
+	const bool client = false;
+#else
+	const bool client = true;
+#endif // DEDICATED
+#ifdef CLIENT_DLL
+	const bool server = false;
+#else
+	const bool server = true;
+#endif // CLIENT_DLL
+
+	// The akimbo code checks the engine's original bytes, so it goes first.
+	if (server && !ArenasAkimbo_Init(!client))
+		Warning(eDLL_T::ENGINE, "Arenas: paired weapons are unavailable with this game executable.\n");
+	if (!WeaponSpread_Init(client, server))
+		Warning(eDLL_T::ENGINE, "Arenas: couldn't attach the weapon spread hooks.\n");
+#ifndef DEDICATED
+	if (!Arenas_InitClient())
+		Warning(eDLL_T::ENGINE, "Arenas: couldn't attach the client hooks.\n");
+#endif // !DEDICATED
+}
+
 static void PluginSystem_Init(CModAppSystemGroup* const pModAppSystemGroup)
 {
 	PluginSystem()->Init();
@@ -168,6 +200,7 @@ bool CModAppSystemGroup::StaticCreate(CModAppSystemGroup* pModAppSystemGroup)
     EXPOSE_INTERFACE_FN((InstantiateInterfaceFn)EngineAudioBridge, IEngineAudioBridge, ENGINE_AUDIO_BRIDGE_VERSION);
 #endif
 
+	Arenas_Init();
 	PluginSystem_Init(pModAppSystemGroup);
 
 	g_pDebugOverlay = (CIVDebugOverlay*)g_FactorySystem.GetFactory(VDEBUG_OVERLAY_INTERFACE_VERSION);

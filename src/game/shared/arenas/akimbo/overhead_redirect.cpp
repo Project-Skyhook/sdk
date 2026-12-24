@@ -71,16 +71,10 @@ namespace arenas::overhead_redirect {
 bool Install(Trace sink){
  if(installed||!sink)return false;traceSink=sink;if(!KnownExe())return false;
  image=reinterpret_cast<unsigned char*>(GetModuleHandleW(nullptr));if(!Signatures())return false;
- HMODULE pinned{};if(!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCSTR>(&frames),&pinned))return false;
  originalSort=reinterpret_cast<Sort>(image+0x11BBEE0);
  if(DetourTransactionBegin()!=NO_ERROR)return false;LONG error=DetourUpdateThread(GetCurrentThread());
  if(error==NO_ERROR)error=DetourAttach(reinterpret_cast<PVOID*>(&originalSort),reinterpret_cast<PVOID>(&RedirectSort));
  if(error!=NO_ERROR){DetourTransactionAbort();return false;}if(DetourTransactionCommit()!=NO_ERROR)return false;
  installed=true;Log("[OverheadRedirect] exact client ABI verified; Arena-only preallocation frame-header selection.\n");return true;
-}
-bool Remove(){
- if(!installed)return true;if(DetourTransactionBegin()!=NO_ERROR)return false;LONG error=DetourUpdateThread(GetCurrentThread());
- if(error==NO_ERROR)error=DetourDetach(reinterpret_cast<PVOID*>(&originalSort),reinterpret_cast<PVOID>(&RedirectSort));
- if(error!=NO_ERROR){DetourTransactionAbort();return false;}if(DetourTransactionCommit()!=NO_ERROR)return false;installed=false;return true;
 }
 }

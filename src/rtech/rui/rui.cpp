@@ -8,6 +8,7 @@
 
 #include "rui.h"
 #include "pluginsystem/pluginsystem.h"
+#include "game/client/arenas/cl_arenas.h"
 #include "rui_atlas_capacity_sdk.h"
 #include "tier1/cvar.h"
 #include <gameui/IRUIDebugger.h>
@@ -29,6 +30,7 @@ static bool Rui_Draw(__int64* a1, __m128* a2, const __m128i* a3, __int64 a4, __m
 	const bool drawn = v_Rui_Draw(a1, a2, a3, a4, a5);
     if (drawn)
     {
+        Rui_AfterDraw(reinterpret_cast<RuiInstance_s*>(a2));
         if (const auto callbacks = PluginSystem()->GetRuiDrawCallbacks().Snapshot())
             for (const auto& cb : *callbacks)
                 cb.Function()(reinterpret_cast<RuiInstance_s*>(a2));
