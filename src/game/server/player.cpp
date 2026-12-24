@@ -12,6 +12,8 @@
 #include "player.h"
 
 #include "engine/server/server.h"
+#include "rtech/playlists/playlists.h"
+#include "util_server.h"
 
 // NOTE[ AMOS ]: default tick interval (0.05) * default cvar value (10) = total time buffer of 0.5, which is the default of cvar 'sv_maxunlag'.
 static ConVar sv_maxUserCmdProcessTicks("sv_maxUserCmdProcessTicks", "10", FCVAR_NONE, "Maximum number of client-issued UserCmd ticks that can be replayed in packet loss conditions, 0 to allow no restrictions.");
@@ -264,7 +266,138 @@ static void CC_CreateFakePlayer_f(const CCommand& args)
 	g_pServerGameClients->ClientFullyConnect(nHandle, false);
 }
 
+/*
+=====================
+Bot_GetPlaylistInt
+
+  Gets a variable of the
+  current playlist, or of
+  the ones it inherits
+=====================
+*/
+static int Bot_GetPlaylistInt(const char* const varName, const int defaultValue)
+{
+	KeyValues* const playlists = (g_pPlaylistKeyValues && *g_pPlaylistKeyValues) ? (*g_pPlaylistKeyValues)->FindKey("Playlists") : nullptr;
+	const char* playlistName = v_Playlists_GetCurrent();
+
+	// The depth is limited in case the file has playlists that inherit each other.
+	for (int i = 0; playlists && playlistName && i < 16; i++)
+	{
+		KeyValues* const playlist = playlists->FindKey(playlistName);
+
+		if (!playlist)
+			break;
+
+		KeyValues* const vars = playlist->FindKey("vars");
+
+		if (vars && vars->FindKey(varName))
+			return vars->GetInt(varName, defaultValue);
+
+		playlistName = playlist->GetString("inherit", nullptr);
+	}
+
+	return defaultValue;
+}
+
+/*
+=====================
+Bot_ChooseTeam
+
+  Finds the team with the
+  least amount of players
+=====================
+*/
+static int Bot_ChooseTeam()
+{
+	static constexpr int FIRST_PLAYER_TEAM = 2;
+	const int numTeams = clamp(Bot_GetPlaylistInt("max_teams", 2), 1, MAX_PLAYERS);
+
+	int bestTeam = FIRST_PLAYER_TEAM;
+	int bestCount = INT_MAX;
+
+	for (int team = FIRST_PLAYER_TEAM; team < FIRST_PLAYER_TEAM + numTeams; team++)
+	{
+		int count = 0;
+
+		for (int i = 0; i < g_ServerGlobalVariables->maxClients; i++)
+		{
+			const CClient* const client = g_pServer->GetClient(i);
+
+			if (!client->IsConnected())
+				continue;
+
+			// The team in the client is only the one it has asked for.
+			const CPlayer* const player = UTIL_PlayerByIndex(client->GetHandle());
+			const int64_t playerTeam = player ? player->GetTeamNum() : client->GetTeamNum();
+
+			if (playerTeam == team)
+				count++;
+		}
+
+		if (count < bestCount)
+		{
+			bestTeam = team;
+			bestCount = count;
+		}
+	}
+
+	return bestTeam;
+}
+
+/*
+=====================
+CC_BotAdd_f
+
+  Creates one or more bots,
+  spread over the teams
+=====================
+*/
+static void CC_BotAdd_f(const CCommand& args)
+{
+	if (!g_pServer->IsActive())
+		return;
+
+	const int numBots = args.ArgC() > 1 ? atoi(args.Arg(1)) : 1;
+
+	ThreadJoinServerJob();
+
+	for (int i = 0; i < numBots && g_pServer->GetNumClients() < g_ServerGlobalVariables->maxClients; i++)
+	{
+		char botName[32];
+		V_snprintf(botName, sizeof(botName), "Bot %d", g_pServer->GetNumFakeClients() + 1);
+
+		const edict_t nHandle = g_pEngineServer->CreateFakeClient(botName, Bot_ChooseTeam());
+		g_pServerGameClients->ClientFullyConnect(nHandle, false);
+	}
+}
+
+/*
+=====================
+CC_KickAllBots_f
+
+  Removes all bots
+  from the server
+=====================
+*/
+static void CC_KickAllBots_f(const CCommand& args)
+{
+	if (!g_pServer->IsActive())
+		return;
+
+	ThreadJoinServerJob();
+
+	for (int i = 0; i < g_ServerGlobalVariables->maxClients; i++)
+	{
+		CClient* const client = g_pServer->GetClient(i);
+
+		if (client->IsConnected() && client->IsFakeClient())
+			client->Disconnect(Reputation_t::REP_NONE, "Kicked from server");
+	}
+}
+
 static ConCommand sv_addbot("sv_addbot", CC_CreateFakePlayer_f, "Creates a bot on the server", FCVAR_RELEASE);
+static ConCommand bot_add("bot_add", CC_BotAdd_f, "Creates bots on the server, spread over the teams", FCVAR_RELEASE, nullptr, "count");
+static ConCommand kick_all_bots("kick_all_bots", CC_KickAllBots_f, "Removes all bots from the server", FCVAR_RELEASE);
 
 void VPlayer::Detour(const bool bAttach) const
 {
