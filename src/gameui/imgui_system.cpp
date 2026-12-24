@@ -263,7 +263,6 @@ void CImguiSystem::SetupFonts()
 		m_uiFont = io.Fonts->Fonts.Size > 0 ? io.Fonts->Fonts[0] : nullptr;
 		m_boldFont = m_uiFont;
 		m_monoFont = m_uiFont;
-		io.Fonts->Build();
 		return;
 	}
 
@@ -288,7 +287,6 @@ void CImguiSystem::SetupFonts()
 	m_monoFont = LoadSystemFontWithCodicons(io, kMonoCandidates, SDK_ARRAYSIZE(kMonoCandidates), 13.5f, 13.5f);
 
 	io.FontDefault = m_uiFont;
-	io.Fonts->Build();
 }
 
 //-----------------------------------------------------------------------------
