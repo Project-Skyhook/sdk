@@ -279,12 +279,12 @@ bool CBrowser::DrawSurface(void)
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
 
     // =========================================================================
-    // 1. Single Unified 50px Integrated Header (Brand + Sliding Tabs + SDR + Close)
+    // 1. Single Unified 50px Integrated Header (Transparent ChildBg + Top-Rounded Fill)
     // =========================================================================
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, SkyhookUI::kHeaderBg);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
 
     if (ImGui::BeginChild("##SkyhookBrowserHeader", ImVec2(0.0f, kHeaderH), ImGuiChildFlags_None,
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
@@ -292,6 +292,8 @@ bool CBrowser::DrawSurface(void)
         const ImVec2 hMin = ImGui::GetWindowPos();
         const ImVec2 hMax(hMin.x + ImGui::GetWindowWidth(), hMin.y + kHeaderH);
         ImDrawList* const dl = ImGui::GetWindowDrawList();
+        const float winRounding = ImGui::GetStyle().WindowRounding;
+        dl->AddRectFilled(hMin, hMax, SkyhookUI::ToU32(SkyhookUI::kHeaderBg, m_fadeAlpha), winRounding, ImDrawFlags_RoundCornersTop);
         bool anyHeaderHovered = false;
 
         // Brand Mark: Rounded crimson SH badge + bold "Skyhook"
@@ -386,12 +388,12 @@ bool CBrowser::DrawSurface(void)
     ImGui::PopStyleVar(3);
 
     // =========================================================================
-    // 2. Main Padded Content Canvas (Zero Borders, Pure Tonal Elevation)
+    // 2. Main Padded Content Canvas (Transparent ChildBg -> preserves parent 10px bottom rounding)
     // =========================================================================
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f, 14.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, SkyhookUI::kWindowBg);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
 
     if (ImGui::BeginChild("##SkyhookBrowserBody", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AlwaysUseWindowPadding,
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))

@@ -193,7 +193,11 @@ bool CConsole::DrawSurface(void)
         ImGuiWindowFlags_NoScrollbar |
         ImGuiWindowFlags_NoScrollWithMouse;
 
-    if (!ImGui::Begin(m_surfaceLabel, &m_activated, winFlags, &ResetInput))
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, SkyhookUI::kHeaderBg);
+    const bool opened = ImGui::Begin(m_surfaceLabel, &m_activated, winFlags, &ResetInput);
+    ImGui::PopStyleColor(1);
+
+    if (!opened)
     {
         ImGui::End();
         return false;
@@ -221,12 +225,12 @@ bool CConsole::DrawSurface(void)
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
 
     ///////////////////////////////////////////////////////////////////////
-    // 1. Custom Borderless Draggable Header (No stock ImGui titlebar!)
+    // 1. Custom Borderless Draggable Header (Transparent ChildBg -> preserves parent 10px top rounding)
     ///////////////////////////////////////////////////////////////////////
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, SkyhookUI::kHeaderBg);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
 
     if (ImGui::BeginChild("##ConsoleCustomHeader", ImVec2(0.0f, kHeaderH), ImGuiChildFlags_AlwaysUseWindowPadding,
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
@@ -435,7 +439,7 @@ bool CConsole::DrawSurface(void)
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, isLegacyStyle ? ImVec2{ 1.f, 1.f } : ImVec2{ 14.f, 8.f });
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.031f, 0.035f, 0.047f, 0.99f));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.031f, 0.035f, 0.047f, 1.00f));
 
     ImGui::BeginChild(m_loggerLabel, ImVec2(0.0f, -kPromptBarH), ImGuiChildFlags_AlwaysUseWindowPadding, colorLoggerWindowFlags);
 
@@ -467,7 +471,7 @@ bool CConsole::DrawSurface(void)
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 6.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, SkyhookUI::kHeaderBg);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
 
     if (ImGui::BeginChild("##ConsolePromptBar", ImVec2(0.0f, kPromptBarH), ImGuiChildFlags_AlwaysUseWindowPadding,
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))

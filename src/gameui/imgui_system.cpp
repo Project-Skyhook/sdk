@@ -346,10 +346,10 @@ void CImguiSystem::RemoveSurface(CImguiSurface* const surface)
 
 inline void ImGuiSystem_RenderNotifications()
 {
-	ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6.f);
-	ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.f);
-	ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.086f, 0.090f, 0.106f, 0.97f));
-	ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.180f, 0.192f, 0.228f, 0.90f));
+	ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.f);
+	ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
+	ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.086f, 0.106f, 0.145f, 1.00f));
+	ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.00f, 0.00f, 0.00f, 0.00f));
 
 	ImGui::RenderNotifications();
 

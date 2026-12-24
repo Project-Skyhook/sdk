@@ -79,8 +79,8 @@ void ImGui_SetStyle(const ImGuiStyle_t imguiStyle)
 		colors[ImGuiCol_ChildBg]                = ImVec4(0.075f, 0.090f, 0.122f, 1.00f);
 		colors[ImGuiCol_PopupBg]                = ImVec4(0.086f, 0.106f, 0.145f, 1.00f);
 
-		// Ultra-subtle glass rim on windows only; frames/cards use zero borders
-		colors[ImGuiCol_Border]                 = ImVec4(1.00f, 1.00f, 1.00f, 0.055f);
+		// Zero hard borders anywhere
+		colors[ImGuiCol_Border]                 = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
 		colors[ImGuiCol_BorderShadow]           = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
 
 		colors[ImGuiCol_FrameBg]                = ImVec4(0.039f, 0.047f, 0.067f, 1.00f);
@@ -133,8 +133,8 @@ void ImGui_SetStyle(const ImGuiStyle_t imguiStyle)
 		colors[ImGuiCol_NavHighlight]           = ImVec4(0.882f, 0.255f, 0.255f, 0.70f);
 		colors[ImGuiCol_ModalWindowDimBg]       = ImVec4(0.02f, 0.02f, 0.03f, 0.65f);
 
-		// Zero hard borders on frames, cards, popups, tabs
-		style.WindowBorderSize   = 1.0f;
+		// Zero hard borders on windows, frames, cards, popups, tabs
+		style.WindowBorderSize   = 0.0f;
 		style.FrameBorderSize    = 0.0f;
 		style.ChildBorderSize    = 0.0f;
 		style.PopupBorderSize    = 0.0f;
