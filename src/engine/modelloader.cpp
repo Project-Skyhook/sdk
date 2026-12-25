@@ -6,13 +6,139 @@
 //===========================================================================//
 
 #include "core/stdafx.h"
+#include "tier0/memstd.h"
 #include "engine/cmodel_bsp.h"
 #include "engine/modelloader.h"
 #include "datacache/mdlcache.h"
+#include "networksystem/hostmigration.h"
 #ifndef DEDICATED
 #include <vgui/vgui_baseui_interface.h>
 #endif // !DEDICATED
 #include <filesystem/filesystem.h>
+
+// Caches the flattened BSP entity lump string across same-map zero-reload
+// host migrations. On initial load, CMapEntityLump_Flatten (0x1402222d0) frees
+// and zeroes the raw partition pointers, and CL_FinishSignonState_Full
+// (0x1402bf120) later frees the flattened buffer to save ~350 KB of RAM.
+// When Host_ChangeLevel / Host_NewGame hot-boots on the pinned BSP without
+// re-running Map_LoadModelGuts, restoring this cached string prevents
+// memcpy(dst, NULL, len) crashes and lets CServerGameDLL::LevelInit spawn
+// all world entities cleanly.
+static std::string s_CachedFlattenedEntities;
+
+static void Hk_MapEntityLump_Flatten(CMapEntityLump_t* lump)
+{
+	if (!lump)
+		return;
+
+	if (lump->isFlattened != 0)
+		return;
+
+	bool hasMissingPartition = false;
+	const uint32_t count = (lump->numPartitions <= 16) ? lump->numPartitions : 16;
+	for (uint32_t i = 0; i < count; ++i)
+	{
+		if (lump->partitions[i].size > 0 && lump->partitions[i].rawData == nullptr)
+		{
+			hasMissingPartition = true;
+			break;
+		}
+	}
+
+	if (hasMissingPartition && !s_CachedFlattenedEntities.empty())
+	{
+		const int64_t required = static_cast<int64_t>(s_CachedFlattenedEntities.size()) + 1;
+		if (lump->capacity < required)
+		{
+			if (lump->flattenedBuf == nullptr)
+			{
+				lump->flattenedBuf = static_cast<char*>(MemAllocSingleton()->Alloc(static_cast<size_t>(required)));
+			}
+			else if (lump->growSizeOrFlags >= 0)
+			{
+				lump->flattenedBuf = static_cast<char*>(MemAllocSingleton()->Realloc(lump->flattenedBuf, static_cast<size_t>(required)));
+			}
+			lump->capacity = required;
+		}
+
+		if (lump->flattenedBuf)
+		{
+			memcpy(lump->flattenedBuf, s_CachedFlattenedEntities.data(), s_CachedFlattenedEntities.size());
+			lump->flattenedBuf[s_CachedFlattenedEntities.size()] = '\0';
+			lump->flattenedLen = required;
+			lump->isFlattened = 1;
+			Msg(eDLL_T::ENGINE, "[HostMigration] Restored cached BSP entity lump (%zu bytes)\n", s_CachedFlattenedEntities.size());
+			return;
+		}
+	}
+
+	v_MapEntityLump_Flatten(lump);
+
+	if (lump->isFlattened != 0 && lump->flattenedBuf != nullptr && lump->flattenedLen > 0)
+	{
+		const size_t strLen = static_cast<size_t>(lump->flattenedLen - 1);
+		s_CachedFlattenedEntities.assign(lump->flattenedBuf, strLen);
+	}
+}
+
+// Preserves the collision BSP (submodel BVH/vcollides & collision hunk) across
+// same-map zero-reload migrations when the world BSP is pinned in CModelLoader.
+static void Hk_CM_FreeMap(uint8_t bForce)
+{
+	if (g_HostMigration.IsZeroReloadActive())
+	{
+		Msg(eDLL_T::ENGINE, "[HostMigration] Preserving collision BSP & hunk across zero-reload migration\n");
+		return;
+	}
+
+	v_CM_FreeMap(bForce);
+}
+
+#ifndef DEDICATED
+// Tracks whether the GPU world static vertex buffers + occluder buffers are
+// currently live for the resident worldbrushdata_t. On a same-map zero-reload
+// host migration or reconnect, R_LevelInit (0x140229d70) already freed the CPU
+// copies of the 4 vertex arrays on initial load; reusing the live GPU buffers
+// avoids both VRAM churn and the vanilla "Couldn't create a world static vertex buffer"
+// fatal error.
+static worldbrushdata_t* s_pLiveWorldBrushData = nullptr;
+static bool s_bWorldStaticVBsLive = false;
+static bool s_bUnloadingWorldBSP = false;
+
+static void Hk_World_DestroyStaticVBs()
+{
+	worldbrushdata_t* const curBrush = g_pWorldBrushDataPtr ? *g_pWorldBrushDataPtr : nullptr;
+	if (!s_bUnloadingWorldBSP && s_bWorldStaticVBsLive && curBrush != nullptr && curBrush == s_pLiveWorldBrushData)
+	{
+		// Same BSP is still resident — keep GPU world static VBs intact!
+		return;
+	}
+
+	v_World_DestroyStaticVBs();
+	s_bWorldStaticVBsLive = false;
+	s_pLiveWorldBrushData = nullptr;
+}
+
+static uint64_t Hk_World_CreateStaticVBs()
+{
+	worldbrushdata_t* const curBrush = g_pWorldBrushDataPtr ? *g_pWorldBrushDataPtr : nullptr;
+	if (s_bWorldStaticVBsLive && curBrush != nullptr && curBrush == s_pLiveWorldBrushData)
+	{
+		// Reuse existing GPU static VBs & occluder buffers without re-uploading from freed CPU arrays.
+		if (g_pWorldVBsDirty)
+			*g_pWorldVBsDirty = 1;
+		return 0;
+	}
+
+	const uint64_t ret = v_World_CreateStaticVBs();
+	if (curBrush != nullptr)
+	{
+		s_pLiveWorldBrushData = curBrush;
+		s_bWorldStaticVBsLive = true;
+	}
+	return ret;
+}
+#endif // !DEDICATED
 
 //model_t* pErrorMDL = nullptr;
 
@@ -139,30 +265,46 @@ bool IsLumpTypeForServer(int lumpType)
 //-----------------------------------------------------------------------------
 void CModelLoader::LoadModel(CModelLoader* loader, model_t* model)
 {
-	//if (!pErrorMDL)
-	//{
-	//	if (strcmp(model->szPathName, ERROR_MODEL) == 0)
-	//	{
-	//		pErrorMDL = model;
-	//	}
-	//}
-
-	//string svExtension = model->szPathName;
-	//size_t npos = svExtension.find(".");
-	//if (npos != string::npos)
-	//{
-	//	svExtension = svExtension.substr(npos + 1);
-	//}
-
-	//if (strcmp(svExtension.c_str(), "rmdl") == 0 && strcmp(model->szPathName, ERROR_MODEL) != 0)
-	//{
-	//	studiohdr_t* pStudioHDR = g_MDLCache->FindMDL(g_MDLCache->m_pVTable, model->studio, 0);
-	//	if (pStudioHDR == pErrorStudioHDR)
-	//	{
-	//		model = pErrorMDL;
-	//	}
-	//}
 	return CModelLoader__LoadModel(loader, model);
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: Pin the active world BSP (and inline brush submodels) in memory
+//          during zero-reload host migration so CServer::SpawnServer and
+//          CClientState::ProcessServerInfo skip BSP disk/lump reloading.
+//-----------------------------------------------------------------------------
+uint64_t CModelLoader::UnloadModel(CModelLoader* loader, model_t* model)
+{
+	if (model && model->type == modtype_t::mod_brush)
+	{
+		if (g_HostMigration.ShouldPinWorldBSP(model->szPathName))
+		{
+			model->nLoadFlags |= (IModelLoader::FMODELLOADER_LOADED | IModelLoader::FMODELLOADER_CLIENT);
+			return 0;
+		}
+	}
+
+	const bool isWorldBrush = (model && model->type == modtype_t::mod_brush);
+#ifndef DEDICATED
+	if (isWorldBrush)
+		s_bUnloadingWorldBSP = true;
+#endif // !DEDICATED
+
+	const uint64_t ret = CModelLoader__UnloadModel(loader, model);
+
+	if (isWorldBrush)
+	{
+		// Only clear cached entity lump when genuinely unloading the world BSP (not inline *N submodels).
+		if (model->szPathName[0] != '*')
+			s_CachedFlattenedEntities.clear();
+#ifndef DEDICATED
+		s_bUnloadingWorldBSP = false;
+		s_bWorldStaticVBsLive = false;
+		s_pLiveWorldBrushData = nullptr;
+#endif // !DEDICATED
+	}
+
+	return ret;
 }
 
 //-----------------------------------------------------------------------------
@@ -325,8 +467,19 @@ void AddGameLump()
 void VModelLoader::Detour(const bool bAttach) const
 {
 	DetourSetup(&CModelLoader__LoadModel, &CModelLoader::LoadModel, bAttach);
+	DetourSetup(&CModelLoader__UnloadModel, &CModelLoader::UnloadModel, bAttach);
 	DetourSetup(&CModelLoader__Map_LoadModelGuts, &CModelLoader::Map_LoadModelGuts, bAttach);
 
 	DetourSetup(&CMapLoadHelper__CMapLoadHelper, &CMapLoadHelper::Constructor, bAttach);
 	DetourSetup(&v_AddGameLump, &AddGameLump, bAttach);
+	if (v_MapEntityLump_Flatten)
+		DetourSetup(&v_MapEntityLump_Flatten, &Hk_MapEntityLump_Flatten, bAttach);
+	if (v_CM_FreeMap)
+		DetourSetup(&v_CM_FreeMap, &Hk_CM_FreeMap, bAttach);
+#ifndef DEDICATED
+	if (v_World_CreateStaticVBs)
+		DetourSetup(&v_World_CreateStaticVBs, &Hk_World_CreateStaticVBs, bAttach);
+	if (v_World_DestroyStaticVBs)
+		DetourSetup(&v_World_DestroyStaticVBs, &Hk_World_DestroyStaticVBs, bAttach);
+#endif // !DEDICATED
 }

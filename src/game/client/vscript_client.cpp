@@ -28,7 +28,10 @@
 #include "networksystem/listmanager.h"
 #include "networksystem/hostmanager.h"
 #include "networksystem/statsclient.h"
+#include "networksystem/hostmigration.h"
+#include "rtech/playlists/playlists.h"
 #include "steamsdk/steamplatform.h"
+#include "ebisusdk/EbisuSDK.h"
 
 #include "vscript/vscript.h"
 #include "vscript/languages/squirrel_re/include/sqvm.h"
@@ -720,7 +723,7 @@ static SQRESULT UIScript_GetServerListID(HSQUIRRELVM v)
 //-----------------------------------------------------------------------------
 // Purpose: refresh cached Steam Friends running Skyhook
 //-----------------------------------------------------------------------------
-static SQRESULT UIScript_RefreshSkyhookFriends(HSQUIRRELVM v)
+static SQRESULT UIScript_RefreshFriends(HSQUIRRELVM v)
 {
     AUTO_LOCK(g_ServerListManager.m_Mutex);
     if (!s_usingTestFriends)
@@ -739,14 +742,14 @@ static SQRESULT UIScript_RefreshSkyhookFriends(HSQUIRRELVM v)
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
-static SQRESULT UIScript_GetSkyhookFriendCount(HSQUIRRELVM v)
+static SQRESULT UIScript_GetFriendCount(HSQUIRRELVM v)
 {
     AUTO_LOCK(g_ServerListManager.m_Mutex);
     sq_pushinteger(v, static_cast<SQInteger>(s_uiFriends.size()));
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
-static SQRESULT UIScript_GetSkyhookFriendName(HSQUIRRELVM v)
+static SQRESULT UIScript_GetFriendName(HSQUIRRELVM v)
 {
     AUTO_LOCK(g_ServerListManager.m_Mutex);
     SQInteger idx = -1;
@@ -761,7 +764,22 @@ static SQRESULT UIScript_GetSkyhookFriendName(HSQUIRRELVM v)
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
-static SQRESULT UIScript_GetSkyhookFriendInServer(HSQUIRRELVM v)
+static SQRESULT UIScript_GetFriendSteamID(HSQUIRRELVM v)
+{
+    AUTO_LOCK(g_ServerListManager.m_Mutex);
+    SQInteger idx = -1;
+    sq_getinteger(v, 2, &idx);
+    if (idx < 0 || static_cast<size_t>(idx) >= s_uiFriends.size())
+    {
+        sq_pushstring(v, "", 0);
+        SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+    }
+    const std::string s = std::to_string(s_uiFriends[static_cast<size_t>(idx)].steamId);
+    sq_pushstring(v, s.c_str(), static_cast<SQInteger>(s.size()));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_GetFriendInServer(HSQUIRRELVM v)
 {
     AUTO_LOCK(g_ServerListManager.m_Mutex);
     SQInteger idx = -1;
@@ -771,7 +789,7 @@ static SQRESULT UIScript_GetSkyhookFriendInServer(HSQUIRRELVM v)
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
-static SQRESULT UIScript_GetSkyhookFriendCanJoin(HSQUIRRELVM v)
+static SQRESULT UIScript_GetFriendCanJoin(HSQUIRRELVM v)
 {
     AUTO_LOCK(g_ServerListManager.m_Mutex);
     SQInteger idx = -1;
@@ -781,7 +799,7 @@ static SQRESULT UIScript_GetSkyhookFriendCanJoin(HSQUIRRELVM v)
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
-static SQRESULT UIScript_GetSkyhookFriendServerName(HSQUIRRELVM v)
+static SQRESULT UIScript_GetFriendServerName(HSQUIRRELVM v)
 {
     AUTO_LOCK(g_ServerListManager.m_Mutex);
     SQInteger idx = -1;
@@ -796,7 +814,7 @@ static SQRESULT UIScript_GetSkyhookFriendServerName(HSQUIRRELVM v)
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
-static SQRESULT UIScript_GetSkyhookFriendMap(HSQUIRRELVM v)
+static SQRESULT UIScript_GetFriendMap(HSQUIRRELVM v)
 {
     AUTO_LOCK(g_ServerListManager.m_Mutex);
     SQInteger idx = -1;
@@ -811,7 +829,7 @@ static SQRESULT UIScript_GetSkyhookFriendMap(HSQUIRRELVM v)
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
-static SQRESULT UIScript_GetSkyhookFriendPlaylist(HSQUIRRELVM v)
+static SQRESULT UIScript_GetFriendPlaylist(HSQUIRRELVM v)
 {
     AUTO_LOCK(g_ServerListManager.m_Mutex);
     SQInteger idx = -1;
@@ -826,7 +844,7 @@ static SQRESULT UIScript_GetSkyhookFriendPlaylist(HSQUIRRELVM v)
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
-static SQRESULT UIScript_GetSkyhookFriendStatus(HSQUIRRELVM v)
+static SQRESULT UIScript_GetFriendStatus(HSQUIRRELVM v)
 {
     AUTO_LOCK(g_ServerListManager.m_Mutex);
     SQInteger idx = -1;
@@ -841,7 +859,7 @@ static SQRESULT UIScript_GetSkyhookFriendStatus(HSQUIRRELVM v)
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
-static SQRESULT UIScript_ConnectToSkyhookFriend(HSQUIRRELVM v)
+static SQRESULT UIScript_ConnectToFriend(HSQUIRRELVM v)
 {
     SteamPlatform::FriendInfo_t target;
     {
@@ -1383,12 +1401,33 @@ static SQRESULT UIScript_SteamParty_GetMemberLegend(HSQUIRRELVM v)
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
+static SQRESULT UIScript_SteamParty_GetMemberSkin(HSQUIRRELVM v)
+{
+    SQInteger idx = 0;
+    sq_getinteger(v, 2, &idx);
+    const auto p = SteamPlatform::GetPartyState();
+    if (idx >= 0 && static_cast<size_t>(idx) < p.members.size())
+        sq_pushstring(v, p.members[static_cast<size_t>(idx)].skin.c_str(), -1);
+    else
+        sq_pushstring(v, "", 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
 static SQRESULT UIScript_SteamParty_GetMemberReady(HSQUIRRELVM v)
 {
     SQInteger idx = 0;
     sq_getinteger(v, 2, &idx);
     const auto p = SteamPlatform::GetPartyState();
     sq_pushbool(v, idx >= 0 && static_cast<size_t>(idx) < p.members.size() && p.members[static_cast<size_t>(idx)].ready);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SteamParty_GetMemberInMatch(HSQUIRRELVM v)
+{
+    SQInteger idx = 0;
+    sq_getinteger(v, 2, &idx);
+    const auto p = SteamPlatform::GetPartyState();
+    sq_pushbool(v, idx >= 0 && static_cast<size_t>(idx) < p.members.size() && p.members[static_cast<size_t>(idx)].inMatch);
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
@@ -1401,12 +1440,76 @@ static SQRESULT UIScript_SteamParty_GetMemberLevel(HSQUIRRELVM v)
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
+static SQRESULT UIScript_SteamParty_GetMemberXP(HSQUIRRELVM v)
+{
+    SQInteger idx = 0;
+    sq_getinteger(v, 2, &idx);
+    const auto p = SteamPlatform::GetPartyState();
+    sq_pushinteger(v, (idx >= 0 && static_cast<size_t>(idx) < p.members.size()) ? p.members[static_cast<size_t>(idx)].xp : 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SteamParty_GetMemberKills(HSQUIRRELVM v)
+{
+    SQInteger idx = 0;
+    sq_getinteger(v, 2, &idx);
+    const auto p = SteamPlatform::GetPartyState();
+    sq_pushinteger(v, (idx >= 0 && static_cast<size_t>(idx) < p.members.size()) ? p.members[static_cast<size_t>(idx)].kills : 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SteamParty_GetMemberDeaths(HSQUIRRELVM v)
+{
+    SQInteger idx = 0;
+    sq_getinteger(v, 2, &idx);
+    const auto p = SteamPlatform::GetPartyState();
+    sq_pushinteger(v, (idx >= 0 && static_cast<size_t>(idx) < p.members.size()) ? p.members[static_cast<size_t>(idx)].deaths : 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SteamParty_GetMemberWins(HSQUIRRELVM v)
+{
+    SQInteger idx = 0;
+    sq_getinteger(v, 2, &idx);
+    const auto p = SteamPlatform::GetPartyState();
+    sq_pushinteger(v, (idx >= 0 && static_cast<size_t>(idx) < p.members.size()) ? p.members[static_cast<size_t>(idx)].wins : 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SteamParty_GetMemberDamage(HSQUIRRELVM v)
+{
+    SQInteger idx = 0;
+    sq_getinteger(v, 2, &idx);
+    const auto p = SteamPlatform::GetPartyState();
+    sq_pushinteger(v, (idx >= 0 && static_cast<size_t>(idx) < p.members.size()) ? p.members[static_cast<size_t>(idx)].damage : 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SteamParty_GetMemberMatches(HSQUIRRELVM v)
+{
+    SQInteger idx = 0;
+    sq_getinteger(v, 2, &idx);
+    const auto p = SteamPlatform::GetPartyState();
+    sq_pushinteger(v, (idx >= 0 && static_cast<size_t>(idx) < p.members.size()) ? p.members[static_cast<size_t>(idx)].matches : 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
 static SQRESULT UIScript_SteamParty_GetMemberIsLeader(HSQUIRRELVM v)
 {
     SQInteger idx = 0;
     sq_getinteger(v, 2, &idx);
     const auto p = SteamPlatform::GetPartyState();
     sq_pushbool(v, idx >= 0 && static_cast<size_t>(idx) < p.members.size() && p.members[static_cast<size_t>(idx)].isLeader);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SteamParty_SetLocalCosmetics(HSQUIRRELVM v)
+{
+    const SQChar* legend = "";
+    const SQChar* skin = "";
+    sq_getstring(v, 2, &legend);
+    sq_getstring(v, 3, &skin);
+    SteamPlatform::SetPartyMemberCosmetics(legend ? legend : "", skin ? skin : "");
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
@@ -1422,13 +1525,17 @@ static SQRESULT UIScript_SteamParty_SetLocalState(HSQUIRRELVM v)
     PlayerStatsProfile_t prof;
     const uint64_t myId = SteamPlatform::GetSteamID();
     const bool hasProf = (myId != 0 && g_StatsClient.GetCachedProfile(myId, prof));
+    if (hasProf)
+    {
+        SteamPlatform::SetPartyMemberStats(prof.level, prof.xp, prof.kills, prof.deaths, prof.wins, prof.damage, prof.matches);
+    }
     SteamPlatform::SetPartyMemberState(
         legend ? legend : "",
         skin ? skin : "",
         ready != 0,
-        hasProf ? prof.level : 1,
-        hasProf ? prof.kills : 0,
-        hasProf ? prof.wins : 0,
+        hasProf ? prof.level : -1,
+        hasProf ? prof.kills : -1,
+        hasProf ? prof.wins : -1,
         false);
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
@@ -1477,6 +1584,53 @@ static SQRESULT UIScript_SteamParty_OpenInviteDialog(HSQUIRRELVM v)
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
+static SQRESULT UIScript_SteamParty_InviteSteamID(HSQUIRRELVM v)
+{
+    const SQChar* rawId = "";
+    sq_getstring(v, 2, &rawId);
+    const uint64_t sid = (rawId && rawId[0]) ? std::strtoull(rawId, nullptr, 10) : 0;
+    sq_pushbool(v, sid != 0 && SteamPlatform::InviteFriendToParty(sid));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SteamParty_SetPrivacy(HSQUIRRELVM v)
+{
+    SQBool friendsOnly = true;
+    sq_getbool(v, 2, &friendsOnly);
+    SteamPlatform::SetPartyPrivacy(friendsOnly != 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_Steam_IsOverlayAvailable(HSQUIRRELVM v)
+{
+    sq_pushbool(v, SteamPlatform::IsInitialized() && SteamPlatform::IsOverlayEnabled());
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_Steam_GetServerTime(HSQUIRRELVM v)
+{
+    sq_pushinteger(v, static_cast<SQInteger>(SteamPlatform::GetServerRealTime()));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_Steam_OpenUserProfileOverlay(HSQUIRRELVM v)
+{
+    const SQChar* rawId = "";
+    sq_getstring(v, 2, &rawId);
+    const uint64_t sid = (rawId && rawId[0]) ? std::strtoull(rawId, nullptr, 10) : 0;
+    sq_pushbool(v, sid != 0 && SteamPlatform::OpenUserProfileOverlay(sid));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_Steam_OpenAddFriendOverlay(HSQUIRRELVM v)
+{
+    const SQChar* rawId = "";
+    sq_getstring(v, 2, &rawId);
+    const uint64_t sid = (rawId && rawId[0]) ? std::strtoull(rawId, nullptr, 10) : 0;
+    sq_pushbool(v, sid != 0 && SteamPlatform::OpenAddFriendOverlay(sid));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: Quick Match UI natives (auto-match + lowest-ping listen-host election)
 //-----------------------------------------------------------------------------
@@ -1486,13 +1640,39 @@ static SQRESULT UIScript_QuickMatch_Start(HSQUIRRELVM v)
     const SQChar* defaultMap = "";
     sq_getstring(v, 2, &playlist);
     sq_getstring(v, 3, &defaultMap);
-#ifdef CLIENT_DLL
-    constexpr bool kCanHost = false;
-#else
+
+    // Skyhook gamesdk.dll is a client + listen-server hybrid, so every UI client can be elected listen host.
     constexpr bool kCanHost = true;
-#endif
-    sq_pushbool(v, SteamPlatform::StartQuickMatch(playlist ? playlist : "survival",
-        defaultMap ? defaultMap : "mp_rr_desertlands_64k_x_64k", kCanHost, 8));
+
+    const char* pl = (playlist && playlist[0]) ? playlist : "survival";
+    int minPlayers = 1;
+    int maxPlayers = 60;
+    std::string playlistMap;
+    Playlists_GetQuickMatchRules(pl, minPlayers, maxPlayers, playlistMap);
+
+    // When Bot Fill is enabled, allow solo/small queues to launch and backfill remaining slots with AI bots.
+    if (qm_bot_fill.GetBool())
+        minPlayers = 1;
+
+    std::string targetMap = (defaultMap && defaultMap[0]) ? std::string(defaultMap) : playlistMap;
+    if (targetMap.empty())
+        targetMap = "mp_rr_desertlands_64k_x_64k";
+
+    sq_pushbool(v, SteamPlatform::StartQuickMatch(pl, targetMap, kCanHost, minPlayers, maxPlayers, 5));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_QuickMatch_GetBotFill(HSQUIRRELVM v)
+{
+    sq_pushbool(v, qm_bot_fill.GetBool());
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_QuickMatch_SetBotFill(HSQUIRRELVM v)
+{
+    SQBool enabled = SQTrue;
+    sq_getbool(v, 2, &enabled);
+    qm_bot_fill.SetValue(enabled ? 1 : 0);
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
@@ -1525,7 +1705,7 @@ static SQRESULT UIScript_QuickMatch_GetStage(HSQUIRRELVM v)
 //-----------------------------------------------------------------------------
 // Purpose: Extended Steam Friends party helpers
 //-----------------------------------------------------------------------------
-static SQRESULT UIScript_GetSkyhookFriendInParty(HSQUIRRELVM v)
+static SQRESULT UIScript_GetFriendInParty(HSQUIRRELVM v)
 {
     SQInteger idx = -1;
     sq_getinteger(v, 2, &idx);
@@ -1533,7 +1713,7 @@ static SQRESULT UIScript_GetSkyhookFriendInParty(HSQUIRRELVM v)
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
-static SQRESULT UIScript_GetSkyhookFriendCanJoinParty(HSQUIRRELVM v)
+static SQRESULT UIScript_GetFriendCanJoinParty(HSQUIRRELVM v)
 {
     SQInteger idx = -1;
     sq_getinteger(v, 2, &idx);
@@ -1553,7 +1733,7 @@ static SQRESULT UIScript_SkyhookStats_Refresh(HSQUIRRELVM v)
         {
             g_TaskQueue.Dispatch([prof]()
             {
-                SteamPlatform::SetPartyMemberState("", "", false, prof.level, prof.kills, prof.wins, false);
+                SteamPlatform::SetPartyMemberStats(prof.level, prof.xp, prof.kills, prof.deaths, prof.wins, prof.damage, prof.matches);
                 if (g_pUIScript)
                 {
                     if (HSCRIPT fn = g_pUIScript->FindFunction("UICodeCallback_OnStatsProfileUpdated", "void functionref()", nullptr))
@@ -1632,6 +1812,70 @@ static SQRESULT UIScript_SkyhookStats_GetMatches(HSQUIRRELVM v)
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
+static SQRESULT UIScript_SkyhookStats_GetRankedRP(HSQUIRRELVM v)
+{
+    PlayerStatsProfile_t p;
+    const uint64_t sid = SteamPlatform::GetSteamID();
+    sq_pushinteger(v, (sid != 0 && g_StatsClient.GetCachedProfile(sid, p)) ? p.rankedRP : 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SkyhookStats_GetRankedRPPeak(HSQUIRRELVM v)
+{
+    PlayerStatsProfile_t p;
+    const uint64_t sid = SteamPlatform::GetSteamID();
+    sq_pushinteger(v, (sid != 0 && g_StatsClient.GetCachedProfile(sid, p)) ? p.rankedRPPeak : 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SkyhookStats_GetRankedMatches(HSQUIRRELVM v)
+{
+    PlayerStatsProfile_t p;
+    const uint64_t sid = SteamPlatform::GetSteamID();
+    sq_pushinteger(v, (sid != 0 && g_StatsClient.GetCachedProfile(sid, p)) ? p.rankedMatches : 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SkyhookStats_GetRankedWins(HSQUIRRELVM v)
+{
+    PlayerStatsProfile_t p;
+    const uint64_t sid = SteamPlatform::GetSteamID();
+    sq_pushinteger(v, (sid != 0 && g_StatsClient.GetCachedProfile(sid, p)) ? p.rankedWins : 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SkyhookStats_GetRankedKills(HSQUIRRELVM v)
+{
+    PlayerStatsProfile_t p;
+    const uint64_t sid = SteamPlatform::GetSteamID();
+    sq_pushinteger(v, (sid != 0 && g_StatsClient.GetCachedProfile(sid, p)) ? p.rankedKills : 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SkyhookStats_GetRankedDeaths(HSQUIRRELVM v)
+{
+    PlayerStatsProfile_t p;
+    const uint64_t sid = SteamPlatform::GetSteamID();
+    sq_pushinteger(v, (sid != 0 && g_StatsClient.GetCachedProfile(sid, p)) ? p.rankedDeaths : 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SkyhookStats_GetRankedDamage(HSQUIRRELVM v)
+{
+    PlayerStatsProfile_t p;
+    const uint64_t sid = SteamPlatform::GetSteamID();
+    sq_pushinteger(v, (sid != 0 && g_StatsClient.GetCachedProfile(sid, p)) ? p.rankedDamage : 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SkyhookStats_GetRankedLadderPos(HSQUIRRELVM v)
+{
+    PlayerStatsProfile_t p;
+    const uint64_t sid = SteamPlatform::GetSteamID();
+    sq_pushinteger(v, (sid != 0 && g_StatsClient.GetCachedProfile(sid, p)) ? p.rankedLadderPos : 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
 static SQRESULT UIScript_SkyhookStats_GetLoadoutJson(HSQUIRRELVM v)
 {
     const uint64_t sid = SteamPlatform::GetSteamID();
@@ -1679,6 +1923,46 @@ static SQRESULT ClientScript_SkyhookStats_GetLocalSteamID(HSQUIRRELVM v)
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
+static SQRESULT ClientScript_SkyhookMigration_NotifyUserLeaveMatch(HSQUIRRELVM v)
+{
+    g_HostMigration.OnUserRequestedDisconnect();
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ClientScript_SkyhookMigration_IsMigrating(HSQUIRRELVM v)
+{
+    sq_pushbool(v, g_HostMigration.IsMigrating());
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ClientScript_GetLocalSteamID(HSQUIRRELVM v) { return ClientScript_SkyhookStats_GetLocalSteamID(v); }
+static SQRESULT ClientScript_SteamParty_IsInParty(HSQUIRRELVM v) { return UIScript_SteamParty_IsInParty(v); }
+static SQRESULT ClientScript_SteamParty_GetMemberCount(HSQUIRRELVM v) { return UIScript_SteamParty_GetMemberCount(v); }
+static SQRESULT ClientScript_SteamParty_GetMemberName(HSQUIRRELVM v) { return UIScript_SteamParty_GetMemberName(v); }
+static SQRESULT ClientScript_SteamParty_GetMemberSteamID(HSQUIRRELVM v) { return UIScript_SteamParty_GetMemberSteamID(v); }
+static SQRESULT ClientScript_SteamParty_GetMemberLegend(HSQUIRRELVM v) { return UIScript_SteamParty_GetMemberLegend(v); }
+static SQRESULT ClientScript_SteamParty_GetMemberSkin(HSQUIRRELVM v) { return UIScript_SteamParty_GetMemberSkin(v); }
+static SQRESULT ClientScript_SteamParty_GetMemberReady(HSQUIRRELVM v) { return UIScript_SteamParty_GetMemberReady(v); }
+static SQRESULT ClientScript_SteamParty_GetMemberInMatch(HSQUIRRELVM v) { return UIScript_SteamParty_GetMemberInMatch(v); }
+static SQRESULT ClientScript_SteamParty_GetMemberLevel(HSQUIRRELVM v) { return UIScript_SteamParty_GetMemberLevel(v); }
+static SQRESULT ClientScript_SteamParty_GetMemberXP(HSQUIRRELVM v) { return UIScript_SteamParty_GetMemberXP(v); }
+static SQRESULT ClientScript_SteamParty_GetMemberIsLeader(HSQUIRRELVM v) { return UIScript_SteamParty_GetMemberIsLeader(v); }
+static SQRESULT ClientScript_SteamParty_SetLocalCosmetics(HSQUIRRELVM v) { return UIScript_SteamParty_SetLocalCosmetics(v); }
+static SQRESULT ClientScript_SteamParty_InviteSteamID(HSQUIRRELVM v) { return UIScript_SteamParty_InviteSteamID(v); }
+static SQRESULT ClientScript_Steam_OpenUserProfileOverlay(HSQUIRRELVM v) { return UIScript_Steam_OpenUserProfileOverlay(v); }
+
+static SQRESULT UIScript_SkyhookMigration_NotifyUserLeaveMatch(HSQUIRRELVM v)
+{
+    g_HostMigration.OnUserRequestedDisconnect();
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SkyhookMigration_IsMigrating(HSQUIRRELVM v)
+{
+    sq_pushbool(v, g_HostMigration.IsMigrating());
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
 //---------------------------------------------------------------------------------
 // Purpose: registers script functions in CLIENT context
 // Input  : *s - 
@@ -1711,6 +1995,25 @@ void Script_RegisterCoreClientFunctions(CSquirrelVM* s)
     DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, GetServerID, "Gets the ID of the most recent server", "string", "", false);
     DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, SkyhookStats_RecordLastMatchJson, "Records the local player's last-match summary JSON on the client for PostGameMenu", "void", "string jsonBody", false);
     DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, SkyhookStats_GetLocalSteamID, "Gets the local player's 17-digit SteamID64", "string", "", false);
+    DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, SkyhookMigration_NotifyUserLeaveMatch, "Marks an intentional user disconnect so client-side host migration does not trigger", "void", "", false);
+    DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, SkyhookMigration_IsMigrating, "Returns true while zero-reload live host migration is in progress", "bool", "", false);
+
+    // Steam Pre-Game Party bindings for Client VM (3D lobby teammate models & live cosmetic sync)
+    DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, GetLocalSteamID, "Gets the local player's SteamID64 string (empty if offline)", "string", "", false);
+    DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, SteamParty_IsInParty, "Returns whether the local client is currently in a Steam party", "bool", "", false);
+    DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberCount, "Gets the number of members in the active Steam party", "int", "", false);
+    DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberName, "Gets the persona name of the Steam party member at index", "string", "int index", false);
+    DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberSteamID, "Gets the SteamID64 of the Steam party member at index", "string", "int index", false);
+    DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberLegend, "Gets the selected Legend GUID or ref of the Steam party member at index", "string", "int index", false);
+    DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberSkin, "Gets the selected Skin GUID or ref of the Steam party member at index", "string", "int index", false);
+    DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberReady, "Gets whether the Steam party member at index is ready", "bool", "int index", false);
+    DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberInMatch, "Gets whether the Steam party member at index is in a match", "bool", "int index", false);
+    DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberLevel, "Gets the D1 account level of the Steam party member at index", "int", "int index", false);
+    DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberXP, "Gets the D1 account XP of the Steam party member at index", "int", "int index", false);
+    DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberIsLeader, "Returns whether the Steam party member at index is party leader", "bool", "int index", false);
+    DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, SteamParty_SetLocalCosmetics, "Broadcasts local player Legend and Skin GUIDs to the Steam party without changing ready state", "void", "string legend, string skin", false);
+    DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, SteamParty_InviteSteamID, "Invites a Steam user by SteamID64 string to the active Steam party", "bool", "string steamId", false);
+    DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, Steam_OpenUserProfileOverlay, "Opens the Steam Overlay profile for the given SteamID64", "bool", "string steamId", false);
 }
 
 //---------------------------------------------------------------------------------
@@ -1744,16 +2047,17 @@ void Script_RegisterUIFunctions(CSquirrelVM* s)
     DEFINE_UI_SCRIPTFUNC_NAMED(s, GetServerFriendNames, "Gets a comma-separated list of Steam friends playing on the server at the specified index", "string", "int index", false);
 
     // Steam Friends discovery & 1-click join
-    DEFINE_UI_SCRIPTFUNC_NAMED(s, RefreshSkyhookFriends, "Refreshes online Steam friends running Skyhook and returns the count", "int", "", false);
-    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetSkyhookFriendCount, "Gets the cached count of online Steam friends running Skyhook", "int", "", false);
-    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetSkyhookFriendName, "Gets the persona name of the Steam friend at index", "string", "int index", false);
-    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetSkyhookFriendInServer, "Returns true if the Steam friend at index is currently in a match server", "bool", "int index", false);
-    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetSkyhookFriendCanJoin, "Returns true if the Steam friend at index is in a joinable match", "bool", "int index", false);
-    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetSkyhookFriendServerName, "Gets the server name the Steam friend at index is playing on", "string", "int index", false);
-    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetSkyhookFriendMap, "Gets the map the Steam friend at index is on", "string", "int index", false);
-    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetSkyhookFriendPlaylist, "Gets the playlist the Steam friend at index is playing", "string", "int index", false);
-    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetSkyhookFriendStatus, "Gets the status text of the Steam friend at index", "string", "int index", false);
-    DEFINE_UI_SCRIPTFUNC_NAMED(s, ConnectToSkyhookFriend, "Joins the match server the Steam friend at index is playing on", "void", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, RefreshFriends, "Refreshes online Steam friends and returns the count", "int", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetFriendCount, "Gets the cached count of online Steam friends", "int", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetFriendName, "Gets the persona name of the Steam friend at index", "string", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetFriendSteamID, "Gets the SteamID64 string of the Steam friend at index", "string", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetFriendInServer, "Returns true if the Steam friend at index is currently in a match server", "bool", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetFriendCanJoin, "Returns true if the Steam friend at index is in a joinable match", "bool", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetFriendServerName, "Gets the server name the Steam friend at index is playing on", "string", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetFriendMap, "Gets the map the Steam friend at index is on", "string", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetFriendPlaylist, "Gets the playlist the Steam friend at index is playing", "string", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetFriendStatus, "Gets the status text of the Steam friend at index", "string", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, ConnectToFriend, "Joins the match server or party the Steam friend at index is in", "void", "int index", false);
 
     DEFINE_UI_SCRIPTFUNC_NAMED(s, GetServerID, "Gets the ID of the most recent server", "string", "", false);
 
@@ -1787,16 +2091,31 @@ void Script_RegisterUIFunctions(CSquirrelVM* s)
     DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberCount, "Gets the number of members in the active Steam party", "int", "", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberName, "Gets the persona name of the Steam party member at index", "string", "int index", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberSteamID, "Gets the SteamID64 of the Steam party member at index", "string", "int index", false);
-    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberLegend, "Gets the selected Legend ref of the Steam party member at index", "string", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberLegend, "Gets the selected Legend ref or GUID of the Steam party member at index", "string", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberSkin, "Gets the selected Skin ref or GUID of the Steam party member at index", "string", "int index", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberReady, "Gets whether the Steam party member at index is ready", "bool", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberInMatch, "Gets whether the Steam party member at index is in a match", "bool", "int index", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberLevel, "Gets the D1 account level of the Steam party member at index", "int", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberXP, "Gets the D1 account XP of the Steam party member at index", "int", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberKills, "Gets the D1 career kills of the Steam party member at index", "int", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberDeaths, "Gets the D1 career deaths of the Steam party member at index", "int", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberWins, "Gets the D1 career wins of the Steam party member at index", "int", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberDamage, "Gets the D1 career damage of the Steam party member at index", "int", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberMatches, "Gets the D1 career matches played of the Steam party member at index", "int", "int index", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberIsLeader, "Returns whether the Steam party member at index is party leader", "bool", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_SetLocalCosmetics, "Broadcasts local player Legend and Skin GUIDs to the Steam party without changing ready state", "void", "string legend, string skin", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_SetLocalState, "Broadcasts local player Legend, skin, and ready state to the Steam party", "void", "string legend, string skin, bool ready", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_SetPlaylist, "Sets the party target playlist and map (leader only)", "void", "string playlist, string map", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_GetPlaylist, "Gets the party leader's selected playlist", "string", "", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_SendChat, "Sends a text chat message to the active Steam party lobby", "bool", "string message", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_InviteFriend, "Invites the cached Skyhook friend at index into the Steam party", "bool", "int index", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_OpenInviteDialog, "Opens the Steam Friends invite overlay for the pre-game party", "bool", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_InviteSteamID, "Invites a Steam user by SteamID64 string to the active Steam party", "bool", "string steamId", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_SetPrivacy, "Sets Steam pre-game party privacy (true = friends-only, false = public)", "void", "bool friendsOnly", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, Steam_IsOverlayAvailable, "Returns whether the Steam Overlay is initialized and enabled", "bool", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, Steam_GetServerTime, "Returns globally synced Steam UTC Unix timestamp in seconds for map rotations", "int", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, Steam_OpenUserProfileOverlay, "Opens the Steam Overlay profile for the given SteamID64", "bool", "string steamId", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, Steam_OpenAddFriendOverlay, "Opens the Steam Overlay add-friend prompt for the given SteamID64", "bool", "string steamId", false);
 
     // Quick Match with Lowest-Ping Listen-Host Election
     DEFINE_UI_SCRIPTFUNC_NAMED(s, QuickMatch_Start, "Starts Steam Quick Match for playlist/map with lowest-ping listen-host election", "bool", "string playlist, string defaultMap", false);
@@ -1804,10 +2123,12 @@ void Script_RegisterUIFunctions(CSquirrelVM* s)
     DEFINE_UI_SCRIPTFUNC_NAMED(s, QuickMatch_IsActive, "Returns whether Steam Quick Match is currently searching or queuing", "bool", "", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, QuickMatch_GetStatus, "Gets the current human-readable Steam Quick Match status text", "string", "", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, QuickMatch_GetStage, "Gets the current Quick Match stage ('idle', 'searching', 'queuing', 'electing', 'hosting', 'connecting')", "string", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, QuickMatch_GetBotFill, "Returns whether Quick Match Bot Fill is enabled", "bool", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, QuickMatch_SetBotFill, "Enables or disables Quick Match Bot Fill when not enough humans are in queue", "void", "bool enabled", false);
 
     // Extended Steam Friends Party Helpers
-    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetSkyhookFriendInParty, "Returns true if the cached Steam friend at index is in a Skyhook pre-game party", "bool", "int index", false);
-    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetSkyhookFriendCanJoinParty, "Returns true if the cached Steam friend at index has an open party slot", "bool", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetFriendInParty, "Returns true if the cached Steam friend at index is in a pre-game party", "bool", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetFriendCanJoinParty, "Returns true if the cached Steam friend at index has an open party slot", "bool", "int index", false);
 
     // Cloudflare D1 Stats & Loadout Persistence
     DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_Refresh, "Asynchronously refreshes the local player's D1 career stats & loadout", "void", "", false);
@@ -1819,8 +2140,18 @@ void Script_RegisterUIFunctions(CSquirrelVM* s)
     DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_GetWins, "Gets the local player's D1 career wins", "int", "", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_GetDamage, "Gets the local player's D1 career damage", "int", "", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_GetMatches, "Gets the local player's D1 career matches played", "int", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_GetRankedRP, "Gets the local player's D1 current Ranked RP", "int", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_GetRankedRPPeak, "Gets the local player's D1 peak Ranked RP", "int", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_GetRankedMatches, "Gets the local player's D1 Ranked matches played", "int", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_GetRankedWins, "Gets the local player's D1 Ranked wins", "int", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_GetRankedKills, "Gets the local player's D1 Ranked kills", "int", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_GetRankedDeaths, "Gets the local player's D1 Ranked deaths", "int", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_GetRankedDamage, "Gets the local player's D1 Ranked damage", "int", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_GetRankedLadderPos, "Gets the local player's D1 global Ranked ladder position", "int", "", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_GetLoadoutJson, "Gets the local player's persisted cosmetic loadout JSON", "string", "", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_SaveLoadoutJson, "Saves the local player's cosmetic loadout JSON locally and to D1 when authorized", "bool", "string json", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookMigration_NotifyUserLeaveMatch, "Marks an intentional user disconnect so client-side host migration does not trigger", "void", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookMigration_IsMigrating, "Returns true while zero-reload live host migration is in progress", "bool", "", false);
 
     // NOTE: plugin functions must always come after SDK functions!
     for (auto& callback : !PluginSystem()->GetRegisterUIScriptFuncsCallbacks())

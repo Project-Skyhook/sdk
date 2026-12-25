@@ -212,7 +212,13 @@ public:
 	int            GetTeamNum(void) const { return m_iTeamNum; }
 	inline int     GetBleedoutState(void) const { return m_bleedoutState; }
 	inline bool    IsDowned(void) const { return m_bleedoutState != 0; }
-	inline bool    IsSkydiving(void) const { return m_skydiveIsDiving; }
+	inline bool    IsSkydiving(void) const { return (m_freefallState != 0) || m_skydiveIsDiving; }
+	inline bool    IsSkydiveFollowing(void) const { return m_skydiveFollowing; }
+	inline float   GetSkydiveSpeed(void) const { return m_skydiveSpeed; }
+	inline bool    IsSprinting(void) const { return m_fIsSprinting; }
+	inline int     GetDuckState(void) const { return m_duckState; }
+	inline bool    IsWallClimbing(void) const { return m_wallClimbSetUp || m_wallHanging; }
+	inline bool    IsSlideLongJumpAllowed(void) const { return m_slideLongJumpAllowed; }
 	inline int     GetButtons(void) const { return m_nButtons; }
 	inline const CUserCmd& GetLastUserCommand(void) const { return m_LastCmd; }
 	const EHANDLE& GetThirdPersonEnt() const { return m_hThirdPersonEnt; }

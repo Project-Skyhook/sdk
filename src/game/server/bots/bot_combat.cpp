@@ -1,7 +1,8 @@
 //=============================================================================//
 //
 // Purpose: AutoPlayer Target Tracker, Polar Aim-Offset Controller, Hit-Gate,
-//          Suppressive Fire, Weapon Brackets, and Apex Evasive Maneuvers
+//          3D Cover & Peeking System, Ballistic Lead, Suppressive Fire,
+//          Weapon Brackets, and Apex Evasive Maneuvers
 //
 //=============================================================================//
 #include "core/stdafx.h"
@@ -17,6 +18,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <algorithm>
 
 // AutoPlayer Aim & Polar Miss-Arc ConVars
 ConVar autoplayer_aim_offset_distance("autoplayer_aim_offset_distance", "29.52757263", FCVAR_RELEASE,
@@ -41,37 +43,51 @@ ConVar autoplayer_aimspeed("autoplayer_aimspeed", "-1.0", FCVAR_RELEASE,
 	"Optional override for AutoPlayer aim speed (deg/s when > 0; -1 uses difficulty curve).");
 
 // AutoPlayer Target Acquisition & Hit-Probability ConVars
-ConVar autoplayer_bot_target_acquisition_time("autoplayer_bot_target_acquisition_time", "2.0", FCVAR_RELEASE,
+ConVar autoplayer_bot_target_acquisition_time("autoplayer_bot_target_acquisition_time", "1.8", FCVAR_RELEASE,
 	"Seconds to ramp from initial target acquisition accuracy to locked-on accuracy.");
-ConVar autoplayer_bot_target_acquisition_accuracy("autoplayer_bot_target_acquisition_accuracy", "10.0", FCVAR_RELEASE,
+ConVar autoplayer_bot_target_acquisition_accuracy("autoplayer_bot_target_acquisition_accuracy", "12.0", FCVAR_RELEASE,
 	"Base hit chance (%) while initially acquiring a newly spotted target.");
-ConVar autoplayer_bot_target_acquired_stationary_accuracy("autoplayer_bot_target_acquired_stationary_accuracy", "20.0", FCVAR_RELEASE,
+ConVar autoplayer_bot_target_acquired_stationary_accuracy("autoplayer_bot_target_acquired_stationary_accuracy", "24.0", FCVAR_RELEASE,
 	"Base hit chance (%) against a stationary target once acquired.");
-ConVar autoplayer_bot_target_acquired_moving_accuracy("autoplayer_bot_target_acquired_moving_accuracy", "15.0", FCVAR_RELEASE,
+ConVar autoplayer_bot_target_acquired_moving_accuracy("autoplayer_bot_target_acquired_moving_accuracy", "17.0", FCVAR_RELEASE,
 	"Base hit chance (%) against a moving target once acquired.");
-ConVar autoplayer_bot_target_acquired_reacquisition_accuracy("autoplayer_bot_target_acquired_reacquisition_accuracy", "10.0", FCVAR_RELEASE,
+ConVar autoplayer_bot_target_acquired_reacquisition_accuracy("autoplayer_bot_target_acquired_reacquisition_accuracy", "11.0", FCVAR_RELEASE,
 	"Base hit chance (%) briefly after a target sharply changes velocity.");
 
-// AutoPlayer Combat Tactics, Suppressive Fire, and Pacing ConVars
+// AutoPlayer Combat Tactics, Cover/Peeking & Suppressive Fire ConVars (retail r5-270)
 ConVar autoplayer_suppressive_fire_mode("autoplayer_suppressive_fire_mode", "1", FCVAR_RELEASE,
 	"Enable suppressive fire bursts on targets that recently broke line of sight.");
-ConVar autoplayer_suppressive_fire_time_threshold("autoplayer_suppressive_fire_time_threshold", "3.0", FCVAR_RELEASE,
+ConVar autoplayer_suppressive_fire_time_threshold("autoplayer_suppressive_fire_time_threshold", "2.6", FCVAR_RELEASE,
 	"Seconds to suppress a target's last-seen angle before resuming chase.");
-ConVar autoplayer_suppressive_fire_timeout("autoplayer_suppressive_fire_timeout", "8.0", FCVAR_RELEASE,
+ConVar autoplayer_suppressive_fire_timeout("autoplayer_suppressive_fire_timeout", "6.5", FCVAR_RELEASE,
 	"Max seconds to spend in suppressive fire during one engagement.");
-ConVar autoplayer_target_chase_duration("autoplayer_target_chase_duration", "6.0", FCVAR_RELEASE,
+ConVar autoplayer_target_chase_duration("autoplayer_target_chase_duration", "7.0", FCVAR_RELEASE,
 	"Seconds to remember and pursue a recently occluded enemy target.");
-ConVar autoplayer_min_strafe_press_time("autoplayer_min_strafe_press_time", "0.28", FCVAR_RELEASE,
+ConVar autoplayer_min_strafe_press_time("autoplayer_min_strafe_press_time", "0.26", FCVAR_RELEASE,
 	"Minimum strafe leg duration in seconds during combat.");
-ConVar autoplayer_max_strafe_press_time("autoplayer_max_strafe_press_time", "0.95", FCVAR_RELEASE,
+ConVar autoplayer_max_strafe_press_time("autoplayer_max_strafe_press_time", "0.88", FCVAR_RELEASE,
 	"Maximum strafe leg duration in seconds during combat.");
 ConVar autoplayer_use_cover_system("autoplayer_use_cover_system", "1", FCVAR_RELEASE,
-	"Allow bots to seek nearby geometry cover when shields crack or while reloading under fire.");
+	"Allow bots to seek nearby geometry cover when fighting, reloading, or shields crack.");
+ConVar autoplayer_use_peeking_system("autoplayer_use_peeking_system", "1", FCVAR_RELEASE,
+	"Enable retail AutoPlayer cover-peek combat cycling (peek out -> fire -> dip to cover -> switch angle).");
+ConVar autoplayer_cover_refresh_time("autoplayer_cover_refresh_time", "4.5", FCVAR_RELEASE,
+	"Seconds before re-evaluating cover position during a mid/long-range firefight.");
+ConVar autoplayer_peeking_time_before_seeking_cover_min("autoplayer_peeking_time_before_seeking_cover_min", "1.2", FCVAR_RELEASE,
+	"Minimum seconds to peek out and shoot before dipping behind cover.");
+ConVar autoplayer_peeking_time_before_seeking_cover_max("autoplayer_peeking_time_before_seeking_cover_max", "2.5", FCVAR_RELEASE,
+	"Maximum seconds to peek out and shoot before dipping behind cover.");
+ConVar autoplayer_peeking_time_before_switching_cover_min("autoplayer_peeking_time_before_switching_cover_min", "4.5", FCVAR_RELEASE,
+	"Minimum seconds before switching to a fresh cover position while peeking.");
+ConVar autoplayer_peeking_time_before_switching_cover_max("autoplayer_peeking_time_before_switching_cover_max", "8.0", FCVAR_RELEASE,
+	"Maximum seconds before switching to a fresh cover position while peeking.");
+ConVar autoplayer_peek_for_lost_enemy_target_probability("autoplayer_peek_for_lost_enemy_target_probability", "0.65", FCVAR_RELEASE,
+	"Probability that the bot will peek around cover for a recently lost enemy before pushing.");
 ConVar autoplayer_ignore_downed_players("autoplayer_ignore_downed_players", "0", FCVAR_RELEASE,
 	"When 1, bots ignore downed enemies instead of finishing them.");
 ConVar autoplayer_no_bot_combat_length("autoplayer_no_bot_combat_length", "-1.0", FCVAR_RELEASE,
 	"Seconds after landing before bots engage other bots (-1 = disabled).");
-ConVar autoplayer_bot_on_bot_difficulty("autoplayer_bot_on_bot_difficulty", "0.55", FCVAR_RELEASE,
+ConVar autoplayer_bot_on_bot_difficulty("autoplayer_bot_on_bot_difficulty", "0.60", FCVAR_RELEASE,
 	"Difficulty multiplier applied during bot-vs-bot firefights.", true, 0.05f, true, 1.0f);
 
 namespace SkyhookBots
@@ -82,9 +98,8 @@ namespace SkyhookBots
 		constexpr float kHalfPi = 1.57079632679489661923f;
 		constexpr float kTwoPi = 6.28318530717958647692f;
 		constexpr float kDegToRad = kPi / 180.0f;
-		constexpr float kMaxAwarenessRange = 4600.0f; // ~117m
+		constexpr float kMaxAwarenessRange = 6400.0f; // ~162m BR mid/long sightlines
 
-		// Authoritative server CGlobalEntityList lookup (48-byte CEntInfo)
 		CWeaponX* LookupServerWeapon(const EHANDLE& handle)
 		{
 			if (!g_serverEntityList || !handle.IsValid())
@@ -100,7 +115,6 @@ namespace SkyhookBots
 			const char* wName = pWeapon->GetWeaponName();
 			if (wName && wName[0])
 				return wName;
-			// Fallback: CBaseEntity::m_iClassname at offset 0x78
 			const char* cls = *reinterpret_cast<const char* const*>(
 				reinterpret_cast<const uint8_t*>(pWeapon) + 0x78);
 			return (cls && cls[0]) ? cls : "";
@@ -113,10 +127,28 @@ namespace SkyhookBots
 			return (V_stristr(name, "melee") != nullptr) ||
 				(V_stristr(name, "ability") != nullptr) ||
 				(V_stristr(name, "consumable") != nullptr) ||
-				(V_stristr(name, "holster") != nullptr);
+				(V_stristr(name, "holster") != nullptr) ||
+				(V_stristr(name, "throwingknife") != nullptr && false); // Throwing knife IS ranged
 		}
 
-		// Build orthonormal Right & Up vectors perpendicular to LOS direction
+		bool SnapPointToGround(const Vector3D& pt, Vector3D& outGrounded)
+		{
+			if (!g_pEngineTraceServer)
+			{
+				outGrounded = pt;
+				return true;
+			}
+			const Vector3D top(pt.x, pt.y, pt.z + 64.0f);
+			const Vector3D bot(pt.x, pt.y, pt.z - 160.0f);
+			Ray_t ray(top, bot);
+			trace_t tr{};
+			g_pEngineTraceServer->TraceRay(ray, TRACE_MASK_PLAYERSOLID_BRUSHONLY, &tr);
+			if (tr.fraction >= 0.99f || tr.startsolid)
+				return false;
+			outGrounded = Vector3D(pt.x, pt.y, top.z + (bot.z - top.z) * tr.fraction);
+			return true;
+		}
+
 		void BuildAimBasis(const Vector3D& dir, Vector3D& outRight, Vector3D& outUp)
 		{
 			Vector3D fwd = dir;
@@ -143,26 +175,23 @@ namespace SkyhookBots
 				outRight.x * fwd.y - outRight.y * fwd.x);
 		}
 
-		// Compute retail AutoPlayer hit probability & roll hit/miss gate
 		bool EvaluateShouldHit(BotState_t& state, const CPlayer* pTarget, const BotDifficultyProfile_t& diff,
 			float dist, float maxRange, float curTime)
 		{
 			BotAimState_t& aim = state.aim;
 
-			// Detect sharp target velocity change -> trigger brief reacquisition window
 			const Vector3D curVel = pTarget->GetAbsVelocity();
 			const float velDelta = (curVel - aim.prevTargetVel).Length();
 			aim.prevTargetVel = curVel;
 			if (velDelta > 135.0f)
 			{
-				aim.reacquireUntilTime = curTime + 0.45f;
+				aim.reacquireUntilTime = curTime + 0.42f;
 			}
 
 			if (curTime < aim.nextHitRollTime)
 				return aim.shouldHit;
 
-			// Re-roll every ~0.18-0.28s so bursts hit/miss in organic streaks
-			aim.nextHitRollTime = curTime + state.NextRandRange(0.18f, 0.28f);
+			aim.nextHitRollTime = curTime + state.NextRandRange(0.16f, 0.26f);
 
 			const float acqTime = (std::max)(0.1f, autoplayer_bot_target_acquisition_time.GetFloat());
 			const float elapsed = Clamp(curTime - state.targetAcquiredTime, 0.0f, acqTime);
@@ -179,32 +208,27 @@ namespace SkyhookBots
 			if (curTime < aim.reacquireUntilTime)
 				acquiredPct = (std::min)(acquiredPct, reacqPct);
 
-			// Blend acquisition -> acquired accuracy
 			float hitProb = (acqPct + (acquiredPct - acqPct) * acqAlpha) * 0.01f;
 
-			// Scale by bot difficulty and bot-vs-bot multiplier
 			float skillMult = diff.hitChanceScale;
 			if (pTarget->IsBot())
 				skillMult *= Clamp(autoplayer_bot_on_bot_difficulty.GetFloat() * 1.65f, 0.4f, 1.5f);
 
 			hitProb *= skillMult;
 
-			// Retail far-distance accuracy falloff
 			const float farFactor = Clamp(autoplayer_aim_far_factor.GetFloat(), 0.0f, 0.95f);
 			const float distNorm = Clamp(dist / (std::max)(400.0f, maxRange), 0.0f, 1.0f);
 			const float distScale = 1.0f - farFactor * distNorm * (1.0f - diff.difficulty * 0.65f);
-			hitProb *= Clamp(distScale, 0.20f, 1.0f);
+			hitProb *= Clamp(distScale, 0.22f, 1.0f);
 
-			// Close-range point-blank reliability boost
 			if (dist < 260.0f)
-				hitProb = (std::max)(hitProb, 0.55f + 0.35f * diff.difficulty);
+				hitProb = (std::max)(hitProb, 0.58f + 0.34f * diff.difficulty);
 
-			hitProb = Clamp(hitProb, 0.06f, 0.92f);
+			hitProb = Clamp(hitProb, 0.07f, 0.93f);
 			aim.shouldHit = (state.NextRand01() < hitProb);
 			return aim.shouldHit;
 		}
 
-		// Retail AutoPlayer 2D Polar Aim-Offset walk with overhead bounce & approach/backoff
 		Vector3D ComputePolarMissOffset(BotState_t& state, const Vector3D& aimDir,
 			const BotDifficultyProfile_t& diff, float dist, float maxRange, float curTime)
 		{
@@ -235,10 +259,8 @@ namespace SkyhookBots
 			{
 				aim.nextOffsetStepTime = curTime + 0.08f;
 
-				// Lateral random walk around arc
 				float angle = aim.polarAngleRad + state.NextRandRange(-latStepRad, latStepRad);
 
-				// Retail overhead bounce: push aim away from +90 deg directly above head
 				const float deltaFromOverhead = angle - kHalfPi;
 				const float bounceWidth = (std::max)(0.05f, autoplayer_aim_overhead_bounce_width.GetFloat());
 				const float bounceStr = autoplayer_aim_overhead_bounce_strength.GetFloat();
@@ -252,19 +274,18 @@ namespace SkyhookBots
 				while (angle < -kPi) angle += kTwoPi;
 				aim.polarAngleRad = angle;
 
-				// Retail approach/backoff radial walk between innerRadius and outerRadius
 				const float span = (std::max)(1.0f, outerRadius - innerRadius);
 				const float normR = Clamp((aim.polarRadius - innerRadius) / span, 0.0f, 1.0f);
 				const float approachStep = span * Clamp(autoplayer_aim_approach_factor.GetFloat(), 0.02f, 1.0f);
 				const float backoffStep = approachStep * Clamp(autoplayer_aim_backoff_factor.GetFloat(), 0.02f, 1.0f);
 
-				// Bias inward as we approach outer edge, allow slight backoff near inner edge
 				const float inwardWeight = 0.5f + 0.5f * normR;
 				const float minDelta = -approachStep * inwardWeight;
 				const float maxDelta = backoffStep * (1.0f - inwardWeight);
 				aim.polarRadius = Clamp(aim.polarRadius + state.NextRandRange(minDelta, maxDelta), innerRadius, outerRadius);
 			}
 
+			aim.lastAimRadius = aim.polarRadius;
 			Vector3D right{}, up{};
 			BuildAimBasis(aimDir, right, up);
 			return right * (cosf(aim.polarAngleRad) * aim.polarRadius) +
@@ -279,6 +300,7 @@ namespace SkyhookBots
 		r.optimalDist = 760.0f;
 		r.maxDist = 2800.0f;
 		r.projectileSpeed = 26000.0f;
+		r.gravityScale = 0.75f;
 		r.semiAuto = false;
 		r.prefersADS = true;
 		r.overheatNoClip = false;
@@ -292,6 +314,7 @@ namespace SkyhookBots
 			r.optimalDist = 580.0f;
 			r.maxDist = 2100.0f;
 			r.projectileSpeed = 19500.0f;
+			r.gravityScale = 0.0f;
 			r.overheatNoClip = true;
 			return r;
 		}
@@ -301,10 +324,11 @@ namespace SkyhookBots
 			V_stristr(weaponName, "peacekeeper") || V_stristr(weaponName, "eva") ||
 			V_stristr(weaponName, "mozambique"))
 		{
-			r.minDist = 90.0f;
-			r.optimalDist = 260.0f;
-			r.maxDist = 900.0f;
+			r.minDist = 85.0f;
+			r.optimalDist = 240.0f;
+			r.maxDist = 920.0f;
 			r.projectileSpeed = 18000.0f;
+			r.gravityScale = 0.25f;
 			r.semiAuto = (V_stristr(weaponName, "eva") == nullptr);
 			r.prefersADS = (V_stristr(weaponName, "mastiff") != nullptr || V_stristr(weaponName, "peacekeeper") != nullptr);
 			return r;
@@ -317,9 +341,10 @@ namespace SkyhookBots
 			V_stristr(weaponName, "sentinel"))
 		{
 			r.minDist = 520.0f;
-			r.optimalDist = 1650.0f;
-			r.maxDist = 4400.0f;
-			r.projectileSpeed = 30500.0f;
+			r.optimalDist = 1700.0f;
+			r.maxDist = 4800.0f;
+			r.projectileSpeed = V_stristr(weaponName, "charge_rifle") ? 90000.0f : 30500.0f;
+			r.gravityScale = V_stristr(weaponName, "charge_rifle") ? 0.0f : 1.0f;
 			r.semiAuto = (V_stristr(weaponName, "charge_rifle") == nullptr);
 			r.prefersADS = true;
 			return r;
@@ -330,10 +355,11 @@ namespace SkyhookBots
 			V_stristr(weaponName, "p2011") || V_stristr(weaponName, "semipistol") ||
 			V_stristr(weaponName, "hemlok"))
 		{
-			r.minDist = 220.0f;
+			r.minDist = 200.0f;
 			r.optimalDist = V_stristr(weaponName, "g2") ? 1150.0f : 620.0f;
-			r.maxDist = V_stristr(weaponName, "g2") ? 3200.0f : 2200.0f;
+			r.maxDist = V_stristr(weaponName, "g2") ? 3300.0f : 2300.0f;
 			r.projectileSpeed = 24000.0f;
+			r.gravityScale = 0.85f;
 			r.semiAuto = true;
 			r.prefersADS = true;
 			return r;
@@ -344,10 +370,11 @@ namespace SkyhookBots
 			V_stristr(weaponName, "pdw") || V_stristr(weaponName, "volt") ||
 			V_stristr(weaponName, "re45") || V_stristr(weaponName, "autopistol"))
 		{
-			r.minDist = 130.0f;
-			r.optimalDist = 440.0f;
+			r.minDist = 125.0f;
+			r.optimalDist = 420.0f;
 			r.maxDist = 1950.0f;
 			r.projectileSpeed = 21500.0f;
+			r.gravityScale = 0.65f;
 			r.semiAuto = false;
 			r.prefersADS = false;
 			return r;
@@ -357,10 +384,11 @@ namespace SkyhookBots
 		if (V_stristr(weaponName, "lmg") || V_stristr(weaponName, "esaw") ||
 			V_stristr(weaponName, "spitfire") || V_stristr(weaponName, "devotion"))
 		{
-			r.minDist = 240.0f;
+			r.minDist = 220.0f;
 			r.optimalDist = 880.0f;
 			r.maxDist = 3000.0f;
 			r.projectileSpeed = 27500.0f;
+			r.gravityScale = 0.75f;
 			r.semiAuto = false;
 			r.prefersADS = true;
 			return r;
@@ -407,7 +435,6 @@ namespace SkyhookBots
 	{
 		if (!pPlayer)
 			return nullptr;
-
 		return LookupServerWeapon(pPlayer->GetWeaponInventory().activeWeapons[0]);
 	}
 
@@ -415,7 +442,6 @@ namespace SkyhookBots
 	{
 		if (!pPlayer || slotIndex < 0 || slotIndex >= MAX_INVENTORY_WEAPONS)
 			return nullptr;
-
 		return LookupServerWeapon(pPlayer->GetWeaponInventory().weapons[slotIndex]);
 	}
 
@@ -469,7 +495,6 @@ namespace SkyhookBots
 		state.lastDamagedTime = curTime;
 		state.recentDamageAccum += damage;
 
-		// Upsert into tracked targets table
 		int emptySlot = -1;
 		int oldestSlot = 0;
 		float oldestSeen = 1e9f;
@@ -508,8 +533,56 @@ namespace SkyhookBots
 		dst.hasLOS = false;
 	}
 
-	bool CBotCombat::FindNearbyCoverPoint(const CPlayer* pBot, const Vector3D& threatPos, Vector3D& outCoverPos)
+	void CBotCombat::RecordSharedThreat(BotState_t& state, const CPlayer* pEnemy, float curTime)
 	{
+		if (!pEnemy)
+			return;
+
+		const int enemyEdict = pEnemy->GetEdict();
+		if (enemyEdict <= 0)
+			return;
+
+		int emptySlot = -1;
+		int oldestSlot = 0;
+		float oldestSeen = 1e9f;
+
+		for (int i = 0; i < kMaxTrackedTargets; ++i)
+		{
+			BotTrackedTarget_t& slot = state.trackedTargets[i];
+			if (slot.edict == enemyEdict)
+			{
+				if (!slot.hasLOS)
+				{
+					slot.lastSeenPos = pEnemy->GetAbsOrigin();
+					slot.lastSeenVel = pEnemy->GetAbsVelocity();
+					slot.lastSeenTime = curTime;
+				}
+				return;
+			}
+			if (slot.edict <= 0 && emptySlot < 0)
+				emptySlot = i;
+			if (slot.lastSeenTime < oldestSeen)
+			{
+				oldestSeen = slot.lastSeenTime;
+				oldestSlot = i;
+			}
+		}
+
+		const int useSlot = (emptySlot >= 0) ? emptySlot : oldestSlot;
+		BotTrackedTarget_t& dst = state.trackedTargets[useSlot];
+		dst = BotTrackedTarget_t{};
+		dst.edict = enemyEdict;
+		dst.firstSpottedTime = curTime;
+		dst.lastSeenTime = curTime;
+		dst.lastSeenPos = pEnemy->GetAbsOrigin();
+		dst.lastSeenVel = pEnemy->GetAbsVelocity();
+		dst.hasLOS = false;
+	}
+
+	bool CBotCombat::FindCoverAndPeekPair(const CPlayer* pBot, const Vector3D& threatPos,
+		float optimalRange, CoverPeekCandidate_t& outResult)
+	{
+		outResult = CoverPeekCandidate_t{};
 		if (!pBot || !g_pEngineTraceServer)
 			return false;
 
@@ -525,41 +598,181 @@ namespace SkyhookBots
 
 		const Vector3D right(-away.y, away.x, 0.0f);
 
-		// Probe 6 candidate lateral / retreat cover offsets
-		static const float kLateralWeights[6] = { 1.0f, -1.0f, 0.7f, -0.7f, 0.25f, -0.25f };
-		static const float kAwayWeights[6]    = { 0.35f, 0.35f, 0.85f, 0.85f, 1.0f, 1.0f };
-		static const float kProbeDists[6]     = { 240.0f, 240.0f, 320.0f, 320.0f, 360.0f, 360.0f };
+		// 12 radial cover probes (close lateral, mid lateral, diagonal retreat, high-ground arcs)
+		static const float kLatW[12]   = {  1.0f, -1.0f,  0.85f, -0.85f,  0.55f, -0.55f,  1.0f, -1.0f,  0.30f, -0.30f,  0.70f, -0.70f };
+		static const float kAwayW[12]  = {  0.15f, 0.15f, 0.55f,  0.55f,  0.85f,  0.85f, -0.20f,-0.20f, 0.95f,  0.95f,  0.35f,  0.35f };
+		static const float kDists[12]  = { 170.0f,170.0f,250.0f, 250.0f, 340.0f, 340.0f, 220.0f,220.0f,420.0f, 420.0f, 390.0f, 390.0f };
 
-		for (int i = 0; i < 6; ++i)
+		const int myTeam = pBot->GetTeamNum();
+		const int myEdict = pBot->GetEdict();
+		const int maxClients = g_ServerGlobalVariables ? g_ServerGlobalVariables->maxClients : 0;
+
+		bool foundAny = false;
+		CoverPeekCandidate_t best{};
+		best.score = -1e9f;
+
+		for (int i = 0; i < 12; ++i)
 		{
-			Vector3D dir = right * kLateralWeights[i] + away * kAwayWeights[i];
+			Vector3D dir = right * kLatW[i] + away * kAwayW[i];
 			const float dLen = dir.Length();
 			if (dLen > 0.001f)
 				dir /= dLen;
 
-			const Vector3D cand = origin + dir * kProbeDists[i];
-			const Vector3D moveStart = origin + Vector3D(0.0f, 0.0f, 36.0f);
-			const Vector3D moveEnd = cand + Vector3D(0.0f, 0.0f, 36.0f);
+			const Vector3D rawCand = origin + dir * kDists[i];
+			const Vector3D moveStart = origin + Vector3D(0.0f, 0.0f, 38.0f);
+			const Vector3D moveEnd = rawCand + Vector3D(0.0f, 0.0f, 38.0f);
 
-			// Candidate must be reachable without walking straight into a wall
 			Ray_t moveRay(moveStart, moveEnd);
 			trace_t moveTr{};
 			g_pEngineTraceServer->TraceRay(moveRay, TRACE_MASK_PLAYERSOLID_BRUSHONLY, &moveTr);
-			const Vector3D actualCand = (moveTr.fraction < 0.9f)
-				? (origin + dir * (kProbeDists[i] * moveTr.fraction * 0.8f))
-				: cand;
 
-			if ((actualCand - origin).Length() < 90.0f)
+			const Vector3D reached = (moveTr.fraction < 0.92f)
+				? (origin + dir * (kDists[i] * moveTr.fraction * 0.78f))
+				: rawCand;
+
+			if ((reached - origin).Length2D() < 78.0f)
 				continue;
 
-			// Candidate breaks LOS from threat at crouched eye height (~38u)
-			if (!HasLineOfSight(threatEye, actualCand + Vector3D(0.0f, 0.0f, 38.0f)))
+			Vector3D cand{};
+			if (!SnapPointToGround(reached, cand))
+				continue;
+			if (fabsf(cand.z - origin.z) > 128.0f)
+				continue;
+
+			// Must actually break LOS from threat at crouched height (z + 38u)
+			if (HasLineOfSight(threatEye, cand + Vector3D(0.0f, 0.0f, 38.0f)))
+				continue;
+
+			// Check peek positions around this cover spot:
+			// (a) Standing headglitch (crouch = hidden, stand = clear shot!)
+			const bool standLOS = HasLineOfSight(threatEye, cand + Vector3D(0.0f, 0.0f, 64.0f));
+
+			// (b) Left & Right lateral step-out peeks (±78u perpendicular to threat)
+			Vector3D toThreat = threatPos - cand;
+			toThreat.z = 0.0f;
+			const float tLen = toThreat.Length();
+			Vector3D peekRight = right;
+			if (tLen > 1.0f)
+				peekRight = Vector3D(-toThreat.y / tLen, toThreat.x / tLen, 0.0f);
+
+			Vector3D rightPeek{}, leftPeek{};
+			bool hasRightPeek = false;
+			bool hasLeftPeek = false;
+
+			auto probeSidePeek = [&](const Vector3D& sideDir, Vector3D& outPeek) -> bool
 			{
-				outCoverPos = actualCand;
+				const Vector3D rawP = cand + sideDir * 78.0f;
+				Ray_t stepRay(cand + Vector3D(0.0f, 0.0f, 44.0f), rawP + Vector3D(0.0f, 0.0f, 44.0f));
+				trace_t stepTr{};
+				g_pEngineTraceServer->TraceRay(stepRay, TRACE_MASK_PLAYERSOLID_BRUSHONLY, &stepTr);
+				if (stepTr.fraction < 0.85f)
+					return false;
+				Vector3D groundedP{};
+				if (!SnapPointToGround(rawP, groundedP) || fabsf(groundedP.z - cand.z) > 48.0f)
+					return false;
+				if (!HasLineOfSight(threatEye, groundedP + Vector3D(0.0f, 0.0f, 58.0f)))
+					return false;
+				outPeek = groundedP;
 				return true;
+			};
+
+			hasRightPeek = probeSidePeek(peekRight, rightPeek);
+			hasLeftPeek  = probeSidePeek(Vector3D(-peekRight.x, -peekRight.y, 0.0f), leftPeek);
+
+			// Score candidate
+			float score = 100.0f;
+			const float travelDist = (cand - origin).Length2D();
+			score -= travelDist * 0.14f;
+
+			// High-ground bonus
+			const float heightAdv = Clamp((cand.z - threatPos.z) * 0.35f, -40.0f, 70.0f);
+			score += heightAdv;
+
+			// Range proximity to optimal weapon bracket
+			const float threatDist = (cand - threatPos).Length2D();
+			score -= fabsf(threatDist - optimalRange) * 0.03f;
+
+			// Peek versatility bonus
+			CoverPeekCandidate_t cur{};
+			cur.coverPos = cand;
+			cur.isHeadglitch = standLOS;
+			if (standLOS)
+			{
+				score += 45.0f;
+				cur.hasPeek = true;
+				cur.peekPos = cand;
+				if (hasRightPeek)
+				{
+					cur.hasAltPeek = true;
+					cur.altPeekPos = rightPeek;
+					score += 20.0f;
+				}
+				else if (hasLeftPeek)
+				{
+					cur.hasAltPeek = true;
+					cur.altPeekPos = leftPeek;
+					score += 20.0f;
+				}
+			}
+			else if (hasRightPeek && hasLeftPeek)
+			{
+				score += 85.0f;
+				cur.hasPeek = true;
+				cur.peekPos = rightPeek;
+				cur.hasAltPeek = true;
+				cur.altPeekPos = leftPeek;
+			}
+			else if (hasRightPeek)
+			{
+				score += 60.0f;
+				cur.hasPeek = true;
+				cur.peekPos = rightPeek;
+			}
+			else if (hasLeftPeek)
+			{
+				score += 60.0f;
+				cur.hasPeek = true;
+				cur.peekPos = leftPeek;
+			}
+
+			// Avoid stacking on top of a teammate
+			if (myTeam > 0)
+			{
+				for (int m = 1; m <= maxClients; ++m)
+				{
+					if (m == myEdict) continue;
+					CPlayer* pMate = UTIL_PlayerByIndex(m);
+					if (!pMate || !pMate->IsConnected() || !pMate->IsAlive() || pMate->GetTeamNum() != myTeam)
+						continue;
+					if ((pMate->GetAbsOrigin() - cand).Length2D() < 110.0f)
+						score -= 65.0f;
+				}
+			}
+
+			cur.score = score;
+			if (score > best.score)
+			{
+				best = cur;
+				foundAny = true;
 			}
 		}
 
+		if (foundAny)
+		{
+			outResult = best;
+			return true;
+		}
+		return false;
+	}
+
+	bool CBotCombat::FindNearbyCoverPoint(const CPlayer* pBot, const Vector3D& threatPos, Vector3D& outCoverPos)
+	{
+		CoverPeekCandidate_t res{};
+		if (FindCoverAndPeekPair(pBot, threatPos, 650.0f, res))
+		{
+			outCoverPos = res.coverPos;
+			return true;
+		}
 		return false;
 	}
 
@@ -617,18 +830,36 @@ namespace SkyhookBots
 			state.targetEdict = -1;
 			state.hasTargetLOS = false;
 			state.suppressStartTime = -1.0f;
+			state.peekState = PEEK_NONE;
+			state.seekingCover = false;
 		}
 
-		// Throttled full enemy scan (respects server tick budget)
 		if (canScanThisTick && curTime >= state.nextTargetScanTime)
 		{
-			state.nextTargetScanTime = curTime + 0.14f + state.rngSeed * 0.06f;
+			state.nextTargetScanTime = curTime + 0.13f + state.rngSeed * 0.05f;
+
+			// First pass: check if ANY standing enemy is an immediate threat (prevents thirsting downed foes mid-fight!)
+			bool hasStandingThreatNearby = false;
+			const int maxClients = g_ServerGlobalVariables->maxClients;
+			for (int i = 1; i <= maxClients; ++i)
+			{
+				if (i == botEdict) continue;
+				CPlayer* pOther = UTIL_PlayerByIndex(i);
+				if (!pOther || !pOther->IsConnected() || !pOther->IsAlive() || pOther->IsDowned())
+					continue;
+				if (pOther->GetTeamNum() == botTeam || pOther->GetTeamNum() <= 0 || pOther->IsSkydiving())
+					continue;
+				if ((pOther->GetAbsOrigin() - pBot->GetAbsOrigin()).Length() < 1600.0f)
+				{
+					hasStandingThreatNearby = true;
+					break;
+				}
+			}
 
 			CPlayer* pBest = nullptr;
 			float bestScore = -1e9f;
 			bool bestLOS = false;
 
-			const int maxClients = g_ServerGlobalVariables->maxClients;
 			for (int i = 1; i <= maxClients; ++i)
 			{
 				if (i == botEdict)
@@ -655,7 +886,6 @@ namespace SkyhookBots
 				const QAngle toAngles = VectorToAngles(aimPt - botEye);
 				const float fovDelta = AngleDiffDeg(state.viewAngles, toAngles);
 
-				// Check target tracker history for this enemy
 				BotTrackedTarget_t* pTracked = nullptr;
 				for (int t = 0; t < kMaxTrackedTargets; ++t)
 				{
@@ -670,17 +900,15 @@ namespace SkyhookBots
 					(pTracked && pTracked->damageReceived > 5.0f && (curTime - pTracked->lastDamageTime) < 5.0f);
 				const bool isCurrent = (state.targetEdict == i);
 
-				// Rear awareness radius: wider in Arena/TDM or when damaged
-				const float rearAwareDist = arenaMode ? 1300.0f : 720.0f;
-				if (!isRecentAttacker && !isCurrent && dist > rearAwareDist && fovDelta > 110.0f)
+				const float rearAwareDist = arenaMode ? 1400.0f : 960.0f;
+				if (!isRecentAttacker && !isCurrent && !pTracked && dist > rearAwareDist && fovDelta > 118.0f)
 					continue;
 
 				const bool los = HasLineOfSight(botEye, aimPt);
-				const bool closeAudioSense = arenaMode ? (dist < 950.0f) : (dist < 520.0f);
+				const bool closeAudioSense = arenaMode ? (dist < 1050.0f) : (dist < 900.0f);
 				if (!los && !isRecentAttacker && !isCurrent && !closeAudioSense && !pTracked)
 					continue;
 
-				// Update target tracker entry on visual contact
 				if (los)
 				{
 					if (!pTracked)
@@ -716,24 +944,23 @@ namespace SkyhookBots
 					pTracked->lastLostLosTime = curTime;
 				}
 
-				// Retail-inspired multi-factor threat scoring
-				float score = 5200.0f - dist;
-				if (los) score += 2600.0f;
+				float score = 5400.0f - dist;
+				if (los) score += 2700.0f;
 				if (isRecentAttacker)
 				{
-					score += 1700.0f;
+					score += 1800.0f;
 					if (pTracked)
 						score += (std::min)(1200.0f, pTracked->damageReceived * 10.0f);
 				}
 				if (isCurrent) score += 550.0f;
-				if (pOther->IsDowned()) score -= 1900.0f;
-				if (dist < 420.0f && los) score += 850.0f; // Immediate CQB threat
-				score -= fovDelta * 5.5f;
+				if (pOther->IsDowned())
+					score -= hasStandingThreatNearby ? 3400.0f : 1400.0f;
+				if (dist < 440.0f && los) score += 900.0f;
+				score -= fovDelta * 5.0f;
 
-				// Bonus for wounded targets (finish low-HP opponents)
 				const int otherHP = pOther->GetHealth() + pOther->GetShieldHealth();
-				if (otherHP > 0 && otherHP < 80)
-					score += (80 - otherHP) * 8.0f;
+				if (otherHP > 0 && otherHP < 85 && !pOther->IsDowned())
+					score += (85 - otherHP) * 9.0f;
 
 				if (score > bestScore)
 				{
@@ -756,9 +983,7 @@ namespace SkyhookBots
 				}
 
 				if (state.hasTargetLOS && !bestLOS)
-				{
 					state.targetLostLosTime = curTime;
-				}
 
 				state.hasTargetLOS = bestLOS;
 				if (bestLOS)
@@ -788,6 +1013,7 @@ namespace SkyhookBots
 				{
 					state.targetEdict = -1;
 					state.suppressStartTime = -1.0f;
+					state.peekState = PEEK_NONE;
 					pCurrentTarget = nullptr;
 				}
 			}
@@ -806,7 +1032,7 @@ namespace SkyhookBots
 		QAngle& outDesiredAngles, float& outForward, float& outSide, int& outButtons,
 		bool infiniteAmmo)
 	{
-		if (!autoplayer_suppressive_fire_mode.GetBool() || !pBot || !pTarget)
+		if (state.meleeOnly || !autoplayer_suppressive_fire_mode.GetBool() || !pBot || !pTarget)
 			return false;
 
 		if (state.hasTargetLOS || state.targetLostLosTime <= 0.0f)
@@ -836,22 +1062,22 @@ namespace SkyhookBots
 			return false;
 
 		const Vector3D botEye = GetEyePosition(pBot);
-		// Aim at the last-known corner where the enemy ducked out of sight
 		const Vector3D suppressPt = state.lastKnownTargetPos + Vector3D(0.0f, 0.0f, 44.0f) +
-			state.lastKnownTargetVel * 0.15f;
+			state.lastKnownTargetVel * 0.16f;
 		const float dist = (suppressPt - botEye).Length();
-		if (dist > wc.maxDist * 0.9f || dist < 160.0f)
+		if (dist > wc.maxDist * 0.9f || dist < 170.0f)
 			return false;
 
 		const QAngle exactAngles = VectorToAngles(suppressPt - botEye);
 		const Vector3D missOffset = ComputePolarMissOffset(state, suppressPt - botEye, diff, dist, wc.maxDist, curTime);
-		outDesiredAngles = VectorToAngles((suppressPt + missOffset * 0.65f) - botEye);
+		state.aim.lastLeadPos = suppressPt;
+		state.aim.lastFinalAimPos = suppressPt + missOffset * 0.65f;
+		outDesiredAngles = VectorToAngles(state.aim.lastFinalAimPos - botEye);
 
-		// Gentle strafe while holding suppressive angle
 		if (curTime >= state.nextStrafeFlipTime)
 		{
 			state.strafeDir = -state.strafeDir;
-			state.nextStrafeFlipTime = curTime + state.NextRandRange(0.45f, 0.9f);
+			state.nextStrafeFlipTime = curTime + state.NextRandRange(0.42f, 0.88f);
 		}
 		outForward = 0.0f;
 		outSide = state.strafeDir * 0.7f;
@@ -859,9 +1085,8 @@ namespace SkyhookBots
 		if (dist > 450.0f)
 			outButtons |= BOT_IN_ZOOM;
 
-		// Short controlled suppressive bursts
 		state.firePulsePhase += dt;
-		const float cycle = 0.75f;
+		const float cycle = 0.72f;
 		if (state.firePulsePhase >= cycle)
 			state.firePulsePhase -= cycle;
 
@@ -887,19 +1112,39 @@ namespace SkyhookBots
 		if (!pBot || !pTarget)
 			return;
 
-		CWeaponX* pActive = GetActiveWeapon(pBot);
-		const char* activeName = GetWeaponNameSafe(pBot, pActive);
-		const bool activeIsFirearm = IsFirearmWeapon(pActive, pBot);
-		const WeaponCombatRange_t wc = ClassifyWeapon(activeName);
-
 		const Vector3D botEye = GetEyePosition(pBot);
 		Vector3D aimPoint = GetAimPoint(pTarget, diff.headAimBias);
 		const Vector3D targetVel = pTarget->GetAbsVelocity();
 		const float dist = (aimPoint - botEye).Length();
 
-		// Projectile travel-time lead scaled by difficulty & weapon velocity
+		// Dedicated melee-only rush mode (Shadow Royale shadows / Gun Game final knife tier)
+		if (state.meleeOnly)
+		{
+			state.aim.lastLeadPos = aimPoint;
+			state.aim.lastFinalAimPos = aimPoint;
+			outDesiredAngles = VectorToAngles(aimPoint - botEye);
+			outForward = 1.0f;
+			outButtons |= BOT_IN_FORWARD | BOT_IN_SPEED;
+			if (dist < 145.0f)
+				outButtons |= BOT_IN_MELEE;
+			return;
+		}
+
+		CWeaponX* pActive = GetActiveWeapon(pBot);
+		const char* activeName = GetWeaponNameSafe(pBot, pActive);
+		const bool activeIsFirearm = IsFirearmWeapon(pActive, pBot);
+		const WeaponCombatRange_t wc = ClassifyWeapon(activeName);
+
+		// Ballistic travel-time velocity lead + projectile gravity drop compensation
 		const float travelTime = (dist / (std::max)(8000.0f, wc.projectileSpeed)) * diff.leadAccuracy;
 		aimPoint += targetVel * travelTime;
+		if (dist > 650.0f && wc.gravityScale > 0.01f)
+		{
+			// Gravity drop compensation (approx 0.5 * g * t^2)
+			const float dropComp = 0.5f * 386.0f * wc.gravityScale * travelTime * travelTime * diff.leadAccuracy;
+			aimPoint.z += Clamp(dropComp, 0.0f, 140.0f);
+		}
+		state.aim.lastLeadPos = aimPoint;
 
 		// Retail Hit/Miss Gate + 2D Polar Aim-Offset Controller
 		const Vector3D aimDir = aimPoint - botEye;
@@ -911,15 +1156,15 @@ namespace SkyhookBots
 		}
 		else
 		{
-			// Tight inner micro-sway even on hit ticks so tracking feels human
 			const Vector3D micro = ComputePolarMissOffset(state, aimDir, diff, dist, wc.maxDist, curTime);
-			finalAimTarget += micro * 0.14f;
+			finalAimTarget += micro * 0.13f;
 		}
+		state.aim.lastFinalAimPos = finalAimTarget;
 
 		const QAngle exactAngles = VectorToAngles(aimDir);
 		outDesiredAngles = VectorToAngles(finalAimTarget - botEye);
 
-		// Weapon management: draw firearm if holstered, swap to loaded secondary when empty, reload when dry
+		// Weapon management: draw firearm if holstered, swap to loaded backup when empty, reload when dry
 		const bool activeHasClip = activeIsFirearm && (pActive->GetAmmoInClip() > 0 ||
 			(wc.overheatNoClip && (infiniteAmmo || pActive->GetAmmoInStockpile() > 0)));
 		const bool activeEmpty = !activeIsFirearm || (!activeHasClip && !pActive->IsInReload());
@@ -941,7 +1186,6 @@ namespace SkyhookBots
 		}
 		else if (activeEmpty && pActive && !pActive->IsInReload())
 		{
-			// Swap to loaded backup firearm mid-duel if available
 			bool swapped = false;
 			if (curTime >= state.weaponSwapCooldownUntil)
 			{
@@ -953,14 +1197,13 @@ namespace SkyhookBots
 						(pPrim->GetAmmoInClip() > 0 || (pwc.overheatNoClip && infiniteAmmo)))
 					{
 						outWeaponSlot = static_cast<WeaponInventorySlot_t>(s);
-						state.weaponSwapCooldownUntil = curTime + 1.0f;
+						state.weaponSwapCooldownUntil = curTime + 0.95f;
 						swapped = true;
 						break;
 					}
 				}
 			}
 
-			// Always attempt reload when empty (works with survival_infinite_ammo=1 and backpack ammo pools)
 			if (!swapped && !wc.overheatNoClip && curTime >= state.reloadCooldownUntil)
 			{
 				outButtons |= BOT_IN_RELOAD;
@@ -968,8 +1211,9 @@ namespace SkyhookBots
 			}
 		}
 
-		// Close-quarters melee fallback if completely out of guns/ammo
-		if (!HasAnyLoadedWeapon(pBot, infiniteAmmo) && dist < 135.0f)
+		// Close-quarters melee finisher (unarmed OR empty mid-duel against low-HP enemy)
+		const int targetTotalHP = pTarget->GetHealth() + pTarget->GetShieldHealth();
+		if (dist < 135.0f && (!HasAnyLoadedWeapon(pBot, infiniteAmmo) || (activeEmpty && targetTotalHP <= 35)))
 		{
 			outButtons |= BOT_IN_MELEE;
 			outForward = 1.0f;
@@ -977,54 +1221,88 @@ namespace SkyhookBots
 			return;
 		}
 
-		// Shield-crack / rapid-damage detection for Apex evasive maneuvers & cover-seeking
+		// Shield-crack / rapid-damage detection
 		const int curShield = pBot->GetShieldHealth();
 		const bool shieldJustCracked = (state.prevShieldHealth > 0 && curShield <= 0);
 		state.prevShieldHealth = curShield;
 
 		const bool underHeavyFire = shieldJustCracked ||
-			((curTime - state.lastDamagedTime) < 1.2f && state.recentDamageAccum >= 35.0f);
+			((curTime - state.lastDamagedTime) < 1.2f && state.recentDamageAccum >= 32.0f);
 		if ((curTime - state.lastDamagedTime) > 1.8f)
 			state.recentDamageAccum = 0.0f;
 
 		const bool reloading = pActive && pActive->IsInReload();
 
-		// Trigger cover-seeking when cracked or reloading under fire
-		if (autoplayer_use_cover_system.GetBool() && (reloading || (curShield <= 0 && pBot->GetHealth() < 75)) &&
-			underHeavyFire && curTime >= state.nextCoverSearchTime)
+		// Trigger cover / peeking system:
+		// 1. Always seek cover immediately if cracked or reloading under fire
+		// 2. At mid/long range (> 360u), proactively acquire a 3D Cover + Peek pair!
+		const bool wantDefensiveCover = (reloading || (curShield <= 0 && pBot->GetHealth() < 78)) && underHeavyFire;
+		const bool wantTacticalPeek = autoplayer_use_peeking_system.GetBool() &&
+			state.peekState == PEEK_NONE && dist > 360.0f && dist < wc.maxDist &&
+			(state.NextRand01() < diff.coverUsageBias);
+
+		if (autoplayer_use_cover_system.GetBool() && (wantDefensiveCover || wantTacticalPeek) &&
+			curTime >= state.nextCoverSearchTime)
 		{
-			state.nextCoverSearchTime = curTime + 1.4f;
-			Vector3D coverPt{};
-			if (FindNearbyCoverPoint(pBot, pTarget->GetAbsOrigin(), coverPt))
+			state.nextCoverSearchTime = curTime + (wantDefensiveCover ? 1.1f : 2.6f);
+			CoverPeekCandidate_t cp{};
+			if (FindCoverAndPeekPair(pBot, pTarget->GetAbsOrigin(), wc.optimalDist, cp))
 			{
 				state.seekingCover = true;
-				state.coverPos = coverPt;
-				state.coverUntilTime = curTime + (reloading ? 1.8f : 2.5f);
+				state.coverPos = cp.coverPos;
+				state.peekPos = cp.hasPeek ? cp.peekPos : cp.coverPos;
+				state.altPeekPos = cp.hasAltPeek ? cp.altPeekPos : state.peekPos;
+				state.hasAltPeek = cp.hasAltPeek;
+				state.usingAltPeek = false;
+				state.isHeadglitchCover = cp.isHeadglitch;
+				state.peekState = PEEK_MOVE_TO_COVER;
+				state.coverUntilTime = curTime + (wantDefensiveCover ? 2.4f : state.NextRandRange(
+					autoplayer_peeking_time_before_switching_cover_min.GetFloat(),
+					autoplayer_peeking_time_before_switching_cover_max.GetFloat()));
+				state.coverRefreshAt = curTime + (std::max)(2.0f, autoplayer_cover_refresh_time.GetFloat());
 			}
 		}
 
-		// Retail Apex Evasive Maneuvers: strafe cadence, range spacing, crouch-weave, jump-strafe
+		// Retail Apex Evasive Maneuvers: crisp AD strafe cadence, range spacing, crouch-weave, jump-strafe
 		const float minStrafe = (std::max)(0.12f, autoplayer_min_strafe_press_time.GetFloat());
 		const float maxStrafe = (std::max)(minStrafe + 0.05f, autoplayer_max_strafe_press_time.GetFloat());
 
 		if (curTime >= state.nextStrafeFlipTime || shieldJustCracked)
 		{
 			state.strafeDir = -state.strafeDir;
-			const float agileSpan = minStrafe + (maxStrafe - minStrafe) * (1.0f - 0.55f * diff.strafeAgility);
+			const float agileSpan = minStrafe + (maxStrafe - minStrafe) * (1.0f - 0.58f * diff.strafeAgility);
 			state.nextStrafeFlipTime = curTime + state.NextRandRange(minStrafe, agileSpan);
 		}
 
-		// Range spacing based on active weapon bracket
+		const bool onGround = (pBot->GetFlags() & BOT_FL_ONGROUND) != 0;
+		const Vector3D botVel = pBot->GetAbsVelocity();
+		const float speed2D = sqrtf(botVel.x * botVel.x + botVel.y * botVel.y);
+
 		if (reloading || (curShield <= 0 && pBot->GetHealth() < 55))
 		{
-			// Backpedal evasively while reloading or cracked
 			outForward = -0.90f;
 			outButtons |= BOT_IN_BACK;
 		}
 		else if (dist > wc.optimalDist * 1.25f)
 		{
-			outForward = 0.90f;
+			outForward = 0.95f;
 			outButtons |= BOT_IN_FORWARD;
+
+			if (!reloading && dist > 380.0f && dist < 1150.0f && onGround && curTime >= state.nextSlideTime)
+			{
+				if (!pBot->IsSprinting())
+				{
+					state.sprintPulseToggle = !state.sprintPulseToggle;
+					if (state.sprintPulseToggle)
+						outButtons |= BOT_IN_SPEED;
+				}
+				if (speed2D > 205.0f)
+				{
+					state.slideUntilTime = curTime + 0.30f;
+					state.slideJumpAtTime = curTime + 0.30f;
+					state.nextSlideTime = curTime + state.NextRandRange(2.4f, 3.8f);
+				}
+			}
 		}
 		else if (dist < wc.minDist)
 		{
@@ -1035,35 +1313,44 @@ namespace SkyhookBots
 		outSide = state.strafeDir;
 		outButtons |= (state.strafeDir > 0.0f) ? BOT_IN_MOVERIGHT : BOT_IN_MOVELEFT;
 
-		// Crouch-weaving and jump-strafe evasion during close/mid duels
+		if (curTime < state.slideUntilTime)
+		{
+			outButtons |= BOT_IN_DUCK;
+		}
+		else if (state.slideJumpAtTime > 0.0f && curTime >= state.slideJumpAtTime)
+		{
+			if (onGround && speed2D > 190.0f)
+				state.evasiveJumpUntil = (std::max)(state.evasiveJumpUntil, curTime + 0.16f);
+			state.slideJumpAtTime = 0.0f;
+		}
+
 		if (dist < 1200.0f && curTime >= state.nextCrouchCheckTime)
 		{
-			state.nextCrouchCheckTime = curTime + 0.45f;
-			const float crouchBonus = underHeavyFire ? 0.22f : 0.0f;
+			state.nextCrouchCheckTime = curTime + 0.36f;
+			const float crouchBonus = underHeavyFire ? 0.25f : 0.0f;
 			if (state.NextRand01() < (diff.crouchDodgeChance + crouchBonus))
-				state.crouchUntilTime = curTime + state.NextRandRange(0.20f, 0.34f);
+				state.crouchUntilTime = curTime + state.NextRandRange(0.18f, 0.32f);
 		}
 		if (curTime < state.crouchUntilTime)
 			outButtons |= BOT_IN_DUCK;
 
-		if (dist < 750.0f && underHeavyFire && curTime >= state.nextEvasiveCheckTime &&
-			(pBot->GetFlags() & BOT_FL_ONGROUND))
+		if (dist < 750.0f && underHeavyFire && curTime >= state.nextEvasiveCheckTime && onGround)
 		{
-			state.nextEvasiveCheckTime = curTime + 1.35f;
+			state.nextEvasiveCheckTime = curTime + 1.15f;
 			if (state.NextRand01() < diff.jumpStrafeChance)
 				state.evasiveJumpUntil = curTime + 0.16f;
 		}
 		if (curTime < state.evasiveJumpUntil)
 			outButtons |= BOT_IN_JUMP;
 
-		// ADS discipline based on weapon class & engagement distance
-		const float adsThreshold = wc.prefersADS ? 320.0f : 560.0f;
+		// ADS discipline
+		const float adsThreshold = wc.prefersADS ? 300.0f : 560.0f;
 		if (state.hasTargetLOS && !reloading && dist > adsThreshold && curTime >= state.evasiveJumpUntil)
 		{
 			outButtons |= BOT_IN_ZOOM;
 		}
 
-		// Trigger discipline: wait for reaction time, LOS, loaded clip, and aim alignment
+		// Trigger discipline
 		if (state.hasTargetLOS && activeIsFirearm && !reloading && activeHasClip)
 		{
 			const bool reactionElapsed = (curTime - state.targetAcquiredTime) >= diff.reactionTimeSec;
@@ -1072,7 +1359,6 @@ namespace SkyhookBots
 
 			if (reactionElapsed && aimErr <= allowedErr)
 			{
-				// Burst control at longer ranges so recoil resets cleanly
 				bool burstAllow = true;
 				if (dist > wc.optimalDist * 1.45f)
 				{

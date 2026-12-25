@@ -17,6 +17,7 @@
 #include "engine/server/server.h"
 #include "rtech/playlists/playlists.h"
 #include "listmanager.h"
+#include "hostmigration.h"
 #include <ebisusdk/EbisuSDK.h>
 #include <steamsdk/steamplatform.h>
 #include <misc/ImGuiNotify.hpp>
@@ -326,6 +327,16 @@ static void ConnectToResolvedSteamListing(const CServerListManager* self, const 
         targetPort);
 
     self->SetJoinedServerPresence(server);
+
+    // Track listen-hosted Steam matches & auto-join the Match Lobby for Live Host Migration.
+    uint64_t matchLobbyId = 0;
+    if (server.serverId.rfind("steam_lobby:", 0) == 0)
+    {
+        matchLobbyId = strtoull(server.serverId.c_str() + 12, nullptr, 10);
+    }
+    const bool isDedicated = (server.serverId.rfind("steam_gs:", 0) == 0) || (server.serverId.rfind("steam_udp:", 0) == 0);
+    g_HostMigration.OnClientJoinedMatch(server.map, server.playlist, targetSteamId, matchLobbyId, server.netKey, server.name, isDedicated);
+
     self->ConnectToServer(targetAddr, targetPort, server.netKey);
 }
 

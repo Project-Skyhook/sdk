@@ -52,6 +52,7 @@
 #include "networksystem/hostmanager.h"
 #endif // !CLIENT_DLL
 #include "networksystem/listmanager.h"
+#include "networksystem/hostmigration.h"
 #include "ebisusdk/EbisuSDK.h"
 #include "steamsdk/steamplatform.h"
 #include "public/edict.h"
@@ -127,6 +128,7 @@ void CHostState::FrameUpdate(CHostState* pHostState, double flCurrentTime, float
 	}
 
 	g_pHostState->Think();
+	g_HostMigration.RunFrame(flCurrentTime);
 #ifdef DEDICATED
 	static bool s_bSteamGSAttempted = false;
 	static double s_flLastSteamGsUpdate = 0.0;
@@ -229,7 +231,14 @@ void CHostState::FrameUpdate(CHostState* pHostState, double flCurrentTime, float
 		}
 
 		static double s_flLastSteamLobbyUpdate = 0.0;
+		static bool s_bPublishedPartyHostTarget = false;
 		const bool isHostingMatch = g_pServer->IsActive() && g_pHostState->m_levelName[0] && V_stricmp(g_pHostState->m_levelName, "mp_lobby") != 0;
+		if (!isHostingMatch)
+		{
+			s_bPublishedPartyHostTarget = false;
+			if (sv_match_join_locked.GetBool())
+				sv_match_join_locked.SetValue(0);
+		}
 		SteamPlatform::SetAcceptIncomingSessions(isHostingMatch && sv_steam_transport.GetBool());
 
 		if (IsSteamInitialized() && (flCurrentTime - s_flLastSteamLobbyUpdate >= 2.0))
@@ -251,14 +260,17 @@ void CHostState::FrameUpdate(CHostState* pHostState, double flCurrentTime, float
 				adv.port = static_cast<uint16_t>(hostport ? hostport->GetInt() : 37015);
 				adv.checksum = g_nServerRemoteChecksum ? *g_nServerRemoteChecksum : 0;
 				adv.numPlayers = g_pServer->GetNumClients();
+				adv.numBots = g_pServer->GetNumFakeClients();
 				adv.maxPlayers = gpGlobals ? gpGlobals->maxClients : 60;
 				adv.visibility = vis;
+				adv.joinLocked = sv_match_join_locked.GetBool();
 				adv.pingLocation = SteamPlatform::GetLocalPingLocationString();
 				adv.region = SteamPlatform::GetLocalRegionTag();
 				if (g_pCommonHostState && g_pCommonHostState->interval_per_tick > 0.0001f)
 					adv.tickRate = static_cast<int>(std::lround(1.0f / g_pCommonHostState->interval_per_tick));
 
 				SteamPlatform::UpdateHostedLobby(adv);
+				g_HostMigration.OnListenServerActive(adv.map, adv.playlist, SteamPlatform::GetHostedLobbyID(), adv.netKey);
 
 				// If we were elected as the lowest-ping listen host by Quick Match (or are a Party Leader
 				// launching a match), broadcast our live Steam SDR server listing to waiting players!
@@ -288,12 +300,68 @@ void CHostState::FrameUpdate(CHostState* pHostState, double flCurrentTime, float
 					if (qm.active && qm.weAreElectedHost)
 					{
 						SteamPlatform::NotifyQuickMatchHostReady(readyListing);
+						s_bPublishedPartyHostTarget = true;
+					}
+					else if (!s_bPublishedPartyHostTarget)
+					{
+						// Direct listen-server launch (e.g. Firing Range or Private Match):
+						// automatically pull our Steam Party members in with us!
+						const SteamPlatform::PartyState_t party = SteamPlatform::GetPartyState();
+						if (party.inParty && party.isLeader && party.members.size() > 1)
+						{
+							SteamPlatform::SetPartyTargetMatch(readyListing);
+							s_bPublishedPartyHostTarget = true;
+						}
 					}
 				}
 			}
 			else if (SteamPlatform::GetHostedLobbyID() != 0)
 			{
 				SteamPlatform::LeaveHostedLobby();
+			}
+		}
+
+		// Ensure newly promoted migration host notifies surviving peers immediately
+		// as soon as CServer becomes active (don't wait for the 2s lobby poll).
+		if (isHostingMatch && g_HostMigration.IsMigrating())
+		{
+			const char* curPl = v_Playlists_GetCurrent();
+			g_HostMigration.OnListenServerActive(
+				g_pHostState->m_levelName,
+				curPl ? curPl : "",
+				SteamPlatform::GetHostedLobbyID(),
+				g_pNetKey ? g_pNetKey->GetBase64NetKey() : "");
+		}
+
+		// Also notify waiting Quick Match peers immediately when elected host boots CServer.
+		if (isHostingMatch && IsSteamInitialized())
+		{
+			const SteamPlatform::QuickMatchState_t qm = SteamPlatform::GetQuickMatchState();
+			if (qm.active && qm.weAreElectedHost)
+			{
+				const uint64_t hostSteamId = SteamPlatform::GetSteamID();
+				if (hostSteamId != 0)
+				{
+					SteamPlatform::ServerListing_t readyListing;
+					const uint64_t hostedLid = SteamPlatform::GetHostedLobbyID();
+					readyListing.serverId = hostedLid != 0
+						? ("steam_lobby:" + std::to_string(hostedLid))
+						: ("steam_gs:" + std::to_string(hostSteamId));
+					readyListing.name = hostname ? hostname->GetString() : "Skyhook Match";
+					readyListing.description = hostdesc.GetString();
+					readyListing.map = g_pHostState->m_levelName;
+					readyListing.playlist = v_Playlists_GetCurrent() ? v_Playlists_GetCurrent() : "";
+					readyListing.version = SDK_VERSION;
+					readyListing.transport = sv_steam_transport.GetBool() ? "steam" : "udp";
+					readyListing.steamId = std::to_string(hostSteamId);
+					readyListing.address = hostip ? hostip->GetString() : "";
+					readyListing.port = static_cast<uint16_t>(hostport ? hostport->GetInt() : 37015);
+					readyListing.netKey = g_pNetKey ? g_pNetKey->GetBase64NetKey() : "";
+					readyListing.checksum = g_nServerRemoteChecksum ? *g_nServerRemoteChecksum : 0;
+					readyListing.numPlayers = g_pServer->GetNumClients();
+					readyListing.maxPlayers = gpGlobals ? gpGlobals->maxClients : 60;
+					SteamPlatform::NotifyQuickMatchHostReady(readyListing);
+				}
 			}
 		}
 	}
@@ -475,6 +543,9 @@ void CHostState::FrameUpdate(CHostState* pHostState, double flCurrentTime, float
 #ifndef CLIENT_DLL
 				if (g_pServer && g_pServer->IsActive() && Script_GetScriptHandle(SQCONTEXT::SERVER))
 					Script_Execute("if (\"SkyhookPersistence_OnServerShutdown\" in getroottable()) SkyhookPersistence_OnServerShutdown()", SQCONTEXT::SERVER);
+				g_HostMigration.OnListenServerShuttingDownGracefully();
+				if (g_pServer && g_pServer->IsActive() && Script_GetScriptHandle(SQCONTEXT::SERVER))
+					Script_Execute("if (\"GetPlayerArray\" in getroottable()) { foreach ( entity _p in GetPlayerArray() ) { if ( IsValid( _p ) ) _p.ClearParent() } }", SQCONTEXT::SERVER);
 #endif // !CLIENT_DLL
 				CHostState__State_GameShutDown(g_pHostState);
 				break;
@@ -529,6 +600,9 @@ void CHostState::Init(void)
 #ifndef CLIENT_DLL
 			if (g_pServer && g_pServer->IsActive() && Script_GetScriptHandle(SQCONTEXT::SERVER))
 				Script_Execute("if (\"SkyhookPersistence_OnServerShutdown\" in getroottable()) SkyhookPersistence_OnServerShutdown()", SQCONTEXT::SERVER);
+			g_HostMigration.OnListenServerShuttingDownGracefully();
+			if (g_pServer && g_pServer->IsActive() && Script_GetScriptHandle(SQCONTEXT::SERVER))
+				Script_Execute("if (\"GetPlayerArray\" in getroottable()) { foreach ( entity _p in GetPlayerArray() ) { if ( IsValid( _p ) ) _p.ClearParent() } }", SQCONTEXT::SERVER);
 #endif // !CLIENT_DLL
 			CHostState__State_GameShutDown(this);
 		}
@@ -570,8 +644,45 @@ void CHostState::Setup(void)
 #endif // !CLIENT_DLL
 	ConVar_PurgeHostNames();
 
+#ifndef DEDICATED
+	g_HostMigration.SetClientMatchStateHook(
+		[]() -> bool
+		{
+			if (!g_pClientState || !g_pClientState->IsConnected())
+				return false;
+			const char* lvl = g_pClientState->m_szLevelBaseName;
+			return lvl && lvl[0] && V_stricmp(lvl, "mp_lobby") != 0 && V_stricmp(lvl, "no_map") != 0;
+		});
+#endif // !DEDICATED
+
 #ifndef CLIENT_DLL
 	LiveAPISystem()->Init();
+	g_HostMigration.SetServerHooks(
+		[]() -> bool
+		{
+			return g_pServer && g_pServer->IsActive();
+		},
+		[](std::vector<uint64_t>& outPeers)
+		{
+			outPeers.clear();
+			if (!g_pServer || !g_pServer->IsActive())
+				return;
+			const uint64_t mySteamId = SteamPlatform::GetSteamID();
+			for (int i = 0; i < g_pServer->GetMaxClients(); ++i)
+			{
+				CClient* pClient = g_pServer->GetClient(i);
+				if (!pClient || !pClient->IsConnected() || pClient->IsFakeClient())
+					continue;
+				const uint64_t sid = pClient->GetNucleusID();
+				if (sid != 0 && sid != mySteamId)
+					outPeers.push_back(sid);
+			}
+		},
+		[]()
+		{
+			if (Script_GetScriptHandle(SQCONTEXT::SERVER))
+				Script_Execute("if (\"SkyhookMigration_FlushCheckpointNow\" in getroottable()) SkyhookMigration_FlushCheckpointNow()", SQCONTEXT::SERVER);
+		});
 #endif // !CLIENT_DLL
 
 	if (CommandLine()->CheckParm("-norandomkey"))
@@ -801,12 +912,15 @@ void CHostState::State_ChangeLevelMP(void)
 	m_flShortFrameTime = 0.5f; // Set frame time.
 
 #ifndef CLIENT_DLL
+	if (g_pServer && g_pServer->IsActive() && Script_GetScriptHandle(SQCONTEXT::SERVER))
+		Script_Execute("if (\"GetPlayerArray\" in getroottable()) { foreach ( entity _p in GetPlayerArray() ) { if ( IsValid( _p ) ) _p.ClearParent() } }", SQCONTEXT::SERVER);
 	g_pServerGameDLL->LevelShutdown();
 #endif // !CLIENT_DLL
 	if (CModelLoader__Map_IsValid(g_pModelLoader, m_levelName)) // Check if map is valid and if we can start a new game.
 	{
 #ifndef DEDICATED
-		g_pEngineVGui->EnabledProgressBarForNextLoad();
+		if (!g_HostMigration.ShouldSuppressLoadingPlaque())
+			g_pEngineVGui->EnabledProgressBarForNextLoad();
 #endif // !DEDICATED
 		v_Host_ChangeLevel(false, m_levelName, m_mapGroupName); // Call change level as multiplayer level.
 	}

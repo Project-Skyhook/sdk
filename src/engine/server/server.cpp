@@ -37,6 +37,7 @@ ConVar sv_showconnecting("sv_showconnecting", "1", FCVAR_RELEASE, "Logs informat
 ConVar sv_globalBanlist("sv_globalBanlist", "1", FCVAR_RELEASE, "Determines whether or not to use the global banned list.", false, 0.f, false, 0.f, "0 = Disable, 1 = Enable.");
 ConVar sv_banlistRefreshRate("sv_banlistRefreshRate", "30.0", FCVAR_DEVELOPMENTONLY, "Banned list refresh rate (seconds).", true, 1.f, false, 0.f);
 ConVar sv_tickrate("sv_tickrate", "20", FCVAR_RELEASE, "Server simulation tickrate in Hz (20-120). Applied on match launch or level change.", true, 20.f, true, 120.f);
+ConVar sv_match_join_locked("sv_match_join_locked", "0", FCVAR_RELEASE, "Locks incoming remote client joins once a Survival/BR match has started.");
 
 static ConVar sv_validatePersonaName("sv_validatePersonaName", "1", FCVAR_RELEASE, "Validate the client's textual persona name on connect.");
 static ConVar sv_minPersonaNameLength("sv_minPersonaNameLength", "1", FCVAR_RELEASE, "The minimum length of the client's textual persona name.", true, 0.f, false, 0.f);
@@ -221,6 +222,19 @@ CClient* CServer::ConnectClient(CServer* pServer, user_creds_s* pChallenge)
 		return nullptr;
 	}
 
+	if (sv_match_join_locked.GetBool() && !pChallenge->netAdr.IsLoopback())
+	{
+		pServer->RejectConnection(pServer->m_Socket, &pChallenge->netAdr, "Match already in progress");
+
+		if (bEnableLogging)
+		{
+			Warning(eDLL_T::SERVER, "Connection rejected for '[%s]:%i' ('%llu', match already in progress!)\n",
+				pszAddresBuffer ? pszAddresBuffer : "<unknown>", nPort, nNucleusID);
+		}
+
+		return nullptr;
+	}
+
 	// If server is full of autofilled bots, free one slot for this human player.
 	g_BotManager.KickOneBotForHuman();
 
@@ -342,8 +356,10 @@ bool CServer::SpawnServer(CServer* pServer, const char* pszMapName, const char* 
 			pszMapName, targetTickRate, tickInterval);
 	}
 
-	g_BotManager.OnLevelInit();
-	return CServer__SpawnServer(pServer, pszMapName, pszMapGroupName);
+	const bool ok = CServer__SpawnServer(pServer, pszMapName, pszMapGroupName);
+	if (ok)
+		g_BotManager.OnLevelInit();
+	return ok;
 }
 
 // todo(kawe): use V_StrToNum_Fast here?

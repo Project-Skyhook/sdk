@@ -34,6 +34,7 @@
 #include "detour_impl.h"
 #include "bots/bot_manager.h"
 #include "networksystem/statsclient.h"
+#include "networksystem/hostmigration.h"
 
 /*
 =====================
@@ -930,6 +931,81 @@ static SQRESULT ServerScript_SkyhookBot_RemoveExclusionZone(HSQUIRRELVM v)
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
+static SQRESULT ServerScript_SkyhookBot_DidLastPathFail(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    sq_getinteger(v, 2, &entIndex);
+    CPlayer* pPlayer = UTIL_PlayerByIndex(static_cast<int>(entIndex));
+    sq_pushbool(v, pPlayer ? g_BotManager.DidLastPathFail(pPlayer) : false);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_IsInCover(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    sq_getinteger(v, 2, &entIndex);
+    CPlayer* pPlayer = UTIL_PlayerByIndex(static_cast<int>(entIndex));
+    sq_pushbool(v, pPlayer ? g_BotManager.IsInCover(pPlayer) : false);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_GetCoverPoint(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    const SQVector3D* threatPos = nullptr;
+    sq_getinteger(v, 2, &entIndex);
+    sq_getvector(v, 3, &threatPos);
+
+    CPlayer* pPlayer = UTIL_PlayerByIndex(static_cast<int>(entIndex));
+    Vector3D coverPt{};
+    if (pPlayer && threatPos && g_BotManager.FindCoverPointForScript(pPlayer, Vector3D(threatPos->x, threatPos->y, threatPos->z), coverPt))
+    {
+        const SQVector3D res(coverPt.x, coverPt.y, coverPt.z);
+        sq_pushvector(v, &res);
+    }
+    else
+    {
+        v->PushNull();
+    }
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_SetDebugLabel(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    const SQChar* label = "";
+    sq_getinteger(v, 2, &entIndex);
+    sq_getstring(v, 3, &label);
+    CPlayer* pPlayer = UTIL_PlayerByIndex(static_cast<int>(entIndex));
+    if (pPlayer)
+        g_BotManager.SetDebugLabel(pPlayer, label ? label : "");
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_SetSquadRole(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    SQInteger roleIndex = 0;
+    sq_getinteger(v, 2, &entIndex);
+    sq_getinteger(v, 3, &roleIndex);
+    CPlayer* pPlayer = UTIL_PlayerByIndex(static_cast<int>(entIndex));
+    if (pPlayer)
+        g_BotManager.SetSquadRole(pPlayer, static_cast<int>(roleIndex));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_SetMeleeOnly(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    SQBool meleeOnly = SQFalse;
+    sq_getinteger(v, 2, &entIndex);
+    sq_getbool(v, 3, &meleeOnly);
+    CPlayer* pPlayer = UTIL_PlayerByIndex(static_cast<int>(entIndex));
+    if (pPlayer)
+        g_BotManager.SetMeleeOnly(pPlayer, meleeOnly != 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: Cloudflare D1 Stats, Persistence & Steam Party Server natives
 //-----------------------------------------------------------------------------
@@ -1035,6 +1111,9 @@ static SQRESULT ServerScript_SkyhookStats_GetLastMatchInt(HSQUIRRELVM v)
         else if (V_stricmp(field, "xpEarned") == 0) val = s.xpEarned;
         else if (V_stricmp(field, "previousXP") == 0) val = s.previousXP;
         else if (V_stricmp(field, "newXP") == 0) val = s.newXP;
+        else if (V_stricmp(field, "isRanked") == 0) val = s.isRanked ? 1 : 0;
+        else if (V_stricmp(field, "rankedScorePrev") == 0) val = s.rankedScorePrev;
+        else if (V_stricmp(field, "rankedScoreNew") == 0) val = s.rankedScoreNew;
         else if (V_stricmp(field, "squadCount") == 0) val = static_cast<int>(s.squad.size());
         else if (V_strnicmp(field, "xp_match_", 9) == 0)
         {
@@ -1128,6 +1207,17 @@ static SQRESULT ServerScript_SkyhookStats_GetPlayerInt(HSQUIRRELVM v)
             else if (V_stricmp(statName, "headshots") == 0) val = prof.headshots;
             else if (V_stricmp(statName, "revives") == 0) val = prof.revives;
             else if (V_stricmp(statName, "respawns") == 0) val = prof.respawns;
+            else if (V_stricmp(statName, "playtimeSec") == 0) val = prof.playtimeSec;
+            else if (V_stricmp(statName, "ranked_rp") == 0) val = prof.rankedRP;
+            else if (V_stricmp(statName, "ranked_rp_peak") == 0) val = prof.rankedRPPeak;
+            else if (V_stricmp(statName, "ranked_matches") == 0) val = prof.rankedMatches;
+            else if (V_stricmp(statName, "ranked_wins") == 0) val = prof.rankedWins;
+            else if (V_stricmp(statName, "ranked_top5") == 0) val = prof.rankedTop5;
+            else if (V_stricmp(statName, "ranked_kills") == 0) val = prof.rankedKills;
+            else if (V_stricmp(statName, "ranked_deaths") == 0) val = prof.rankedDeaths;
+            else if (V_stricmp(statName, "ranked_assists") == 0) val = prof.rankedAssists;
+            else if (V_stricmp(statName, "ranked_damage") == 0) val = prof.rankedDamage;
+            else if (V_stricmp(statName, "ranked_ladder_pos") == 0) val = prof.rankedLadderPos;
         }
     }
 
@@ -1163,6 +1253,7 @@ static SQRESULT ServerScript_SkyhookStats_GetPlayerLegendInt(HSQUIRRELVM v)
                     else if (V_stricmp(statName, "wins") == 0) val = le.wins;
                     else if (V_stricmp(statName, "matches") == 0) val = le.matches;
                     else if (V_stricmp(statName, "revives") == 0) val = le.revives;
+                    else if (V_stricmp(statName, "playtimeSec") == 0) val = le.playtimeSec;
                     break;
                 }
             }
@@ -1238,6 +1329,32 @@ static SQRESULT ServerScript_SkyhookStats_SetPlayerLoadoutSlot(HSQUIRRELVM v)
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
+static SQRESULT ServerScript_SkyhookStats_SetPlayerLoadoutBatch(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    const SQChar* patchJson = "";
+    sq_getinteger(v, 2, &entIndex);
+    sq_getstring(v, 3, &patchJson);
+
+    const uint64_t sid = SkyhookServer_GetClientSteamID(entIndex);
+    if (sid != 0 && VALID_CHARSTAR(patchJson))
+        g_StatsClient.SetPlayerLoadoutSlotsBatchJsonAsync(sid, patchJson);
+
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookStats_FetchPlayerProfile(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    sq_getinteger(v, 2, &entIndex);
+
+    const uint64_t sid = SkyhookServer_GetClientSteamID(entIndex);
+    if (sid != 0)
+        g_StatsClient.FetchPlayerProfileAsync(sid);
+
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
 static SQRESULT ServerScript_SkyhookStats_GetPlayerLoadout(HSQUIRRELVM v)
 {
     SQInteger entIndex = 0;
@@ -1278,7 +1395,7 @@ static SQRESULT ServerScript_SkyhookStats_SavePlayerLoadout(HSQUIRRELVM v)
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
-static SQRESULT ServerScript_SkyhookParty_GetPlayerPartyID(HSQUIRRELVM v)
+static SQRESULT ServerScript_SteamParty_GetPlayerPartyID(HSQUIRRELVM v)
 {
     SQInteger entIndex = 0;
     sq_getinteger(v, 2, &entIndex);
@@ -1294,6 +1411,79 @@ static SQRESULT ServerScript_SkyhookParty_GetPlayerPartyID(HSQUIRRELVM v)
     }
 
     sq_pushstring(v, partyId ? partyId : "", -1);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookMigration_IsEnabled(HSQUIRRELVM v)
+{
+    sq_pushbool(v, g_HostMigration.IsEnabled());
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookMigration_IsRestoring(HSQUIRRELVM v)
+{
+    sq_pushbool(v, g_HostMigration.IsRestoringAsNewHost() && g_HostMigration.HasRestoreCheckpoint());
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookMigration_GetCheckpointJson(HSQUIRRELVM v)
+{
+    const std::string json = g_HostMigration.GetRestoreCheckpointJson();
+    sq_pushstring(v, json.c_str(), static_cast<SQInteger>(json.size()));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookMigration_BroadcastCheckpoint(HSQUIRRELVM v)
+{
+    const SQChar* json = nullptr;
+    sq_getstring(v, 2, &json);
+    if (VALID_CHARSTAR(json))
+    {
+        g_HostMigration.BroadcastCheckpointJson(json);
+    }
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookMigration_SendSessionMeta(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    sq_getinteger(v, 2, &entIndex);
+    if (g_pServer && entIndex >= 1 && entIndex <= g_pServer->GetMaxClients())
+    {
+        CClient* pClient = g_pServer->GetClient(static_cast<int>(entIndex) - 1);
+        if (pClient && pClient->IsConnected() && !pClient->IsFakeClient())
+        {
+            const uint64_t sid = pClient->GetNucleusID();
+            if (sid != 0)
+                g_HostMigration.SendSessionMetaToPeer(sid);
+        }
+    }
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookMigration_NotifyRestoreComplete(HSQUIRRELVM v)
+{
+    g_HostMigration.NotifyRestoreComplete();
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookMigration_ClearCheckpoint(HSQUIRRELVM v)
+{
+    g_HostMigration.ClearRestoreCheckpoint();
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookMigration_GetSequence(HSQUIRRELVM v)
+{
+    sq_pushinteger(v, static_cast<SQInteger>(g_HostMigration.GetMigrationSequence()));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookServer_SetMatchJoinLocked(HSQUIRRELVM v)
+{
+    SQBool locked = SQFalse;
+    sq_getbool(v, 2, &locked);
+    sv_match_join_locked.SetValue(locked ? 1 : 0);
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
@@ -1360,6 +1550,12 @@ void Script_RegisterCoreServerFunctions(CSquirrelVM* s)
     DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_HasTargetLOS, "Returns whether a bot currently has direct line-of-sight to its target", "bool", "int entIndex", false);
     DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_AddExclusionZone, "Registers a temporary bombardment/hazard path exclusion zone for bots", "void", "vector center, float radius, float duration", false);
     DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_RemoveExclusionZone, "Removes a bombardment/hazard path exclusion zone for bots", "void", "vector center, float radius", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_DidLastPathFail, "Returns true if this bot's last NavMesh path failed or it hit repeated terrain stucks", "bool", "int entIndex", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_IsInCover, "Returns true if this bot is currently tucked behind tactical cover", "bool", "int entIndex", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_GetCoverPoint, "Finds a grounded 3D cover position that breaks LOS from threatPos", "vector ornull", "int entIndex, vector threatPos", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_SetDebugLabel, "Sets the live script task label shown in the bot's 3D debug overlay", "void", "int entIndex, string label", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_SetSquadRole, "Assigns squad formation role (0=point, 1=left flank, 2=right flank)", "void", "int entIndex, int roleIndex", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_SetMeleeOnly, "Enables aggressive melee-only rush mode (Shadow Royale shadows / Gun Game knife tier)", "void", "int entIndex, bool meleeOnly", false);
 
     // Skyhook Cloudflare D1 Stats, Persistence & Steam Party Squad Grouping
     DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookStats_GetPlayerSteamID, "Gets the 17-digit SteamID64 for player entIndex from CClient::GetNucleusID()", "string", "int entIndex", false);
@@ -1375,9 +1571,22 @@ void Script_RegisterCoreServerFunctions(CSquirrelVM* s)
     DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookStats_GetPlayerWeaponInt, "Gets a cached D1 per-weapon career stat integer ('kills','damage','headshots') for player entIndex", "int", "int entIndex, string weaponRef, string statName", false);
     DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookStats_GetPlayerLoadoutSlot, "Gets the persisted D1/local item GUID for a single loadout slot key", "string", "int entIndex, string slotKey", false);
     DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookStats_SetPlayerLoadoutSlot, "Persists a single loadout slot (slotKey -> itemGuid) to local disk and Cloudflare D1", "void", "int entIndex, string slotKey, string itemGuid", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookStats_SetPlayerLoadoutBatch, "Atomically persists a JSON object of key -> value slots/prefs/records to local disk and Cloudflare D1 in one request", "void", "int entIndex, string patchJson", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookStats_FetchPlayerProfile, "Asynchronously fetches a connected player's Cloudflare D1 profile, stats, and loadouts", "void", "int entIndex", false);
     DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookStats_GetPlayerLoadout, "Gets the cached D1 loadout JSON for player entIndex", "string", "int entIndex", false);
     DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookStats_SavePlayerLoadout, "Persists a player's loadout JSON to D1 and local cache", "void", "int entIndex, string loadoutJson", false);
-    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookParty_GetPlayerPartyID, "Gets the Steam pre-game Party ID (cl_party_id) sent by connecting player entIndex so squadmates are placed on the same team", "string", "int entIndex", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SteamParty_GetPlayerPartyID, "Gets the Steam pre-game Party ID (cl_party_id) sent by connecting player entIndex so squadmates are placed on the same team", "string", "int entIndex", false);
+
+    // Skyhook Zero-Reload Live Host Migration
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookMigration_IsEnabled, "Returns whether live host migration is enabled", "bool", "", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookMigration_IsRestoring, "Returns true when this server was hot-booted by host migration and has a match checkpoint to restore", "bool", "", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookMigration_GetCheckpointJson, "Gets the latest match-state checkpoint JSON from the previous host", "string", "", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookMigration_BroadcastCheckpoint, "Compresses and reliably broadcasts a match-state checkpoint JSON to all remote clients over Steam SDR", "void", "string json", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookMigration_SendSessionMeta, "Sends Steam Match Lobby & migration metadata to connecting player entIndex", "void", "int entIndex", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookMigration_NotifyRestoreComplete, "Notifies C++ that match & host player restoration completed so the migration overlay can clear", "void", "", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookMigration_ClearCheckpoint, "Clears the pending host migration restore flag/checkpoint", "void", "", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookServer_SetMatchJoinLocked, "Locks or unlocks incoming remote client joins (used to lock Survival/BR matches after start)", "void", "bool locked", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookMigration_GetSequence, "Gets the current host migration generation counter", "int", "", false);
 }
 
 //---------------------------------------------------------------------------------

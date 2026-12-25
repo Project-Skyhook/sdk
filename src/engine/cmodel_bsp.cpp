@@ -29,6 +29,7 @@
 #include "pluginsystem/modsystem.h"
 #ifndef DEDICATED
 #include "networksystem/party.h"
+#include "networksystem/hostmigration.h"
 #include "client/clientstate.h"
 #endif // !DEDICATED
 
@@ -1198,6 +1199,8 @@ void Mod_LoadLoadscreenPakForLevel(const char* const levelName)
     // are not used and shipped on dedicated servers for good reasons! These
     // are client-only.
 #ifndef DEDICATED
+    if (g_HostMigration.ShouldSuppressLoadingPlaque())
+        return;
     v_Mod_LoadLoadscreenPakForLevel(levelName);
 #endif // !DEDICATED
 }

@@ -4,6 +4,7 @@
 #include "host_cmd.h"
 #include "common.h"
 #include "client/client.h"
+#include "networksystem/hostmigration.h"
 #ifndef DEDICATED
 #include "windows/id3dx.h"
 #endif // !DEDICATED
@@ -225,6 +226,18 @@ Host_Shutdown
  systems
 ==================
 */
+static void Host_Disconnect(bool bShowMainMenu)
+{
+	if (g_HostMigration.ShouldSuppressLobbyFallback())
+	{
+		// Keep client off mp_lobby & preserve pinned BSP/GPU world buffers while migrating!
+		v_Host_Disconnect(false);
+		return;
+	}
+
+	v_Host_Disconnect(bShowMainMenu);
+}
+
 static void Host_Shutdown()
 {
 #ifndef DEDICATED
@@ -296,6 +309,7 @@ void VHostCmd::Detour(const bool bAttach) const
 		DetourSetup(&v_Rui_InitPools, &Hk_Rui_InitPools, bAttach);
 #endif // !DEDICATED
 	DetourSetup(&v_Host_SetupUIMaterials, &Host_SetupUIMaterials, bAttach);
+	DetourSetup(&v_Host_Disconnect, &Host_Disconnect, bAttach);
 	DetourSetup(&v_Host_Shutdown, &Host_Shutdown, bAttach);
 	DetourSetup(&v_Host_Status_PrintClient, &Host_Status_PrintClient, bAttach);
 	DetourSetup(&v_DFS_InitializeFeatureFlagDefinitions, &DFS_InitializeFeatureFlagDefinitions, bAttach);

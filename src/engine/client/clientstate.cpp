@@ -23,6 +23,7 @@
 #include "engine/server/server.h"
 #endif // !CLIENT_DLL
 #include "engine/cmodel_bsp.h"
+#include "engine/gl_screen.h"
 #include "engine/sys_dll2.h"
 #include "engine/shared/oob_types.h"
 #include "engine/shared/entitlements.h"
@@ -30,6 +31,7 @@
 #include "networksystem/datacenters.h"
 #include "networksystem/matchmaking.h"
 #include "networksystem/party.h"
+#include "networksystem/hostmigration.h"
 #include "clientstate.h"
 #include "common/callback.h"
 #include "cdll_engine_int.h"
@@ -197,17 +199,68 @@ bool CClientState::VConnectionStart(CClientState* pClient, CNetChan* pChan)
 //------------------------------------------------------------------------------
 void CClientState::VConnectionClosing(CClientState* thisptr, const char* szReason)
 {
+    // Detect unexpected listen-host loss BEFORE teardown so zero-reload host migration
+    // can pin the BSP/GPU world buffers and suppress the mp_lobby kick!
+    g_HostMigration.OnHostConnectionLost(szReason);
+
     CClientState__ConnectionClosing(thisptr, szReason);
+
+    if (g_HostMigration.ShouldSuppressLobbyFallback())
+        return;
 
     // Delay execution to the next frame; this is required to avoid a rare crash.
     // Cannot reload playlists while still disconnecting.
     g_TaskQueue.Dispatch([]()
         {
+            if (g_HostMigration.ShouldSuppressLobbyFallback())
+                return;
             // Reload the local playlist to override the cached
             // one from the server we got disconnected from.
             v_Playlists_Download_f();
             Playlists_SDKInit();
         }, 0);
+}
+
+void CClientState::VDisconnect(CClientState* thisptr, const bool bShowMainMenu)
+{
+    const bool migrating = g_HostMigration.IsMigrating();
+    const bool showMenu = g_HostMigration.ShouldSuppressLobbyFallback() ? false : bShowMainMenu;
+    CClientState__Disconnect(thisptr, showMenu);
+    if (!migrating)
+    {
+        // Cleanly clear match-migration session and leave any stale Steam Match Lobby
+        // whenever we disconnect back to the main menu, server browser, or mp_lobby.
+        g_HostMigration.OnReturnedToLobby();
+    }
+}
+
+bool CClientState::VSetSignonState(CClientState* thisptr, SIGNONSTATE signonState, int spawnCount, NET_SignonState* msg)
+{
+    const bool ok = CClientState__SetSignonState(thisptr, signonState, spawnCount, msg);
+    if (ok && signonState == SIGNONSTATE::SIGNONSTATE_NONE && !g_HostMigration.IsMigrating())
+    {
+        g_HostMigration.OnReturnedToLobby();
+    }
+    else if (ok && signonState == SIGNONSTATE::SIGNONSTATE_FULL && thisptr)
+    {
+        const char* lvl = thisptr->m_szLevelBaseName;
+        const char* pl = v_Playlists_GetCurrent();
+        if (lvl && lvl[0])
+        {
+            if (V_stricmp(lvl, "mp_lobby") == 0)
+            {
+                g_HostMigration.OnReturnedToLobby();
+            }
+            else
+            {
+                const bool wasMigrating = g_HostMigration.IsMigrating();
+                g_HostMigration.OnClientReachedSignonFull(lvl, pl ? pl : "");
+                if (wasMigrating)
+                    SCR_EndLoadingPlaque();
+            }
+        }
+    }
+    return ok;
 }
 
 //------------------------------------------------------------------------------
@@ -1298,6 +1351,8 @@ void VClientState::Detour(const bool bAttach) const
 {
     DetourSetup(&CClientState__ConnectionStart, &CClientState::VConnectionStart, bAttach);
     DetourSetup(&CClientState__ConnectionClosing, &CClientState::VConnectionClosing, bAttach);
+    DetourSetup(&CClientState__Disconnect, &CClientState::VDisconnect, bAttach);
+    DetourSetup(&CClientState__SetSignonState, &CClientState::VSetSignonState, bAttach);
     DetourSetup(&CClientState__ProcessStringCmd, &CClientState::_ProcessStringCmd, bAttach);
     DetourSetup(&CClientState__ProcessServerTick, &CClientState::VProcessServerTick, bAttach);
     DetourSetup(&CClientState__ProcessCreateStringTable, &CClientState::_ProcessCreateStringTable, bAttach);

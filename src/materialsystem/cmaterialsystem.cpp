@@ -121,6 +121,8 @@ void* __fastcall DispatchDrawCall(int64_t a1, uint64_t a2, int a3, int a4, int64
 //---------------------------------------------------------------------------------
 ssize_t SpinPresent(void)
 {
+	HostMigration_RenderThreadFrozenFrame();
+
 	CImguiSystem* const imguiSystem = ImguiSystem();
 
 	if (imguiSystem->IsInitialized())

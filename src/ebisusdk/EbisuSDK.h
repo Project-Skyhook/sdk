@@ -104,6 +104,7 @@ inline const char*(*EbisuSDK_GetLanguage)(void);
 
 ///////////////////////////////////////////////////////////////////////////////
 extern ConVar steam_auth_identity;
+extern ConVar qm_bot_fill;
 
 void HEbisuSDK_Init();
 void HEbisuSDK_Shutdown();

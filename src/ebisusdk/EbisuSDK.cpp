@@ -6,8 +6,14 @@
 #include "steamsdk/steamplatform.h"
 #include "networksystem/listmanager.h"
 #include "networksystem/statsclient.h"
+#include "networksystem/hostmanager.h"
+#include "networksystem/hostmigration.h"
+#include "networksystem/pylon.h"
+#include "rtech/playlists/playlists.h"
 #include "engine/cmd.h"
 #include "engine/server/sv_main.h"
+#include "engine/server/server.h"
+#include "game/server/bots/bot_manager.h"
 #include "vscript/vscript.h"
 #include "vscript/languages/squirrel_re/include/sqvm.h"
 
@@ -26,6 +32,9 @@ static ConVar steam_overlay_pos("steam_overlay_pos", "1", FCVAR_RELEASE | FCVAR_
 
 ConVar steam_auth_identity("steam_auth_identity", "skyhook", FCVAR_RELEASE,
 	"Service identity string passed to ISteamUser::GetAuthTicketForWebApi");
+
+ConVar qm_bot_fill("qm_bot_fill", "1", FCVAR_RELEASE | FCVAR_ARCHIVE,
+	"Automatically fill Quick Match listen servers with AI bots when not enough human players are in queue.");
 
 //-----------------------------------------------------------------------------
 // Purpose: maps a Steam language name to an Apex locale name if supported
@@ -208,14 +217,71 @@ void HEbisuSDK_Init()
 			{
 				const std::string persona = SteamPlatform::GetPersonaName();
 				const std::string hostTitle = (persona.empty() ? std::string("Skyhook") : persona) + "'s Match";
-				const std::string cmd =
-					"pylon_host_visibility 2; sv_steam_transport 1; "
-					"hostname \"" + hostTitle + "\"; "
-					"launchplaylist \"" + playlist + "\"; "
-					"map \"" + map + "\"\n";
 				Msg(eDLL_T::CLIENT, "[QuickMatch] Elected lowest-ping listen host! Launching %s on %s...\n",
 					playlist.c_str(), map.c_str());
-				Cbuf_AddText(Cbuf_GetCurrentPlayer(), cmd.c_str(), cmd_source_t::kCommandSrcCode);
+
+				// Always start a newly elected match unlocked for incoming joins.
+				sv_match_join_locked.SetValue(0);
+
+				// Apply Bot Fill preference for Quick Match (disabled for practice/staging playlists).
+				const bool isPractice =
+					V_stricmp(playlist.c_str(), "survival_firingrange") == 0 ||
+					V_stricmp(playlist.c_str(), "survival_training") == 0 ||
+					V_stricmp(map.c_str(), "mp_rr_canyonlands_staging") == 0;
+
+				if (qm_bot_fill.GetBool() && !isPractice)
+				{
+					int minP = 1;
+					int maxP = 60;
+					std::string defMap;
+					Playlists_GetQuickMatchRules(playlist.c_str(), minP, maxP, defMap);
+					if (maxP <= 0 || maxP > 60)
+						maxP = 60;
+
+					// Sensible fallback caps if a mixtape/LTM playlist inherits 60 from survival.
+					if (maxP == 60)
+					{
+						if (V_stristr(playlist.c_str(), "tdm") || V_stristr(playlist.c_str(), "gungame") || V_stristr(playlist.c_str(), "_gg"))
+							maxP = 12;
+						else if (V_stristr(playlist.c_str(), "ctf"))
+							maxP = 18;
+						else if (V_stristr(playlist.c_str(), "holiday") || V_stristr(playlist.c_str(), "winter_express"))
+							maxP = 9;
+						else if (V_stristr(playlist.c_str(), "straight_shot"))
+							maxP = 30;
+					}
+
+					bot_autofill.SetValue(maxP);
+					Msg(eDLL_T::CLIENT, "[QuickMatch] Bot Fill ON -> bot_autofill %d for playlist '%s'\n",
+						maxP, playlist.c_str());
+				}
+				else
+				{
+					bot_autofill.SetValue(0);
+					Msg(eDLL_T::CLIENT, "[QuickMatch] Bot Fill OFF -> bot_autofill 0\n");
+				}
+
+				pylon_host_visibility.SetValue(2);
+				if (hostname)
+					hostname->SetValue(hostTitle.c_str());
+				Cbuf_AddText(Cbuf_GetCurrentPlayer(), "sv_steam_transport 1\n", cmd_source_t::kCommandSrcCode);
+				if (g_pPlaylistMapToLoad)
+					*g_pPlaylistMapToLoad = '\0';
+				g_ServerHostManager.LaunchServer(map.c_str(), playlist.c_str());
+			}, 0);
+		};
+		callbacks.onMatchLobbyHostLeft = [](uint64_t lobbyId, uint64_t departedSteamId)
+		{
+			g_TaskQueue.Dispatch([lobbyId, departedSteamId]()
+			{
+				g_HostMigration.OnMatchLobbyHostLeft(lobbyId, departedSteamId);
+			}, 0);
+		};
+		callbacks.onMatchLobbyMigratedHost = [](uint64_t newHostSteamId, uint64_t lobbyId, uint32_t seq, const std::string& netKey, const std::string& map, const std::string& playlist, const std::string& serverName)
+		{
+			g_TaskQueue.Dispatch([newHostSteamId, lobbyId, seq, netKey, map, playlist, serverName]()
+			{
+				g_HostMigration.OnNewHostReadyReceived(newHostSteamId, lobbyId, seq, netKey, map, playlist, serverName);
 			}, 0);
 		};
 
@@ -242,7 +308,7 @@ void HEbisuSDK_Init()
 				{
 					g_TaskQueue.Dispatch([prof]()
 					{
-						SteamPlatform::SetPartyMemberState("", "", false, prof.level, prof.kills, prof.wins, false);
+						SteamPlatform::SetPartyMemberStats(prof.level, prof.xp, prof.kills, prof.deaths, prof.wins, prof.damage, prof.matches);
 #ifndef DEDICATED
 						if (Script_GetScriptHandle(SQCONTEXT::UI))
 						{

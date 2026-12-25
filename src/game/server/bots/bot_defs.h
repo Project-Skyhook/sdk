@@ -1,6 +1,7 @@
 //=============================================================================//
 //
-// Purpose: Skyhook Bot definitions, input masks, AutoPlayer aim/combat state
+// Purpose: Skyhook AutoPlayer definitions, input masks, predictive navigation
+//          state, cover-peek state machine, utility scores, and debug telemetry
 //
 //=============================================================================//
 #ifndef SKYHOOK_BOT_DEFS_H
@@ -10,6 +11,7 @@
 #include "mathlib/vector.h"
 #include "game/shared/predictioncopy.h"
 #include "game/shared/r1/weapon_inventory.h"
+#include <cstring>
 
 namespace SkyhookBots
 {
@@ -61,6 +63,15 @@ namespace SkyhookBots
 		BOT_GOAL_SKYDIVE = 7,
 		BOT_GOAL_FOLLOW_LEADER = 8,
 		BOT_GOAL_OBJECTIVE = 9,
+		BOT_GOAL_COUNT = 10,
+	};
+
+	enum BotPeekState_e : int
+	{
+		PEEK_NONE = 0,
+		PEEK_MOVE_TO_COVER = 1,
+		PEEK_HOLDING_COVER = 2,
+		PEEK_PEEKING_OUT = 3,
 	};
 
 	struct BotDifficultyProfile_t
@@ -68,7 +79,7 @@ namespace SkyhookBots
 		float difficulty;          // Clamped [0..1] effective skill
 		float reactionTimeSec;     // Delay before opening fire on new target
 		float aimTurnSpeedDeg;     // Max degrees/sec angular slew
-		float leadAccuracy;        // 0..1 projectile velocity lead accuracy
+		float leadAccuracy;        // 0..1 projectile velocity & gravity lead accuracy
 		float fireToleranceDeg;    // Max angular error allowed to pull trigger
 		float strafeAgility;       // 0..1 frequency & crispness of strafe changes
 		float crouchDodgeChance;   // 0..1 chance to crouch-weave during duel
@@ -77,6 +88,7 @@ namespace SkyhookBots
 		float burstOnDuration;     // Long-range burst fire window
 		float burstOffDuration;    // Pause between bursts at long range
 		float hitChanceScale;      // Scales base retail hit probability by difficulty
+		float coverUsageBias;      // 0..1 willingness to use cover & peeking
 	};
 
 	inline BotDifficultyProfile_t BuildDifficultyProfile(float d)
@@ -88,17 +100,18 @@ namespace SkyhookBots
 
 		BotDifficultyProfile_t p{};
 		p.difficulty        = d;
-		p.reactionTimeSec   = lerp(0.48f, 0.10f, d);
-		p.aimTurnSpeedDeg   = lerp(185.0f, 560.0f, d);
-		p.leadAccuracy      = lerp(0.20f, 0.94f, d);
-		p.fireToleranceDeg  = lerp(14.0f, 6.0f, d);
-		p.strafeAgility     = lerp(0.30f, 1.0f, d);
-		p.crouchDodgeChance = lerp(0.06f, 0.44f, d);
-		p.jumpStrafeChance  = lerp(0.04f, 0.28f, d);
-		p.headAimBias       = lerp(0.06f, 0.50f, d);
-		p.burstOnDuration   = lerp(0.28f, 0.62f, d);
-		p.burstOffDuration  = lerp(0.42f, 0.12f, d);
-		p.hitChanceScale    = lerp(0.65f, 2.25f, d);
+		p.reactionTimeSec   = lerp(0.45f, 0.09f, d);
+		p.aimTurnSpeedDeg   = lerp(200.0f, 580.0f, d);
+		p.leadAccuracy      = lerp(0.25f, 0.95f, d);
+		p.fireToleranceDeg  = lerp(13.5f, 5.5f, d);
+		p.strafeAgility     = lerp(0.35f, 1.0f, d);
+		p.crouchDodgeChance = lerp(0.08f, 0.48f, d);
+		p.jumpStrafeChance  = lerp(0.05f, 0.30f, d);
+		p.headAimBias       = lerp(0.08f, 0.52f, d);
+		p.burstOnDuration   = lerp(0.28f, 0.65f, d);
+		p.burstOffDuration  = lerp(0.40f, 0.11f, d);
+		p.hitChanceScale    = lerp(0.70f, 2.35f, d);
+		p.coverUsageBias    = lerp(0.35f, 0.95f, d);
 		return p;
 	}
 
@@ -106,6 +119,16 @@ namespace SkyhookBots
 	constexpr int kMaxBotSlots = 128;
 	constexpr int kMaxHazardZones = 16;
 	constexpr int kMaxTrackedTargets = 8;
+	constexpr int kMaxClearHistory = 8;
+	constexpr int kMaxStuckAvoidPoints = 4;
+	constexpr int kMaxDebugFeelers = 12;
+
+	struct BotDebugFeeler_t
+	{
+		Vector3D start = Vector3D(0.0f, 0.0f, 0.0f);
+		Vector3D end = Vector3D(0.0f, 0.0f, 0.0f);
+		int status = 0; // 0=clear, 1=blocked, 2=vault/climb, 3=cliff, 4=chosen
+	};
 
 	struct BotHazardZone_t
 	{
@@ -172,6 +195,11 @@ namespace SkyhookBots
 		// Target velocity change tracking for reacquisition penalty
 		Vector3D prevTargetVel = Vector3D(0.0f, 0.0f, 0.0f);
 		float reacquireUntilTime = 0.0f;
+
+		// Debug telemetry
+		Vector3D lastLeadPos = Vector3D(0.0f, 0.0f, 0.0f);
+		Vector3D lastFinalAimPos = Vector3D(0.0f, 0.0f, 0.0f);
+		float lastAimRadius = 0.0f;
 	};
 
 	struct BotState_t
@@ -183,33 +211,76 @@ namespace SkyhookBots
 		float rngSeed = 0.0f;
 		uint32_t rngState = 1u;
 		float landedTime = -1.0f;       // Timestamp when bot left skydive/spawned grounded
+		int squadRole = 0;              // 0=point, 1=left flank, 2=right flank
+		bool meleeOnly = false;         // Shadow Royale shadow / Gun Game knife tier
 
-		// Current Utility AI goal
+		// Current Utility AI goal & score breakdown
 		BotGoalType_e currentGoal = BOT_GOAL_ROAM;
 		float goalCommitUntil = 0.0f;
 		Vector3D goalPos = Vector3D(0.0f, 0.0f, 0.0f);
 		bool hasGoalPos = false;
+		float lastGoalScores[BOT_GOAL_COUNT] = {};
+		float lastEffectiveDiff = 0.5f;
 
 		// Smooth eye angles maintained across ticks
 		QAngle viewAngles = QAngle(0.0f, 0.0f, 0.0f);
 		bool anglesInitialized = false;
 
-		// NavMesh path state
+		// NavMesh path & corridor state (retail r5-270 updateWaypointProgress)
 		Vector3D waypoints[kMaxBotWaypoints];
+		bool waypointIsJump[kMaxBotWaypoints];
 		int waypointCount = 0;
 		int currentWaypoint = 0;
+		Vector3D prevWaypointPos = Vector3D(0.0f, 0.0f, 0.0f);
 		Vector3D pathGoal = Vector3D(0.0f, 0.0f, 0.0f);
 		float nextRepathTime = 0.0f;
+		float outsideCorridorSince = -1.0f;
+		float lastWpDist2D = 99999.0f;
+		float wpNoProgressSince = -1.0f;
+		bool lastPathFailed = false;
+		bool lastPathPartial = false;
+		bool navMeshActive = false;
 
-		// Stuck recovery & movement flourishes
+		// Retail StuckEscapeProcedure, Breadcrumbs & Local Obstacle Repulsion
+		Vector3D clearHistory[kMaxClearHistory];
+		int clearHistoryHead = 0;
+		int clearHistoryCount = 0;
+		Vector3D stuckAvoidPoints[kMaxStuckAvoidPoints];
+		float stuckAvoidExpires[kMaxStuckAvoidPoints] = {};
+		int stuckAvoidCursor = 0;
+		bool inStuckEscape = false;
+		Vector3D stuckEscapeTarget = Vector3D(0.0f, 0.0f, 0.0f);
+		float stuckEscapeUntil = 0.0f;
+		int stuckEscapeRetries = 0;
+
+		// Predictive geometry steering, headroom crouch, door handling & Apex movement tech
 		Vector3D lastProgressPos = Vector3D(0.0f, 0.0f, 0.0f);
 		float lastProgressTime = 0.0f;
+		int consecutiveStuckCount = 0;
 		float jumpUntilTime = 0.0f;
+		float climbUntilTime = 0.0f;
 		float slideUntilTime = 0.0f;
+		float slideJumpAtTime = 0.0f;
 		float nextSlideTime = 0.0f;
+		float airStrafeDir = 1.0f;
 		float unstuckStrafeUntil = 0.0f;
 		float unstuckStrafeDir = 1.0f;
 		float doorUseUntil = 0.0f;
+		float doorDetectedTime = -1.0f;
+		float crouchForCeilingUntil = 0.0f;
+		float geoSteerOffsetDeg = 0.0f;
+		float geoSteerCommitUntil = 0.0f;
+		float geoSteerCommitDir = 0.0f;
+		float nextGeoScanTime = 0.0f;
+		float cachedSlopeZ = 0.0f;
+		float cachedCenterClear = 240.0f;
+		bool  cachedCliffAhead = false;
+		bool  sprintPulseToggle = false;
+		Vector3D smoothedSteerDir = Vector3D(1.0f, 0.0f, 0.0f);
+
+		// Debug feelers captured on latest predictive steering scan
+		BotDebugFeeler_t debugFeelers[kMaxDebugFeelers];
+		int debugFeelerCount = 0;
 
 		// Roaming state
 		Vector3D roamTarget = Vector3D(0.0f, 0.0f, 0.0f);
@@ -230,13 +301,22 @@ namespace SkyhookBots
 		// Polar aim-offset & hit-chance controller
 		BotAimState_t aim;
 
-		// Suppressive fire & tactical cover/peek state
+		// Suppressive fire & Retail Cover-Peek Tactical State Machine
 		float suppressStartTime = -1.0f;
 		float suppressUntilTime = 0.0f;
 		bool  seekingCover = false;
+		BotPeekState_e peekState = PEEK_NONE;
 		Vector3D coverPos = Vector3D(0.0f, 0.0f, 0.0f);
+		Vector3D peekPos = Vector3D(0.0f, 0.0f, 0.0f);
+		Vector3D altPeekPos = Vector3D(0.0f, 0.0f, 0.0f);
+		bool  hasAltPeek = false;
+		bool  usingAltPeek = false;
+		bool  isHeadglitchCover = false;
 		float coverUntilTime = 0.0f;
+		float peekPhaseUntil = 0.0f;
+		float coverRefreshAt = 0.0f;
 		float nextCoverSearchTime = 0.0f;
+		float nextOrdnanceTime = 0.0f;
 
 		// Revenge / damage reaction & shield-crack detection
 		int lastAttackerEdict = -1;
@@ -262,6 +342,10 @@ namespace SkyhookBots
 		WeaponInventorySlot_t pendingWeaponSlot = WEAPON_INVENTORY_SLOT_INVALID;
 		float pendingWeaponUntil = 0.0f;
 
+		// Live debug strings (mode objective + C++ sub-action)
+		char debugScriptLabel[64] = {};
+		char debugSubState[48] = {};
+
 		// Think scheduling
 		float nextBrainEvalTime = 0.0f;
 
@@ -277,6 +361,49 @@ namespace SkyhookBots
 			return lo + (hi - lo) * NextRand01();
 		}
 
+		void SetSubState(const char* txt)
+		{
+			if (!txt)
+			{
+				debugSubState[0] = '\0';
+				return;
+			}
+			std::strncpy(debugSubState, txt, sizeof(debugSubState) - 1);
+			debugSubState[sizeof(debugSubState) - 1] = '\0';
+		}
+
+		void SetScriptLabel(const char* txt)
+		{
+			if (!txt)
+			{
+				debugScriptLabel[0] = '\0';
+				return;
+			}
+			std::strncpy(debugScriptLabel, txt, sizeof(debugScriptLabel) - 1);
+			debugScriptLabel[sizeof(debugScriptLabel) - 1] = '\0';
+		}
+
+		void RecordClearPosition(const Vector3D& pos)
+		{
+			if (clearHistoryCount > 0)
+			{
+				const int lastIdx = (clearHistoryHead + kMaxClearHistory - 1) % kMaxClearHistory;
+				if ((clearHistory[lastIdx] - pos).LengthSqr() < (96.0f * 96.0f))
+					return;
+			}
+			clearHistory[clearHistoryHead] = pos;
+			clearHistoryHead = (clearHistoryHead + 1) % kMaxClearHistory;
+			if (clearHistoryCount < kMaxClearHistory)
+				++clearHistoryCount;
+		}
+
+		void AddStuckAvoidPoint(const Vector3D& pos, float curTime, float ttlSec = 14.0f)
+		{
+			stuckAvoidPoints[stuckAvoidCursor] = pos;
+			stuckAvoidExpires[stuckAvoidCursor] = curTime + ttlSec;
+			stuckAvoidCursor = (stuckAvoidCursor + 1) % kMaxStuckAvoidPoints;
+		}
+
 		void Reset(int slotEdict, float curTime)
 		{
 			*this = BotState_t{};
@@ -287,11 +414,13 @@ namespace SkyhookBots
 			if (rngState == 0) rngState = 1u;
 			rngSeed = NextRand01();
 			personalityOffset = (rngSeed - 0.5f) * 0.20f;
+			squadRole = slotEdict % 3;
 			landedTime = curTime;
 			lastProgressTime = curTime;
 			nextRoamPickTime = curTime + 0.5f + rngSeed;
 			nextStrafeFlipTime = curTime + 0.5f + rngSeed * 0.4f;
 			strafeDir = (slotEdict & 1) ? 1.0f : -1.0f;
+			SetSubState("INIT");
 		}
 	};
 

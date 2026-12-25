@@ -705,7 +705,13 @@ void CBrowser::DrawBrowserPanel(void)
 #else
                 constexpr bool kCanHost = true;
 #endif
-                SteamPlatform::StartQuickMatch(kQmPlaylists[m_quickMatchPlaylistIdx], kQmMaps[m_quickMatchPlaylistIdx], kCanHost, 8);
+                const char* pl = kQmPlaylists[m_quickMatchPlaylistIdx];
+                int minPlayers = 1;
+                int maxPlayers = 60;
+                std::string playlistMap;
+                Playlists_GetQuickMatchRules(pl, minPlayers, maxPlayers, playlistMap);
+                const std::string targetMap = !playlistMap.empty() ? playlistMap : std::string(kQmMaps[m_quickMatchPlaylistIdx]);
+                SteamPlatform::StartQuickMatch(pl, targetMap, kCanHost, minPlayers, maxPlayers, 5);
             }
             ImGui::SameLine(0.0f, 10.0f);
             ImGui::AlignTextToFramePadding();

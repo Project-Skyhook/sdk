@@ -82,6 +82,8 @@ class CClientState : CS_INetChannelHandler, IConnectionlessPacketHandler, IServe
 public: // Hook statics.
 	static bool VConnectionStart(CClientState* pClient, CNetChan* pChan);
 	static void VConnectionClosing(CClientState* thisptr, const char* szReason);
+	static void VDisconnect(CClientState* thisptr, const bool bShowMainMenu);
+	static bool VSetSignonState(CClientState* thisptr, SIGNONSTATE signonState, int spawnCount, NET_SignonState* msg);
 	static bool _ProcessStringCmd(CClientState* thisptr, NET_StringCmd* msg);
 	static bool VProcessServerTick(CClientState* thisptr, SVC_ServerTick* msg);
 	static bool _ProcessCreateStringTable(CClientState* thisptr, SVC_CreateStringTable* msg);

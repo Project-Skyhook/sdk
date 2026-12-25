@@ -8,6 +8,8 @@ add_sources( SOURCE_GROUP "Management"
     "bansystem.h"
     "hostmanager.cpp"
     "hostmanager.h"
+    "hostmigration.cpp"
+    "hostmigration.h"
     "listmanager.cpp"
     "listmanager.h"
 )
