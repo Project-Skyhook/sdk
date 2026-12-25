@@ -38,7 +38,7 @@ static ConVar con_suggest_helptext("con_suggest_helptext", "1", FCVAR_RELEASE, "
 static ConVar con_suggest_textures("con_suggest_textures", "1", FCVAR_RELEASE, "Show help textures in autocomplete panel");
 
 static ConVar con_suggest_panel_width("con_suggest_panel_width", "0.0f", FCVAR_RELEASE, "The maximum width of the console's autocomplete panel", true, 0.f, false, 0.f);
-static ConVar con_suggest_panel_height("con_suggest_panel_height", "220.0f", FCVAR_RELEASE, "The maximum height of the console's autocomplete panel", true, 0.f, false, 0.f);
+static ConVar con_suggest_panel_height("con_suggest_panel_height", "258.0f", FCVAR_RELEASE, "The maximum height of the console's autocomplete panel", true, 0.f, false, 0.f);
 
 static ConVar con_suggest_scroll_snap_adjust_min("con_suggest_scroll_snap_adjust_min", "2.0f", FCVAR_RELEASE, "The adjustment value subtracted from the item's min bounds to correct scroll snapping in the autocomplete panel");
 static ConVar con_suggest_scroll_snap_adjust_max("con_suggest_scroll_snap_adjust_max", "1.0f", FCVAR_RELEASE, "The adjustment value subtracted from the item's max bounds to correct scroll snapping in the autocomplete panel");
@@ -158,11 +158,6 @@ void CConsole::RunFrame(void)
      **************************/
     if (RunAutoComplete())
     {
-        if (m_surfaceStyle != ImGuiStyle_t::LEGACY)
-        {
-            m_autoCompleteWindowPos.y += 2.0f;
-        }
-
         ImGui::SetNextWindowPos(m_autoCompleteWindowPos);
         ImGui::SetNextWindowSize(m_autoCompleteWindowRect);
 
@@ -170,7 +165,7 @@ void CConsole::RunFrame(void)
 
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);          autoCompleteStyleVars++;
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 2.0f);            autoCompleteStyleVars++;
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.f, 5.f)); autoCompleteStyleVars++;
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(4.f, 4.f)); autoCompleteStyleVars++;
         ImGui::PushStyleVar(ImGuiStyleVar_Alpha, m_fadeAlpha);              autoCompleteStyleVars++;
         ImGui::PushStyleColor(ImGuiCol_WindowBg, SkyhookUI::kCardBg);
         ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0f, 1.0f, 1.0f, 0.08f));
@@ -684,187 +679,226 @@ void CConsole::DrawOptionsPanel(void)
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: returns flag texture index for CommandBase (must be aligned with resource.h!)
-//          in the future we should build the texture procedurally with use of popcnt.
-// Input  : nFlags - 
+// Purpose: returns a sleek compact scope/type badge label + colors for a command/cvar
 //-----------------------------------------------------------------------------
-static int GetFlagTextureIndex(const int flags)
+static void GetSuggestBadgeInfo(const int flags, const bool isCommand, const char*& outLabel, ImVec4& outBg, ImVec4& outFg)
 {
-    switch (flags) // All indices for single/dual flag textures.
+    if (flags == COMMAND_COMPLETION_MARKER)
     {
-    case FCVAR_DEVELOPMENTONLY:
-        return 9;
-    case FCVAR_GAMEDLL:
-        return 10;
-    case FCVAR_CLIENTDLL:
-        return 11;
-    case FCVAR_REPLICATED:
-        return 12;
-    case FCVAR_CHEAT:
-        return 13;
-    case FCVAR_RELEASE:
-        return 14;
-    case FCVAR_MATERIAL_SYSTEM_THREAD:
-        return 15;
-    case FCVAR_DEVELOPMENTONLY | FCVAR_GAMEDLL:
-        return 16;
-    case FCVAR_DEVELOPMENTONLY | FCVAR_CLIENTDLL:
-        return 17;
-    case FCVAR_DEVELOPMENTONLY | FCVAR_REPLICATED:
-        return 18;
-    case FCVAR_DEVELOPMENTONLY | FCVAR_CHEAT:
-        return 19;
-    case FCVAR_DEVELOPMENTONLY | FCVAR_MATERIAL_SYSTEM_THREAD:
-        return 20;
-    case FCVAR_REPLICATED | FCVAR_CHEAT:
-        return 21;
-    case FCVAR_REPLICATED | FCVAR_RELEASE:
-        return 22;
-    case FCVAR_GAMEDLL | FCVAR_CHEAT:
-        return 23;
-    case FCVAR_GAMEDLL | FCVAR_RELEASE:
-        return 24;
-    case FCVAR_CLIENTDLL | FCVAR_CHEAT:
-        return 25;
-    case FCVAR_CLIENTDLL | FCVAR_RELEASE:
-        return 26;
-    case FCVAR_MATERIAL_SYSTEM_THREAD | FCVAR_CHEAT:
-        return 27;
-    case FCVAR_MATERIAL_SYSTEM_THREAD | FCVAR_RELEASE:
-        return 28;
-    case COMMAND_COMPLETION_MARKER:
-        return 29;
-
-    default: // Hit when flag is zero/non-indexed or 3+ bits are set.
-
-        const unsigned int v = __popcnt(flags);
-        switch (v)
-        {
-        case 0:
-            return 0; // Pink checker texture (FCVAR_NONE)
-        case 1:
-            return 1; // Yellow checker texture (non-indexed).
-        default:
-
-            // If 3 or more bits are set, we test the flags
-            // and display the appropriate checker texture.
-            const bool mul = v > 2;
-
-            if (flags & FCVAR_DEVELOPMENTONLY)
-            {
-                return mul ? 4 : 3;
-            }
-            else if (flags & FCVAR_CHEAT)
-            {
-                return mul ? 6 : 5;
-            }
-            else if (flags & FCVAR_RELEASE && // RELEASE command but no context restriction.
-                !(flags & FCVAR_SERVER_CAN_EXECUTE) &&
-                !(flags & FCVAR_CLIENTCMD_CAN_EXECUTE))
-            {
-                return mul ? 8 : 7;
-            }
-
-            // Rainbow checker texture (user needs to manually check flags).
-            // These commands are not restricted if ran from the same context.
-            return 2;
-        }
+        outLabel = "ARG";
+        outBg = ImVec4(0.26f, 0.28f, 0.31f, 0.70f);
+        outFg = SkyhookUI::kTextPrimary;
+        return;
     }
+    if (flags & FCVAR_CHEAT)
+    {
+        outLabel = "CHT";
+        outBg = ImVec4(0.72f, 0.23f, 0.23f, 0.22f);
+        outFg = SkyhookUI::kRoseText;
+        return;
+    }
+    if (flags & FCVAR_DEVELOPMENTONLY)
+    {
+        outLabel = "DEV";
+        outBg = ImVec4(0.88f, 0.69f, 0.28f, 0.18f);
+        outFg = SkyhookUI::kAmber;
+        return;
+    }
+    if (flags & FCVAR_REPLICATED)
+    {
+        outLabel = "REP";
+        outBg = ImVec4(0.35f, 0.56f, 0.78f, 0.20f);
+        outFg = ImVec4(0.65f, 0.80f, 0.95f, 1.00f);
+        return;
+    }
+    if (flags & FCVAR_GAMEDLL)
+    {
+        outLabel = "SV";
+        outBg = ImVec4(0.35f, 0.56f, 0.78f, 0.18f);
+        outFg = ImVec4(0.65f, 0.80f, 0.95f, 1.00f);
+        return;
+    }
+    if (flags & FCVAR_CLIENTDLL)
+    {
+        outLabel = "CL";
+        outBg = ImVec4(0.32f, 0.72f, 0.47f, 0.18f);
+        outFg = SkyhookUI::kGreenSoftText;
+        return;
+    }
+
+    outLabel = isCommand ? "CMD" : "VAR";
+    outBg = ImVec4(1.00f, 1.00f, 1.00f, 0.06f);
+    outFg = SkyhookUI::kTextMuted;
 }
-
-//-----------------------------------------------------------------------------
-// Purpose: adds an icon hint to the suggest panel
-// Input  : &cvarInfo - 
-//          &flagIconHandles - 
-//-----------------------------------------------------------------------------
-static void AddHint(const ConVarFlags::FlagDesc_t& cvarInfo, const vector<MODULERESOURCE>& flagIconHandles)
-{
-    const int hintTexIdx = GetFlagTextureIndex(cvarInfo.bit);
-    const MODULERESOURCE& hintRes = flagIconHandles[hintTexIdx];
-
-    ImGui::Image((ImTextureID)(intptr_t)hintRes.m_idIcon, ImVec2(float(hintRes.m_nWidth), float(hintRes.m_nHeight)));
-    ImGui::SameLine();
-    ImGui::TextEx(cvarInfo.shortdesc, nullptr, ImGuiTextFlags_NoWidthForLargeClippedText);
-};
 
 //-----------------------------------------------------------------------------
 // Purpose: draws the autocomplete panel with results based on user input
 //-----------------------------------------------------------------------------
 void CConsole::DrawAutoCompletePanel(void)
 {
-    const static int autoCompleteWindowFlags = 
-        ImGuiWindowFlags_NoTitleBar                |
-        ImGuiWindowFlags_NoMove                    |
-        ImGuiWindowFlags_NoSavedSettings           |
-        ImGuiWindowFlags_NoFocusOnAppearing        |
-        ImGuiWindowFlags_AlwaysVerticalScrollbar   |
-        ImGuiWindowFlags_AlwaysHorizontalScrollbar;
+    const static int autoCompleteWindowFlags =
+        ImGuiWindowFlags_NoTitleBar          |
+        ImGuiWindowFlags_NoMove              |
+        ImGuiWindowFlags_NoSavedSettings     |
+        ImGuiWindowFlags_NoFocusOnAppearing  |
+        ImGuiWindowFlags_NoResize;
 
     ImGui::Begin("##Console_DrawAutoCompletePanel_Suggest", nullptr, autoCompleteWindowFlags);
-    ImGui::PushFont(ImguiSystem()->GetMonoFont());
+    ImFont* const monoFont = ImguiSystem()->GetMonoFont();
     ImGui::PushItemFlag(ImGuiItemFlags_NoTabStop, true);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 1.0f));
 
     ImGuiWindow* const autocompleteWindow = ImGui::GetCurrentWindow();
 
-    // NOTE: this makes sure we always draw this window behind the main console
-    // window, this is necessary as otherwise if you were to drag another
-    // window above the console, and then focus on the console again, that
-    // window will now be in between the console window and the autocomplete
-    // suggest window.
+    // Keep autocomplete panel paired directly with the console window z-order.
     ImGui::BringWindowToDisplayBehind(autocompleteWindow, m_mainWindow);
 
-    const ImGuiStyle& style = ImGui::GetStyle();
-    const ImVec2 startCursorPos = ImGui::GetCursorScreenPos();
+    const float startY = ImGui::GetCursorScreenPos().y;
+    const float rowW = ImGui::GetContentRegionAvail().x;
+    constexpr float kRowH = 24.0f;
+    const bool showBadges = con_suggest_textures.GetBool();
+    const bool showHelp = con_suggest_helptext.GetBool();
+    const size_t queryLen = strlen(m_inputTextBuf);
 
-    const float startY = startCursorPos.y; // Initial Y position in screen space.
-    ImGui::SetCursorScreenPos({ startCursorPos.x, startY + style.FramePadding.y });
+    ImDrawList* const dl = ImGui::GetWindowDrawList();
 
     for (size_t i = 0, ns = m_vecSuggest.size(); i < ns; i++)
     {
         const ConAutoCompleteSuggest_s& suggest = m_vecSuggest[i];
-        const bool isIndexActive = m_suggestPos == ssize_t(i);
+        const bool isIndexActive = (m_suggestPos == ssize_t(i));
 
         ImGui::PushID(static_cast<int>(i));
 
-        if (m_autoCompleteTexturesLoaded && con_suggest_textures.GetBool())
+        const ImVec2 rowMin = ImGui::GetCursorScreenPos();
+        const ImVec2 rowMax(rowMin.x + rowW, rowMin.y + kRowH);
+
+        const bool clicked = ImGui::InvisibleButton("##SuggestRow", ImVec2(rowW, kRowH));
+        const bool hovered = ImGui::IsItemHovered();
+        const float hT = SkyhookUI::AnimFloat(ImGui::GetItemID(), hovered ? 1.0f : 0.0f, 18.0f);
+
+        // Row background + keyboard-selection left bar
+        if (isIndexActive)
         {
-            // Show the flag texture before the cvar name.
-            const int mainTexIdx = GetFlagTextureIndex(suggest.flags);
-            const MODULERESOURCE& mainRes = m_vecFlagIcons[mainTexIdx];
-
-            ImGui::Image((ImTextureID)(intptr_t)mainRes.m_idIcon, ImVec2(float(mainRes.m_nWidth), float(mainRes.m_nHeight)));
-
-            // Show a more detailed description of the flag when user hovers over the texture.
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_RectOnly) &&
-                suggest.flags != COMMAND_COMPLETION_MARKER)
-            {
-                ImGui::BeginTooltip();
-                bool isFlagSet = false;
-
-                // Reverse loop to display the most significant flag first.
-                for (int j = IM_ARRAYSIZE(g_ConVarFlags.m_FlagsToDesc); (j--) > 0;)
-                {
-                    const ConVarFlags::FlagDesc_t& info = g_ConVarFlags.m_FlagsToDesc[j];
-                    if (suggest.flags & info.bit)
-                    {
-                        isFlagSet = true;
-                        AddHint(info, m_vecFlagIcons);
-                    }
-                }
-                if (!isFlagSet) // Display the FCVAR_NONE flag if no flags are set.
-                {
-                    AddHint(g_ConVarFlags.m_FlagsToDesc[0], m_vecFlagIcons);
-                }
-
-                ImGui::EndTooltip();
-            }
-
-            ImGui::SameLine();
+            dl->AddRectFilled(rowMin, rowMax, SkyhookUI::ToU32(ImVec4(1.0f, 1.0f, 1.0f, 0.11f), m_fadeAlpha), 2.0f);
+            dl->AddRectFilled(ImVec2(rowMin.x, rowMin.y + 3.0f), ImVec2(rowMin.x + 2.0f, rowMax.y - 3.0f),
+                SkyhookUI::ToU32(SkyhookUI::kAccent, m_fadeAlpha), 0.0f);
+        }
+        else if (hT > 0.01f)
+        {
+            dl->AddRectFilled(rowMin, rowMax, SkyhookUI::ToU32(ImVec4(1.0f, 1.0f, 1.0f, 0.06f * hT), m_fadeAlpha), 2.0f);
         }
 
-        if (ImGui::Selectable(suggest.text.c_str(), isIndexActive))
+        float curX = rowMin.x + 8.0f;
+        const float midY = rowMin.y + kRowH * 0.5f;
+
+        // Clean compact scope/type micro-tag (replaces raw checkerbox textures)
+        if (showBadges)
         {
-            ImGui::Separator();
+            const char* badgeLbl = "VAR";
+            ImVec4 badgeBg, badgeFg;
+            GetSuggestBadgeInfo(suggest.flags, suggest.isCommand, badgeLbl, badgeBg, badgeFg);
+
+            constexpr float badgeW = 34.0f;
+            constexpr float badgeH = 16.0f;
+            const ImVec2 bMin(curX, floorf(midY - badgeH * 0.5f));
+            const ImVec2 bMax(bMin.x + badgeW, bMin.y + badgeH);
+            dl->AddRectFilled(bMin, bMax, SkyhookUI::ToU32(badgeBg, m_fadeAlpha), 2.0f);
+
+            const ImVec2 lblSz = ImGui::CalcTextSize(badgeLbl);
+            dl->AddText(ImVec2(floorf(bMin.x + (badgeW - lblSz.x) * 0.5f), floorf(bMin.y + (badgeH - lblSz.y) * 0.5f)),
+                SkyhookUI::ToU32(badgeFg, m_fadeAlpha), badgeLbl);
+
+            curX += badgeW + 10.0f;
+        }
+
+        // Monospace Name + Value + Right-clipped Help Description
+        ImGui::PushFont(monoFont);
+
+        const char* nameStr = suggest.name.c_str();
+        const ImVec2 nameSz = ImGui::CalcTextSize(nameStr);
+        const float monoY = floorf(midY - nameSz.y * 0.5f);
+
+        // Subtle highlight under the matched query substring
+        if (queryLen > 0 && suggest.flags != COMMAND_COMPLETION_MARKER)
+        {
+            const char* matchPtr = V_stristr(nameStr, m_inputTextBuf);
+            if (matchPtr)
+            {
+                const float preW = ImGui::CalcTextSize(nameStr, matchPtr).x;
+                const float matchW = ImGui::CalcTextSize(matchPtr, matchPtr + queryLen).x;
+                dl->AddRectFilled(
+                    ImVec2(curX + preW - 1.0f, monoY),
+                    ImVec2(curX + preW + matchW + 1.0f, monoY + nameSz.y),
+                    SkyhookUI::ToU32(ImVec4(1.0f, 1.0f, 1.0f, 0.11f), m_fadeAlpha), 1.5f);
+            }
+        }
+
+        dl->PushClipRect(ImVec2(curX, rowMin.y), ImVec2(rowMax.x - 10.0f, rowMax.y), true);
+
+        const ImVec4 nameCol = isIndexActive ? ImVec4(0.98f, 0.99f, 1.0f, 1.0f) : SkyhookUI::kTextPrimary;
+        dl->AddText(ImVec2(curX, monoY), SkyhookUI::ToU32(nameCol, m_fadeAlpha), nameStr);
+        curX += nameSz.x;
+
+        // Current ConVar value in clean subtle recessed pill (no clunky "= [0]")
+        if (!suggest.isCommand && !suggest.value.empty() && curX < rowMax.x - 24.0f)
+        {
+            curX += 10.0f;
+            const char* valStr = suggest.value.c_str();
+            const ImVec2 valSz = ImGui::CalcTextSize(valStr);
+            const float chipW = ImMin(valSz.x + 10.0f, ImMax(24.0f, rowMax.x - curX - 12.0f));
+            const ImVec2 vMin(curX, floorf(midY - 8.5f));
+            const ImVec2 vMax(curX + chipW, floorf(midY + 8.5f));
+            dl->AddRectFilled(vMin, vMax, SkyhookUI::ToU32(SkyhookUI::kRecessedBg, 0.85f * m_fadeAlpha), 2.0f);
+            dl->AddText(ImVec2(curX + 5.0f, monoY), SkyhookUI::ToU32(SkyhookUI::kAmber, 0.90f * m_fadeAlpha), valStr);
+            curX += chipW;
+        }
+
+        // Subtle muted help description (clipped cleanly without horizontal scrollbar)
+        if (showHelp && !suggest.help.empty() && curX < rowMax.x - 40.0f)
+        {
+            curX += 14.0f;
+            dl->AddText(ImVec2(curX, monoY), SkyhookUI::ToU32(SkyhookUI::kTextDim, 0.90f * m_fadeAlpha), suggest.help.c_str());
+        }
+
+        dl->PopClipRect();
+        ImGui::PopFont();
+
+        // Clean hover tooltip with full flags + full help description
+        if (hovered && suggest.flags != COMMAND_COMPLETION_MARKER)
+        {
+            ImGui::BeginTooltip();
+            ImGui::PushTextWrapPos(420.0f);
+            ImGui::TextColored(SkyhookUI::kTextPrimary, "%s", suggest.name.c_str());
+            if (!suggest.isCommand && !suggest.value.empty())
+            {
+                ImGui::SameLine(0.0f, 8.0f);
+                ImGui::TextColored(SkyhookUI::kAmber, "= %s", suggest.value.c_str());
+            }
+            if (!suggest.help.empty())
+            {
+                ImGui::TextColored(SkyhookUI::kTextMuted, "%s", suggest.help.c_str());
+            }
+
+            string flagSummary;
+            for (int j = IM_ARRAYSIZE(g_ConVarFlags.m_FlagsToDesc); (j--) > 0;)
+            {
+                const ConVarFlags::FlagDesc_t& info = g_ConVarFlags.m_FlagsToDesc[j];
+                if (suggest.flags & info.bit)
+                {
+                    if (!flagSummary.empty()) flagSummary += "  |  ";
+                    flagSummary += info.shortdesc;
+                }
+            }
+            if (!flagSummary.empty())
+            {
+                ImGui::TextColored(SkyhookUI::kTextDim, "%s", flagSummary.c_str());
+            }
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
+
+        if (clicked)
+        {
             string newInputText;
 
             DetermineInputTextFromSelectedSuggestion(suggest, newInputText);
@@ -878,18 +912,14 @@ void CConsole::DrawAutoCompletePanel(void)
 
         ImGui::PopID();
 
-        // Update the suggest position
+        // Update scroll position when navigating with Up/Down arrows
         if (m_autoCompletePosMoved)
         {
-            if (isIndexActive) // Bring the 'active' element into view
+            if (isIndexActive)
             {
-                ImRect imRect = ImGui::GetCurrentContext()->LastItemData.Rect;
-
-                // Reset to keep flag icon in display.
+                ImRect imRect(rowMin, rowMax);
                 imRect.Min.x = autocompleteWindow->InnerRect.Min.x;
                 imRect.Max.x = autocompleteWindow->InnerRect.Max.x;
-
-                // Eliminate misalignment during item snap when going up/down in the menu.
                 imRect.Min.y -= con_suggest_scroll_snap_adjust_min.GetFloat();
                 imRect.Max.y -= con_suggest_scroll_snap_adjust_max.GetFloat();
 
@@ -898,10 +928,8 @@ void CConsole::DrawAutoCompletePanel(void)
             }
             else if (m_suggestPos == ConAutoCompletePos_e::kPark)
             {
-                // Reset position; kPark = no active element.
                 ImGui::SetScrollX(0.0f);
                 ImGui::SetScrollY(0.0f);
-
                 m_autoCompletePosMoved = false;
             }
         }
@@ -909,8 +937,8 @@ void CConsole::DrawAutoCompletePanel(void)
 
     DetermineAutoCompleteWindowHeight(startY);
 
+    ImGui::PopStyleVar(1);
     ImGui::PopItemFlag();
-    ImGui::PopFont();
     ImGui::End();
 }
 
@@ -1047,10 +1075,15 @@ void CConsole::CreateSuggestionsFromPartial(void)
 {
     ResetAutoCompleteData();
 
+    const size_t queryLen = strlen(m_inputTextBuf);
+    const size_t maxSuggest = static_cast<size_t>(ImMax(1, con_max_suggest.GetInt()));
+    size_t prefixCount = 0;
+    size_t subCount = 0;
+
     ICvar::Iterator iter(g_pCVar);
     for (iter.SetFirst(); iter.IsValid(); iter.Next())
     {
-        if (m_vecSuggest.size() >= con_max_suggest.GetInt())
+        if (prefixCount >= maxSuggest)
         {
             break;
         }
@@ -1063,8 +1096,15 @@ void CConsole::CreateSuggestionsFromPartial(void)
         }
 
         const char* const commandName = commandBase->GetName();
+        const char* const matchPos = V_stristr(commandName, m_inputTextBuf);
 
-        if (!V_stristr(commandName, m_inputTextBuf))
+        if (!matchPos)
+        {
+            continue;
+        }
+
+        const bool isPrefix = (queryLen > 0 && matchPos == commandName);
+        if (!isPrefix && subCount >= maxSuggest)
         {
             continue;
         }
@@ -1072,20 +1112,40 @@ void CConsole::CreateSuggestionsFromPartial(void)
         if (std::find(m_vecSuggest.begin(), m_vecSuggest.end(),
             commandName) == m_vecSuggest.end())
         {
-            string docString;
+            if (isPrefix)
+                ++prefixCount;
+            else
+                ++subCount;
 
-            // Assign current value to string if its a ConVar.
-            if (!commandBase->IsCommand())
+            const bool isCmd = commandBase->IsCommand();
+            string docString;
+            string valStr;
+            string helpStr;
+
+            // Assign current value if its a ConVar.
+            if (!isCmd)
             {
                 const ConVar* const conVar = reinterpret_cast<const ConVar*>(commandBase);
-                AppendValueString(docString, conVar->GetString());
+                valStr = conVar->GetString();
+                AppendValueString(docString, valStr.c_str());
             }
             if (con_suggest_helptext.GetBool())
             {
-                AppendDocString(docString, commandBase->GetHelpText());
-                AppendDocString(docString, commandBase->GetUsageText());
+                const char* const hTxt = commandBase->GetHelpText();
+                const char* const uTxt = commandBase->GetUsageText();
+                if (VALID_CHARSTAR(hTxt))
+                    helpStr = hTxt;
+                if (VALID_CHARSTAR(uTxt))
+                {
+                    if (!helpStr.empty())
+                        helpStr += "  ";
+                    helpStr += uTxt;
+                }
+                AppendDocString(docString, hTxt);
+                AppendDocString(docString, uTxt);
             }
-            m_vecSuggest.emplace_back(commandName + docString, commandBase->GetFlags());
+            m_vecSuggest.emplace_back(commandName + docString, commandName, valStr, helpStr,
+                commandBase->GetFlags(), isCmd, isPrefix);
         }
         else
         {
@@ -1095,6 +1155,8 @@ void CConsole::CreateSuggestionsFromPartial(void)
     }
 
     std::sort(m_vecSuggest.begin(), m_vecSuggest.end());
+    if (m_vecSuggest.size() > maxSuggest)
+        m_vecSuggest.erase(m_vecSuggest.begin() + maxSuggest, m_vecSuggest.end());
 }
 
 //-----------------------------------------------------------------------------
@@ -1171,25 +1233,19 @@ void CConsole::DetermineAutoCompleteWindowPosAndWidth(void)
 {
     const size_t itemCount = m_vecSuggest.size();
 
-    if (itemCount == 0)
+    if (itemCount == 0 || !m_mainWindow)
         return; // No items, no rect bounds to calculate.
 
-    // NOTE: last item rect = the input text box, the idea here is to set the
-    // pos to that of the input text bar, whilst also clamping the width to it.
-    const ImVec2 lastItemRectMin = ImGui::GetItemRectMin();
-    const ImVec2 lastItemRectSize = ImGui::GetItemRectSize();
-
-    m_autoCompleteWindowPos = lastItemRectMin;
-    m_autoCompleteWindowPos.y += lastItemRectSize.y;
+    // Flush edge-to-edge directly beneath the main console window (CS2 style).
+    m_autoCompleteWindowPos.x = m_mainWindow->Pos.x;
+    m_autoCompleteWindowPos.y = m_mainWindow->Pos.y + m_mainWindow->Size.y + 1.0f;
 
     const float maxWindowWidth = con_suggest_panel_width.GetFloat();
-
-    const float flWindowWidth = maxWindowWidth > 0
-        ? ImMin(maxWindowWidth, lastItemRectSize.x)
-        : lastItemRectSize.x;
+    const float flWindowWidth = maxWindowWidth > 0.0f
+        ? ImMin(maxWindowWidth, m_mainWindow->Size.x)
+        : m_mainWindow->Size.x;
 
     m_autoCompleteWindowRect.x = flWindowWidth;
-    return;
 }
 
 //-----------------------------------------------------------------------------
@@ -1203,9 +1259,7 @@ void CConsole::DetermineAutoCompleteWindowHeight(const float startPos)
         return; // No items, no rect bounds to calculate.
 
     const ImGuiStyle& style = ImGui::GetStyle();
-
-    const float addAmount = (style.WindowPadding.y + style.ScrollbarSize);
-    const float contentHeight = ((ImGui::GetCursorScreenPos().y - startPos) + addAmount);
+    const float contentHeight = (ImGui::GetCursorScreenPos().y - startPos) + style.WindowPadding.y * 2.0f;
 
     m_autoCompleteWindowRect.y = ImMin(contentHeight, con_suggest_panel_height.GetFloat());
 }
