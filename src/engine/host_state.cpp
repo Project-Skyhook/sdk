@@ -284,8 +284,9 @@ void CHostState::FrameUpdate(CHostState* pHostState, double flCurrentTime, float
 			if (cl_cmdrate && cl_cmdrate->GetInt() != targetCmdRate)
 				cl_cmdrate->SetValue(targetCmdRate);
 
-			if (activeTickRate > 60 && rate_cvar && rate_cvar->GetInt() < 786432)
-				rate_cvar->SetValue(786432);
+			const int minChanRate = (activeTickRate >= 100) ? 1048576 : (activeTickRate >= 50 ? 524288 : 0);
+			if (minChanRate > 0 && rate_cvar && rate_cvar->GetInt() < minChanRate)
+				rate_cvar->SetValue(minChanRate);
 		}
 	}
 
