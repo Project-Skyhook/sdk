@@ -20,7 +20,9 @@ static const char* const s_paksToLoad[] =
 	"common_roots.rpak",
 #ifndef DEDICATED
 	// Used to load UI assets associated with the main menu.
-	"ui_mainmenu.rpak"
+	"ui_mainmenu.rpak",
+	// Unified Skyhook custom UI pak + companion ui_skyhook.dll (Server Browser, Dev Menu, etc.).
+	"ui_skyhook.rpak"
 #endif // !DEDICATED
 };
 

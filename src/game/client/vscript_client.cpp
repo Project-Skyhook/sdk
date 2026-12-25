@@ -74,6 +74,190 @@ static void SQVM_UIScript_f(const CCommand& args)
 static ConCommand script_client("script_client", SQVM_ClientScript_f, "Run input code as CLIENT script on the VM", FCVAR_DEVELOPMENTONLY | FCVAR_CLIENTDLL | FCVAR_CHEAT);
 static ConCommand script_ui("script_ui", SQVM_UIScript_f, "Run input code as UI script on the VM", FCVAR_DEVELOPMENTONLY | FCVAR_CLIENTDLL | FCVAR_CHEAT);
 
+static std::vector<SteamPlatform::FriendInfo_t> s_uiFriends;
+static bool s_usingTestFriends = false;
+
+static bool Script_FriendMatchesServer(const SteamPlatform::FriendInfo_t& f, const NetGameServer_t& s)
+{
+    if (!f.inServer)
+        return false;
+
+    if (!f.serverId.empty() && !s.serverId.empty() && f.serverId == s.serverId)
+        return true;
+
+    if (f.lobbyId != 0 && !s.serverId.empty())
+    {
+        char lobbyKey[48];
+        V_snprintf(lobbyKey, sizeof(lobbyKey), "steam_lobby:%llu", static_cast<unsigned long long>(f.lobbyId));
+        if (s.serverId == lobbyKey)
+            return true;
+    }
+
+    if (!f.hostSteamId.empty() && !s.steamId.empty() && f.hostSteamId == s.steamId)
+        return true;
+
+    if (!f.address.empty() && f.port > 0 && !s.address.empty() && s.port == f.port && f.address == s.address)
+        return true;
+
+    return false;
+}
+
+/*
+=====================
+SB_FillTestServers_f
+
+  Populates the server browser with realistic test servers
+  for UI testing (pagination, filtering, selection, details).
+  Usage: sb_fill_test [count]   (default 28; 0 clears list)
+=====================
+*/
+static void SB_FillTestServers_f(const CCommand& args)
+{
+    int count = 28;
+    if (args.ArgC() >= 2)
+    {
+        count = atoi(args.Arg(1));
+        if (count < 0) count = 0;
+        if (count > 200) count = 200;
+    }
+
+    struct TestServerTemplate_t
+    {
+        const char* name;
+        const char* map;
+        const char* playlist;
+        const char* desc;
+        int curPlayers;
+        int maxPlayers;
+        int ping;
+        const char* region;
+        int tickRate;
+    };
+
+    static const TestServerTemplate_t kTemplates[] = {
+        { "[NA-EAST] SKYHOOK S3 | MELTDOWN 24/7",     "mp_rr_desertlands_64k_x_64k",    "survival",            "Classic Season 3 World's Edge Trios. Fast rings, 60Hz tick, active moderation.", 58, 60,  18, "NA-EAST", 60 },
+        { "[EU-WEST] APEX LEGENDS RANKED SERIES 2",  "mp_rr_desertlands_64k_x_64k",    "ranked",              "Competitive Ranked Series 2 on World's Edge. Full squads recommended.",          54, 60,  84, "EU-WEST", 60 },
+        { "[NA-WEST] KINGS CANYON S2 CLASSIC",       "mp_rr_canyonlands_mu1",          "survival",            "Return to Season 2 Kings Canyon! Repulsor destroyed, Leviathans on the island.", 47, 60,  46, "NA-WEST", 60 },
+        { "[NA-EAST] SHADOWFALL AFTER DARK",         "mp_rr_canyonlands_mu1_night",    "FallLTM",             "Fight or Fright Shadowfall LTM! Outlast the shadows and reach the evac ship.",   32, 35,  22, "NA-EAST", 20 },
+        { "[EU-CENT] DUOS // MIRAGE VOYAGE",         "mp_rr_desertlands_64k_x_64k_tt", "duos",                "Season 3 Holo-Day Bash Mirage Voyage! Party boat active, Duos ruleset.",         42, 60,  96, "EU-CENT", 60 },
+        { "[NA-CENT] SOLOS IRON CROWN",              "mp_rr_canyonlands_64k_x_64k",    "survival_solos",      "Pure 1v59 Solos on OG Season 1 Kings Canyon. No teaming, fast loot pools.",      49, 60,  31, "NA-CENT", 60 },
+        { "[NA-EAST] SHOTGUNS & SNIPERS LTM",        "mp_rr_desertlands_64k_x_64k",    "armed_and_dangerous", "Armed & Dangerous: Peacekeeper, Mastiff, Kraber & Longbow only. Low armor.",     36, 60,  19, "NA-EAST", 20 },
+        { "[AP-EAST] TOKYO SKYHOOK TRIOS",           "mp_rr_desertlands_64k_x_64k",    "survival",            "Low-latency Tokyo server running Season 3 Meltdown Trios. Welcome all players!", 60, 60, 148, "AP-EAST", 60 },
+        { "[EU-WEST] WORLD'S EDGE AFTER DARK",       "mp_rr_desertlands_64k_x_64k_nx", "wead",                "Nighttime World's Edge with glowing lava fissures and boosted digital threats.", 29, 60,  88, "EU-WEST", 20 },
+        { "[NA-WEST] FIRING RANGE 1V1 HUB",          "mp_rr_canyonlands_staging",      "survival_firingrange","Open Firing Range for 1v1 duels, movement practice, and weapon testing.",        14, 20,  42, "NA-WEST", 60 },
+        { "[EU-NORTH] ELITE QUEUE // HIGH STAKES",   "mp_rr_canyonlands_mu1",          "elite",               "Apex Elite queue: high ring damage, intense late-game end zones.",               51, 60, 108, "EU-NORTH",60 },
+        { "[NA-EAST] OVERFLOW ARENAS WARMUP",        "mp_rr_aqueduct",                 "custom_tdm",          "Fast-paced Overflow Arenas scrims. Instant respawn warmup between rounds.",      12, 16,  15, "NA-EAST", 60 },
+        { "[SA-EAST] SAO PAULO SEASON 3 BR",         "mp_rr_desertlands_64k_x_64k",    "survival",            "Servidor brasileiro Season 3 Meltdown. Ping baixo e partidas rapidas!",          38, 60, 132, "SA-EAST", 20 },
+        { "[NA-WEST] ENCORE MOVEMENT GYM",           "mp_rr_arena_skygarden",          "survival_firingrange","Tap-strafe, superglide, and wallbounce practice lobby on Encore.",                9, 20,  49, "NA-WEST", 60 },
+        { "[EU-WEST] PARTY CRASHER SCRIMS",          "mp_rr_party_crasher",            "custom_tdm",          "Tight close-quarters TDM skirmishes around the Mirage Voyage crash site.",       18, 24,  79, "EU-WEST", 60 },
+        { "[NA-EAST] DROP OFF TOURNAMENT #4",        "mp_rr_arena_composite",          "ranked",              "Community tournament server. Spectators welcome, check Discord for bracket.",    22, 30,  21, "NA-EAST", 60 },
+        { "[AU-SYD]  OCEANIA KINGS CANYON OG",       "mp_rr_canyonlands_64k_x_64k",    "survival",            "Original Cascades & Bridges Kings Canyon for OCE players. Chill lobby.",         19, 60, 185, "OCE",     20 },
+        { "[NA-CENT] HARDCORE NO-HUD SURVIVAL",      "mp_rr_desertlands_64k_x_64k",    "survival_hardcore",   "Limited HUD, white shields only, heightened ring damage. True survival mode.",   44, 60,  34, "NA-CENT", 60 },
+        { "[EU-EAST] IRON CROWN COLLECTION LTM",     "mp_rr_canyonlands_mu1",          "iron_crown",          "Octane's Gauntlet active! High-tier loot zones and fast circle closures.",       27, 60, 114, "EU-CENT", 20 },
+        { "[NA-WEST] OVERFLOW NIGHT DUELS",          "mp_rr_aqueduct_night",           "custom_tdm",          "After-dark Overflow solo bracket. First to 25 eliminations takes the crown.",     7, 16,  52, "NA-WEST", 60 },
+        { "[NA-EAST] CHILL DUOS // NEW PLAYERS OK",  "mp_rr_desertlands_64k_x_64k",    "duos",                "Relaxed Duos lobby for newcomers and returning Season 3 legends.",                4, 60,  24, "NA-EAST", 20 },
+        { "[EU-WEST] OLYMPUS CUSTOM ARENAS",         "mp_rr_olympus",                  "custom_tdm",          "Custom ported Olympus POI rotations running fast TDM rounds.",                   16, 30,  82, "EU-WEST", 60 },
+        { "[NA-EAST] EMPTY TEST SERVER (0/60)",      "mp_rr_desertlands_64k_x_64k",    "survival",            "Empty dedicated server waiting for players to seed the match.",                   0, 60,  16, "NA-EAST", 60 },
+        { "[EU-CENT] FULL SCRIM LOBBY (60/60)",      "mp_rr_canyonlands_mu1",          "ranked",              "Match currently in progress (Round 3). Next queue opens in ~6 minutes.",         60, 60,  94, "EU-CENT", 60 },
+    };
+    const int numTemplates = static_cast<int>(SDK_ARRAYSIZE(kTemplates));
+
+    {
+        AUTO_LOCK(g_ServerListManager.m_Mutex);
+        g_ServerListManager.m_vServerList.clear();
+
+        for (int i = 0; i < count; ++i)
+        {
+            const TestServerTemplate_t& t = kTemplates[i % numTemplates];
+            NetGameServer_t srv;
+            if (i < numTemplates)
+            {
+                srv.name = t.name;
+            }
+            else
+            {
+                char buf[128];
+                snprintf(buf, sizeof(buf), "%s #%d", t.name, (i / numTemplates) + 1);
+                srv.name = buf;
+            }
+            srv.map = t.map;
+            srv.playlist = t.playlist;
+            srv.description = t.desc;
+            srv.numPlayers = t.curPlayers;
+            srv.maxPlayers = t.maxPlayers;
+            srv.ping = t.ping;
+            srv.region = t.region;
+            srv.tickRate = t.tickRate;
+            srv.hidden = false;
+            srv.transport = "steam";
+            srv.address = "127.0.0.1";
+            srv.port = 37015 + i;
+            srv.serverId = "test_server_" + std::to_string(i);
+            g_ServerListManager.m_vServerList.push_back(std::move(srv));
+        }
+
+        s_uiFriends.clear();
+        s_usingTestFriends = (count > 0);
+        if (count > 0)
+        {
+            auto addMockFriend = [&](uint64_t sid, const char* name, int srvIdx, const char* status)
+            {
+                SteamPlatform::FriendInfo_t f;
+                f.steamId = sid;
+                f.personaName = name;
+                f.personaState = 1;
+                f.inSkyhook = true;
+                f.statusText = status;
+                if (srvIdx >= 0 && srvIdx < count)
+                {
+                    const TestServerTemplate_t& t = kTemplates[srvIdx % numTemplates];
+                    f.inServer = true;
+                    f.canJoin = true;
+                    f.serverId = "test_server_" + std::to_string(srvIdx);
+                    f.serverName = t.name;
+                    f.map = t.map;
+                    f.playlist = t.playlist;
+                    f.transport = "steam";
+                }
+                else
+                {
+                    f.inServer = false;
+                    f.canJoin = false;
+                    f.map = "mp_lobby";
+                }
+                s_uiFriends.push_back(std::move(f));
+            };
+
+            addMockFriend(76561198000000001ULL, "WraithMain_TTV",  0, "In Match");
+            addMockFriend(76561198000000002ULL, "PathyGrapple",    0, "In Match");
+            addMockFriend(76561198000000003ULL, "OctaneStim99",    1, "In Match");
+            addMockFriend(76561198000000004ULL, "ShadowHunter",    3, "In Match");
+            addMockFriend(76561198000000005ULL, "WattsonFence",   -1, "In Lobby");
+            addMockFriend(76561198000000006ULL, "CryptoDrone",    -1, "In Lobby");
+        }
+    }
+
+    Msg(eDLL_T::UI, "sb_fill_test: populated %d test server(s).\n", count);
+
+    g_TaskQueue.Dispatch([count]
+        {
+            if (!g_pUIScript)
+                return;
+
+            HSCRIPT onRequestComplete = g_pUIScript->FindFunction("UICodeCallback_OnServerListRequestCompleted",
+                "void functionref( bool success, string errorMsg, int serverCount )", nullptr);
+
+            if (!onRequestComplete)
+                return;
+
+            ScriptVariant_t cbArgs[3] = { true, "", count };
+            g_pUIScript->ExecuteFunction(onRequestComplete, cbArgs, SDK_ARRAYSIZE(cbArgs), nullptr, 0);
+            free(onRequestComplete);
+        }, 0);
+}
+
+static ConCommand sb_fill_test("sb_fill_test", SB_FillTestServers_f, "Fill the server browser with test servers (usage: sb_fill_test [count], 0 to clear)", FCVAR_CLIENTDLL | FCVAR_RELEASE);
+
 //-----------------------------------------------------------------------------
 // Purpose: client NDebugOverlay proxies
 //-----------------------------------------------------------------------------
@@ -213,6 +397,7 @@ static void Internal_UIScript_RequestForServerBrowserListThreaded()
 //-----------------------------------------------------------------------------
 static SQRESULT UIScript_RequestServerList(HSQUIRRELVM v)
 {
+    s_usingTestFriends = false;
     std::thread(Internal_UIScript_RequestForServerBrowserListThreaded).detach();
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
@@ -456,6 +641,63 @@ static SQRESULT UIScript_GetServerTransport(HSQUIRRELVM v)
 }
 
 //-----------------------------------------------------------------------------
+// Purpose: get server's estimated Steam SDR ping in ms (-1 if unknown)
+//-----------------------------------------------------------------------------
+static SQRESULT UIScript_GetServerPing(HSQUIRRELVM v)
+{
+    AUTO_LOCK(g_ServerListManager.m_Mutex);
+
+    SQInteger iServer = -1;
+    sq_getinteger(v, 2, &iServer);
+
+    if (!Script_CheckServerIndexAndFailure(v, iServer))
+        SCRIPT_CHECK_AND_RETURN(v, SQ_ERROR);
+
+    const NetGameServer_t& s = g_ServerListManager.m_vServerList[iServer];
+    int pingMs = s.ping;
+    if (pingMs < 0 && !s.pingLocation.empty())
+        pingMs = SteamPlatform::EstimatePingFromLocationString(s.pingLocation);
+
+    sq_pushinteger(v, pingMs);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: get server's auto-detected Steam SDR region tag (e.g. "NA-EAST")
+//-----------------------------------------------------------------------------
+static SQRESULT UIScript_GetServerRegion(HSQUIRRELVM v)
+{
+    AUTO_LOCK(g_ServerListManager.m_Mutex);
+
+    SQInteger iServer = -1;
+    sq_getinteger(v, 2, &iServer);
+
+    if (!Script_CheckServerIndexAndFailure(v, iServer))
+        SCRIPT_CHECK_AND_RETURN(v, SQ_ERROR);
+
+    const string& region = g_ServerListManager.m_vServerList[iServer].region;
+    sq_pushstring(v, region.c_str(), (SQInteger)region.length());
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: get server's advertised tickrate in Hz (0 if unknown)
+//-----------------------------------------------------------------------------
+static SQRESULT UIScript_GetServerTickRate(HSQUIRRELVM v)
+{
+    AUTO_LOCK(g_ServerListManager.m_Mutex);
+
+    SQInteger iServer = -1;
+    sq_getinteger(v, 2, &iServer);
+
+    if (!Script_CheckServerIndexAndFailure(v, iServer))
+        SCRIPT_CHECK_AND_RETURN(v, SQ_ERROR);
+
+    sq_pushinteger(v, g_ServerListManager.m_vServerList[iServer].tickRate);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+//-----------------------------------------------------------------------------
 // Purpose: get server's unique Steam listing ID via server list index
 //-----------------------------------------------------------------------------
 static SQRESULT UIScript_GetServerListID(HSQUIRRELVM v)
@@ -471,6 +713,192 @@ static SQRESULT UIScript_GetServerListID(HSQUIRRELVM v)
     const string& serverId = g_ServerListManager.m_vServerList[iServer].serverId;
     sq_pushstring(v, serverId.c_str(), (SQInteger)serverId.length());
 
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: refresh cached Steam Friends running Skyhook
+//-----------------------------------------------------------------------------
+static SQRESULT UIScript_RefreshSkyhookFriends(HSQUIRRELVM v)
+{
+    AUTO_LOCK(g_ServerListManager.m_Mutex);
+    if (!s_usingTestFriends)
+    {
+        if (SteamPlatform::IsInitialized())
+        {
+            SteamPlatform::RequestFriendsRichPresence();
+            s_uiFriends = SteamPlatform::GetSkyhookFriends();
+        }
+        else
+        {
+            s_uiFriends.clear();
+        }
+    }
+    sq_pushinteger(v, static_cast<SQInteger>(s_uiFriends.size()));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_GetSkyhookFriendCount(HSQUIRRELVM v)
+{
+    AUTO_LOCK(g_ServerListManager.m_Mutex);
+    sq_pushinteger(v, static_cast<SQInteger>(s_uiFriends.size()));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_GetSkyhookFriendName(HSQUIRRELVM v)
+{
+    AUTO_LOCK(g_ServerListManager.m_Mutex);
+    SQInteger idx = -1;
+    sq_getinteger(v, 2, &idx);
+    if (idx < 0 || static_cast<size_t>(idx) >= s_uiFriends.size())
+    {
+        sq_pushstring(v, "", 0);
+        SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+    }
+    const std::string& s = s_uiFriends[idx].personaName;
+    sq_pushstring(v, s.c_str(), (SQInteger)s.length());
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_GetSkyhookFriendInServer(HSQUIRRELVM v)
+{
+    AUTO_LOCK(g_ServerListManager.m_Mutex);
+    SQInteger idx = -1;
+    sq_getinteger(v, 2, &idx);
+    bool val = (idx >= 0 && static_cast<size_t>(idx) < s_uiFriends.size()) ? s_uiFriends[idx].inServer : false;
+    sq_pushbool(v, val);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_GetSkyhookFriendCanJoin(HSQUIRRELVM v)
+{
+    AUTO_LOCK(g_ServerListManager.m_Mutex);
+    SQInteger idx = -1;
+    sq_getinteger(v, 2, &idx);
+    bool val = (idx >= 0 && static_cast<size_t>(idx) < s_uiFriends.size()) ? (s_uiFriends[idx].inServer && s_uiFriends[idx].canJoin) : false;
+    sq_pushbool(v, val);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_GetSkyhookFriendServerName(HSQUIRRELVM v)
+{
+    AUTO_LOCK(g_ServerListManager.m_Mutex);
+    SQInteger idx = -1;
+    sq_getinteger(v, 2, &idx);
+    if (idx < 0 || static_cast<size_t>(idx) >= s_uiFriends.size())
+    {
+        sq_pushstring(v, "", 0);
+        SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+    }
+    const std::string& s = s_uiFriends[idx].serverName;
+    sq_pushstring(v, s.c_str(), (SQInteger)s.length());
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_GetSkyhookFriendMap(HSQUIRRELVM v)
+{
+    AUTO_LOCK(g_ServerListManager.m_Mutex);
+    SQInteger idx = -1;
+    sq_getinteger(v, 2, &idx);
+    if (idx < 0 || static_cast<size_t>(idx) >= s_uiFriends.size())
+    {
+        sq_pushstring(v, "", 0);
+        SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+    }
+    const std::string& s = s_uiFriends[idx].map;
+    sq_pushstring(v, s.c_str(), (SQInteger)s.length());
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_GetSkyhookFriendPlaylist(HSQUIRRELVM v)
+{
+    AUTO_LOCK(g_ServerListManager.m_Mutex);
+    SQInteger idx = -1;
+    sq_getinteger(v, 2, &idx);
+    if (idx < 0 || static_cast<size_t>(idx) >= s_uiFriends.size())
+    {
+        sq_pushstring(v, "", 0);
+        SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+    }
+    const std::string& s = s_uiFriends[idx].playlist;
+    sq_pushstring(v, s.c_str(), (SQInteger)s.length());
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_GetSkyhookFriendStatus(HSQUIRRELVM v)
+{
+    AUTO_LOCK(g_ServerListManager.m_Mutex);
+    SQInteger idx = -1;
+    sq_getinteger(v, 2, &idx);
+    if (idx < 0 || static_cast<size_t>(idx) >= s_uiFriends.size())
+    {
+        sq_pushstring(v, "", 0);
+        SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+    }
+    const std::string& s = s_uiFriends[idx].statusText;
+    sq_pushstring(v, s.c_str(), (SQInteger)s.length());
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_ConnectToSkyhookFriend(HSQUIRRELVM v)
+{
+    SteamPlatform::FriendInfo_t target;
+    {
+        AUTO_LOCK(g_ServerListManager.m_Mutex);
+        SQInteger idx = -1;
+        sq_getinteger(v, 2, &idx);
+        if (idx < 0 || static_cast<size_t>(idx) >= s_uiFriends.size())
+            SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+        target = s_uiFriends[idx];
+    }
+
+    if (target.inServer && target.canJoin)
+        g_ServerListManager.ConnectToFriend(target);
+
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_GetServerFriendCount(HSQUIRRELVM v)
+{
+    AUTO_LOCK(g_ServerListManager.m_Mutex);
+    SQInteger iServer = -1;
+    sq_getinteger(v, 2, &iServer);
+
+    if (!Script_CheckServerIndexAndFailure(v, iServer))
+        SCRIPT_CHECK_AND_RETURN(v, SQ_ERROR);
+
+    const NetGameServer_t& s = g_ServerListManager.m_vServerList[iServer];
+    int count = 0;
+    for (const auto& f : s_uiFriends)
+    {
+        if (Script_FriendMatchesServer(f, s))
+            ++count;
+    }
+    sq_pushinteger(v, count);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_GetServerFriendNames(HSQUIRRELVM v)
+{
+    AUTO_LOCK(g_ServerListManager.m_Mutex);
+    SQInteger iServer = -1;
+    sq_getinteger(v, 2, &iServer);
+
+    if (!Script_CheckServerIndexAndFailure(v, iServer))
+        SCRIPT_CHECK_AND_RETURN(v, SQ_ERROR);
+
+    const NetGameServer_t& s = g_ServerListManager.m_vServerList[iServer];
+    std::string out;
+    for (const auto& f : s_uiFriends)
+    {
+        if (Script_FriendMatchesServer(f, s))
+        {
+            if (!out.empty())
+                out += ", ";
+            out += f.personaName;
+        }
+    }
+    sq_pushstring(v, out.c_str(), (SQInteger)out.length());
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
@@ -851,7 +1279,24 @@ void Script_RegisterUIFunctions(CSquirrelVM* s)
     DEFINE_UI_SCRIPTFUNC_NAMED(s, GetServerMaxPlayers, "Gets the max player count of the server at the specified index of the server list", "int", "int index", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, GetServerSteamID, "Gets the host or GameServer SteamID64 of the server at the specified index", "string", "int index", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, GetServerTransport, "Gets the transport type ('steam' or 'udp') of the server at the specified index", "string", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetServerPing, "Gets the estimated Steam SDR ping in ms (-1 if unknown) of the server at the specified index", "int", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetServerRegion, "Gets the auto-detected Steam SDR region tag of the server at the specified index", "string", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetServerTickRate, "Gets the advertised server tickrate in Hz (0 if unknown) at the specified index", "int", "int index", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, GetServerListID, "Gets the unique Steam listing ID of the server at the specified index", "string", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetServerFriendCount, "Gets the number of online Steam friends playing on the server at the specified index", "int", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetServerFriendNames, "Gets a comma-separated list of Steam friends playing on the server at the specified index", "string", "int index", false);
+
+    // Steam Friends discovery & 1-click join
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, RefreshSkyhookFriends, "Refreshes online Steam friends running Skyhook and returns the count", "int", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetSkyhookFriendCount, "Gets the cached count of online Steam friends running Skyhook", "int", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetSkyhookFriendName, "Gets the persona name of the Steam friend at index", "string", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetSkyhookFriendInServer, "Returns true if the Steam friend at index is currently in a match server", "bool", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetSkyhookFriendCanJoin, "Returns true if the Steam friend at index is in a joinable match", "bool", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetSkyhookFriendServerName, "Gets the server name the Steam friend at index is playing on", "string", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetSkyhookFriendMap, "Gets the map the Steam friend at index is on", "string", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetSkyhookFriendPlaylist, "Gets the playlist the Steam friend at index is playing", "string", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetSkyhookFriendStatus, "Gets the status text of the Steam friend at index", "string", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, ConnectToSkyhookFriend, "Joins the match server the Steam friend at index is playing on", "void", "int index", false);
 
     DEFINE_UI_SCRIPTFUNC_NAMED(s, GetServerID, "Gets the ID of the most recent server", "string", "", false);
 
