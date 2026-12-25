@@ -48,4 +48,11 @@ struct NetGameServer_t
 
 	// host SteamID64 when advertising over Steam transport (user ID on listen server, GameServer ID on dedicated)
 	string steamId;
+
+	// Steam SDR telemetry: estimated RTT in ms (-1 if unknown), opaque SDR ping location,
+	// auto-detected Valve POP region tag (e.g. "NA-EAST", "EU-WEST"), and server tickrate in Hz.
+	int ping = -1;
+	string pingLocation;
+	string region;
+	int tickRate = 0;
 };

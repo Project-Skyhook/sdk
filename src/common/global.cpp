@@ -123,6 +123,10 @@ ConVar* sv_clockcorrection_msecs           = nullptr;
 
 ConVar* sv_updaterate_sp                   = nullptr;
 ConVar* sv_updaterate_mp                   = nullptr;
+ConVar* sv_minupdaterate                   = nullptr;
+ConVar* sv_maxupdaterate                   = nullptr;
+ConVar* sv_usercmd_max_queued              = nullptr;
+ConVar* sv_maxUserCmdsPerPlayerPerFrame    = nullptr;
 
 ConVar* sv_showhitboxes                    = nullptr;
 ConVar* sv_stats                           = nullptr;
@@ -152,6 +156,7 @@ ConVar* bhit_enable                        = nullptr;
 // CLIENT                                                                     |
 #ifndef DEDICATED
 ConVar* cl_updaterate_mp                   = nullptr;
+ConVar* cl_cmdrate                         = nullptr;
 
 ConVar* cl_threaded_bone_setup             = nullptr;
 ConVar* cl_failremoteconnections           = nullptr;
@@ -242,6 +247,7 @@ void ConVar_InitShipped(void)
 #ifndef DEDICATED
 	name_cvar                        = g_pCVar->FindVar("name");
 	cl_updaterate_mp                 = g_pCVar->FindVar("cl_updaterate_mp");
+	cl_cmdrate                       = g_pCVar->FindVar("cl_cmdrate");
 	cl_threaded_bone_setup           = g_pCVar->FindVar("cl_threaded_bone_setup");
 	cl_failremoteconnections         = g_pCVar->FindVar("cl_failremoteconnections");
 	pvs_start_early                  = g_pCVar->FindVar("pvs_start_early");
@@ -341,6 +347,10 @@ void ConVar_InitShipped(void)
 
 	sv_updaterate_sp = g_pCVar->FindVar("sv_updaterate_sp");
 	sv_updaterate_mp = g_pCVar->FindVar("sv_updaterate_mp");
+	sv_minupdaterate = g_pCVar->FindVar("sv_minupdaterate");
+	sv_maxupdaterate = g_pCVar->FindVar("sv_maxupdaterate");
+	sv_usercmd_max_queued = g_pCVar->FindVar("sv_usercmd_max_queued");
+	sv_maxUserCmdsPerPlayerPerFrame = g_pCVar->FindVar("sv_maxUserCmdsPerPlayerPerFrame");
 
 	sv_showhitboxes = g_pCVar->FindVar("sv_showhitboxes");
 	sv_forceChatToTeamOnly = g_pCVar->FindVar("sv_forceChatToTeamOnly");
@@ -365,6 +375,10 @@ void ConVar_InitShipped(void)
 
 	sv_updaterate_sp->RemoveFlags(FCVAR_DEVELOPMENTONLY);
 	sv_updaterate_mp->RemoveFlags(FCVAR_DEVELOPMENTONLY);
+	if (sv_minupdaterate)
+		sv_minupdaterate->RemoveFlags(FCVAR_DEVELOPMENTONLY);
+	if (sv_maxupdaterate)
+		sv_maxupdaterate->RemoveFlags(FCVAR_DEVELOPMENTONLY);
 
 	sv_showhitboxes->SetMin(-1); // Allow user to go over each entity manually without going out of bounds.
 	sv_showhitboxes->SetMax(NUM_ENT_ENTRIES - 1);
@@ -396,6 +410,8 @@ void ConVar_InitShipped(void)
 	pvs_frustumCullOnly->SetValue(0);
 
 	cl_updaterate_mp->RemoveFlags(FCVAR_DEVELOPMENTONLY);
+	if (cl_cmdrate)
+		cl_cmdrate->RemoveFlags(FCVAR_DEVELOPMENTONLY);
 
 	cl_threaded_bone_setup->RemoveFlags(FCVAR_DEVELOPMENTONLY);
 	rui_defaultDebugFontFace->RemoveFlags(FCVAR_DEVELOPMENTONLY);
@@ -412,6 +428,11 @@ void ConVar_InitShipped(void)
 
 	base_tickinterval_sp->RemoveFlags(FCVAR_DEVELOPMENTONLY);
 	base_tickinterval_mp->RemoveFlags(FCVAR_DEVELOPMENTONLY);
+
+	// Shipped engine clamps base_tickinterval_mp min to 0.01s (100 Hz).
+	// Lower to 1/128s so servers can run up to 120 Hz natively.
+	base_tickinterval_sp->SetMin(1.0f / 128.0f);
+	base_tickinterval_mp->SetMin(1.0f / 128.0f);
 
 	mp_gamemode->RemoveFlags(FCVAR_DEVELOPMENTONLY);
 

@@ -344,5 +344,13 @@ void RuntimePtc_Init() /* .TEXT */
 #ifndef DEDICATED
 	p_WASAPI_GetAudioDevice.Offset(0x410).FindPatternSelf("FF 15 ?? ?? 01 00", CMemory::Direction::DOWN, 100).Patch({ 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0xEB }); // CAL --> NOP | Disable debugger check when miles searches for audio device to allow attaching the debugger to the game upon launch.
 #endif
+#ifndef CLIENT_DLL
+	// Unlock CClient::UpdateUserSettings hardcoded 100 Hz (0x64) snapshot update rate cap
+	// to 128 Hz (0x80) so 120 Hz servers send full-rate snapshots instead of clamping at 100 Hz.
+	if (CMemory updateRateCap = Module_FindPattern(g_GameDll, "8B 50 6C B8 64 00 00 00 85 D2 7E 0D 3B CA"))
+	{
+		updateRateCap.Offset(0x4).Patch({ 0x80, 0x00, 0x00, 0x00 });
+	}
+#endif // !CLIENT_DLL
 	CMemory(v_SQVM_CompileError).Offset(0x0).FindPatternSelf("41 B0 01", CMemory::Direction::DOWN, 400).Patch({ 0x41, 0xB0, 0x00 });        // MOV --> MOV | Set script error level to 0 (not severe): 'mov r8b, 0'.
 }

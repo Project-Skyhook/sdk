@@ -99,6 +99,7 @@ private:
 
     int  m_maxPlayers;
     int  m_squadSize;     // 0 = Auto, 1 = Solo, 2 = Duo, 3 = Trio, 4 = Quad
+    int  m_tickRateIndex; // 0 = 20 Hz, 1 = 30 Hz, 2 = 60 Hz, 3 = 120 Hz
     int  m_botCount;
     bool m_showServerTools;
 

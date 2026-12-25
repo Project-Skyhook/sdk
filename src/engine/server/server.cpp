@@ -35,6 +35,7 @@ ConVar sv_showconnecting("sv_showconnecting", "1", FCVAR_RELEASE, "Logs informat
 
 ConVar sv_globalBanlist("sv_globalBanlist", "1", FCVAR_RELEASE, "Determines whether or not to use the global banned list.", false, 0.f, false, 0.f, "0 = Disable, 1 = Enable.");
 ConVar sv_banlistRefreshRate("sv_banlistRefreshRate", "30.0", FCVAR_DEVELOPMENTONLY, "Banned list refresh rate (seconds).", true, 1.f, false, 0.f);
+ConVar sv_tickrate("sv_tickrate", "20", FCVAR_RELEASE, "Server simulation tickrate in Hz (20-120). Applied on match launch or level change.", true, 20.f, true, 120.f);
 
 static ConVar sv_validatePersonaName("sv_validatePersonaName", "1", FCVAR_RELEASE, "Validate the client's textual persona name on connect.");
 static ConVar sv_minPersonaNameLength("sv_minPersonaNameLength", "1", FCVAR_RELEASE, "The minimum length of the client's textual persona name.", true, 0.f, false, 0.f);
@@ -276,6 +277,47 @@ void CServer::RunFrame(CServer* pServer)
 
 bool CServer::SpawnServer(CServer* pServer, const char* pszMapName, const char* pszMapGroupName)
 {
+	// Apply configured server tickrate before the engine queries CServerGameDLL::GetTickInterval().
+	// Keep mp_lobby at 20 Hz so the main menu background never burns high-tick CPU.
+	const bool isLobby = (!pszMapName || !pszMapName[0] || V_stricmp(pszMapName, "mp_lobby") == 0);
+	const int targetTickRate = isLobby ? 20 : clamp(sv_tickrate.GetInt(), 20, 120);
+	const float tickInterval = 1.0f / static_cast<float>(targetTickRate);
+
+	if (base_tickinterval_mp)
+		base_tickinterval_mp->SetValue(tickInterval);
+
+	// Keep sv_updaterate_mp, sv_minupdaterate, and sv_maxupdaterate locked to targetTickRate
+	// on live maps so CClient::UpdateUserSettings always resolves snapshotIntervalTicks == 1
+	// (preventing both sub-tickrate clamping and divide-by-zero when rate > 2*tickRate).
+	if (sv_updaterate_mp)
+		sv_updaterate_mp->SetValue(targetTickRate);
+	if (sv_minupdaterate)
+		sv_minupdaterate->SetValue(isLobby ? 1 : targetTickRate);
+	if (sv_maxupdaterate)
+		sv_maxupdaterate->SetValue(isLobby ? 120 : targetTickRate);
+
+	// Scale usercmd burst/queue ceilings with tickrate so brief client FPS hitches don't stall movement.
+	if (sv_maxUserCmdsPerPlayerPerFrame)
+		sv_maxUserCmdsPerPlayerPerFrame->SetValue((std::max)(10, targetTickRate / 4));
+	if (sv_usercmd_max_queued)
+		sv_usercmd_max_queued->SetValue((std::max)(40, targetTickRate));
+
+	if (targetTickRate > 60 && rate_cvar && rate_cvar->GetInt() < 786432)
+		rate_cvar->SetValue(786432);
+
+#ifndef DEDICATED
+	if (cl_updaterate_mp)
+		cl_updaterate_mp->SetValue(targetTickRate);
+	if (cl_cmdrate)
+		cl_cmdrate->SetValue((std::max)(60, targetTickRate));
+#endif // !DEDICATED
+
+	if (!isLobby)
+	{
+		Msg(eDLL_T::SERVER, "SpawnServer '%s': configured tickrate %d Hz (interval %.6fs)\n",
+			pszMapName, targetTickRate, tickInterval);
+	}
+
 	return CServer__SpawnServer(pServer, pszMapName, pszMapGroupName);
 }
 

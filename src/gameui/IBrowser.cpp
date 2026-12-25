@@ -45,6 +45,19 @@ static ConCommand togglebrowser("togglebrowser", CBrowser::ToggleBrowser_f, "Sho
 
 namespace
 {
+#ifndef CLIENT_DLL
+    constexpr int kTickRatePresets[] = { 20, 30, 60, 120 };
+    const char* const kTickRateLabels[] = { "20 Hz", "30 Hz", "60 Hz", "120 Hz" };
+
+    int TickRateToPresetIndex(int tickRate)
+    {
+        if (tickRate >= 90) return 3;
+        if (tickRate >= 45) return 2;
+        if (tickRate >= 25) return 1;
+        return 0;
+    }
+#endif // !CLIENT_DLL
+
     bool IsPureDigits(const char* s)
     {
         if (!s || !s[0])
@@ -197,6 +210,7 @@ CBrowser::CBrowser(void)
     , m_hiddenServerMessageColor(SkyhookUI::kGreen)
     , m_maxPlayers(60)
     , m_squadSize(0)
+    , m_tickRateIndex(0)
     , m_botCount(6)
     , m_showServerTools(false)
     , m_frCombatDummies(false)
@@ -267,7 +281,7 @@ void CBrowser::RunFrame(void)
 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, m_fadeAlpha);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(900.0f, 470.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(900.0f, 510.0f));
 
     if (m_activated && m_reclaimFocus)
     {
@@ -347,7 +361,7 @@ bool CBrowser::DrawSurface(void)
     }
 
     // Tight, balanced proportions
-    SetRect(1040.0f, 520.0f, 80.0f, 54.0f);
+    SetRect(1040.0f, 560.0f, 80.0f, 54.0f);
 
     size_t serverCount = 0;
     int totalPlayersOnline = 0;
@@ -767,13 +781,14 @@ void CBrowser::DrawBrowserPanel(void)
         if (SkyhookUI::BeginCard("##ServerListCard", ImVec2(0.0f, bodyH), m_fadeAlpha, ImVec2(0.0f, 0.0f), ImVec4(0.106f, 0.114f, 0.122f, 1.00f)))
         {
             const ImGuiTableFlags tblFlags = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_PadOuterX;
-            if (ImGui::BeginTable("##ServerListTable", 5, tblFlags, ImVec2(0.0f, bodyH)))
+            if (ImGui::BeginTable("##ServerListTable", 6, tblFlags, ImVec2(0.0f, bodyH)))
             {
-                ImGui::TableSetupColumn("Server Name", ImGuiTableColumnFlags_WidthStretch, 38.0f);
+                ImGui::TableSetupColumn("Server Name", ImGuiTableColumnFlags_WidthStretch, 36.0f);
                 ImGui::TableSetupColumn("Map", ImGuiTableColumnFlags_WidthStretch, 22.0f);
-                ImGui::TableSetupColumn("Mode", ImGuiTableColumnFlags_WidthStretch, 15.0f);
-                ImGui::TableSetupColumn("Players", ImGuiTableColumnFlags_WidthFixed, 112.0f);
-                ImGui::TableSetupColumn("Relay", ImGuiTableColumnFlags_WidthFixed, 58.0f);
+                ImGui::TableSetupColumn("Mode", ImGuiTableColumnFlags_WidthStretch, 14.0f);
+                ImGui::TableSetupColumn("Players", ImGuiTableColumnFlags_WidthFixed, 108.0f);
+                ImGui::TableSetupColumn("Tick", ImGuiTableColumnFlags_WidthFixed, 50.0f);
+                ImGui::TableSetupColumn("Relay", ImGuiTableColumnFlags_WidthFixed, 54.0f);
                 ImGui::TableSetupScrollFreeze(0, 1);
                 ImGui::TableHeadersRow();
 
@@ -850,6 +865,17 @@ void CBrowser::DrawBrowserPanel(void)
                         ImGui::SameLine();
                         const ImVec2 barPos = ImGui::GetCursorScreenPos();
                         SkyhookUI::DrawCapacityBar(ImVec2(barPos.x, barPos.y + 9.0f), ImMax(28.0f, ImGui::GetContentRegionAvail().x - 6.0f), 4.0f, s.numPlayers, s.maxPlayers, m_fadeAlpha);
+
+                        ImGui::TableNextColumn();
+                        ImGui::AlignTextToFramePadding();
+                        if (s.tickRate > 0)
+                        {
+                            ImGui::TextColored(s.tickRate >= 60 ? SkyhookUI::kGreenSoftText : SkyhookUI::kTextMuted, "%dHz", s.tickRate);
+                        }
+                        else
+                        {
+                            ImGui::TextColored(SkyhookUI::kTextDim, "-");
+                        }
 
                         ImGui::TableNextColumn();
                         ImGui::AlignTextToFramePadding();
@@ -936,6 +962,15 @@ void CBrowser::DrawBrowserPanel(void)
                 const char* trTxt = isSdr ? "Steam SDR Relay" : "Direct UDP";
                 ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - ImGui::CalcTextSize(trTxt).x);
                 ImGui::TextColored(isSdr ? SkyhookUI::kGreenSoftText : SkyhookUI::kTextMuted, "%s", trTxt);
+
+                ImGui::TextColored(SkyhookUI::kTextDim, "Tickrate");
+                char tickTxt[24];
+                if (selectedServer->tickRate > 0)
+                    V_snprintf(tickTxt, sizeof(tickTxt), "%d Hz", selectedServer->tickRate);
+                else
+                    V_snprintf(tickTxt, sizeof(tickTxt), "20 Hz");
+                ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - ImGui::CalcTextSize(tickTxt).x);
+                ImGui::TextColored(selectedServer->tickRate >= 60 ? SkyhookUI::kGreenSoftText : SkyhookUI::kTextMuted, "%s", tickTxt);
 
                 ImGui::Dummy(ImVec2(0.0f, 4.0f));
 
@@ -1269,6 +1304,8 @@ void CBrowser::ApplyHostMatchSettings(void)
 {
 #ifndef CLIENT_DLL
     m_maxPlayers = clamp(m_maxPlayers, 1, 60);
+    m_tickRateIndex = clamp(m_tickRateIndex, 0, 3);
+    sv_tickrate.SetValue(kTickRatePresets[m_tickRateIndex]);
 
     if (hostname && !m_serverName.empty())
         hostname->SetValue(m_serverName.c_str());
@@ -1342,9 +1379,12 @@ void CBrowser::DrawHostPanel(void)
         {
             const int curPlayers = g_pServer->GetNumClients();
             const int maxPlayers = gpGlobals ? gpGlobals->maxClients : m_maxPlayers;
+            const int liveTick = (g_pCommonHostState && g_pCommonHostState->interval_per_tick > 0.0001f)
+                ? static_cast<int>(std::lround(1.0f / g_pCommonHostState->interval_per_tick))
+                : kTickRatePresets[clamp(m_tickRateIndex, 0, 3)];
             ImGui::SameLine(0.0f, 10.0f);
             ImGui::PushFont(ImguiSystem()->GetMonoFont());
-            ImGui::TextColored(SkyhookUI::kTextMuted, "%s  |  %d / %d Players", g_pHostState->m_levelName, curPlayers, maxPlayers);
+            ImGui::TextColored(SkyhookUI::kTextMuted, "%s  |  %d Hz  |  %d / %d Players", g_pHostState->m_levelName, liveTick, curPlayers, maxPlayers);
             ImGui::PopFont();
         }
 
@@ -1368,7 +1408,7 @@ void CBrowser::DrawHostPanel(void)
 
     // 2. Balanced Two-Column Borderless Cards (Tight, Zero Dead Space!)
     const float footerReserve = m_showServerTools ? (serverActive ? 116.0f : 82.0f) : 42.0f;
-    const float cardH = ImClamp(ImGui::GetContentRegionAvail().y - footerReserve, 300.0f, 380.0f);
+    const float cardH = ImClamp(ImGui::GetContentRegionAvail().y - footerReserve, 326.0f, 410.0f);
 
     if (ImGui::BeginTable("##HostSplitLayout", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoBordersInBody))
     {
@@ -1517,7 +1557,7 @@ void CBrowser::DrawHostPanel(void)
                 ImGui::Dummy(ImVec2(pw, ph));
             }
 
-            ImGui::Dummy(ImVec2(0.0f, 6.0f));
+            ImGui::Dummy(ImVec2(0.0f, 4.0f));
 
             // Squad Size Sliding Segmented Control
             ImGui::TextColored(SkyhookUI::kTextMuted, "Squad Size");
@@ -1534,9 +1574,24 @@ void CBrowser::DrawHostPanel(void)
             ImGui::TextColored(SkyhookUI::kTextDim, "%s", sqInfo);
 
             static const char* kSquadLabels[] = { "Auto", "Solo", "Duo", "Trio", "Quad" };
-            SkyhookUI::SegmentedControl("##HostSquadSeg", kSquadLabels, 5, &m_squadSize, 0.0f, 32.0f, m_fadeAlpha, false);
+            SkyhookUI::SegmentedControl("##HostSquadSeg", kSquadLabels, 5, &m_squadSize, 0.0f, 28.0f, m_fadeAlpha, false);
 
-            ImGui::Dummy(ImVec2(0.0f, 8.0f));
+            ImGui::Dummy(ImVec2(0.0f, 4.0f));
+
+            // Server Tickrate Sliding Segmented Control (20 / 30 / 60 / 120 Hz)
+            m_tickRateIndex = TickRateToPresetIndex(sv_tickrate.GetInt());
+            static const char* kTickHints[] = { "Standard (20 Hz)", "Balanced (30 Hz)", "Competitive (60 Hz)", "Max (120 Hz, High CPU)" };
+            ImGui::TextColored(SkyhookUI::kTextMuted, "Server Tickrate");
+            const char* tickHint = kTickHints[clamp(m_tickRateIndex, 0, 3)];
+            ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - ImGui::CalcTextSize(tickHint).x);
+            ImGui::TextColored(m_tickRateIndex >= 2 ? SkyhookUI::kGreenSoftText : SkyhookUI::kTextDim, "%s", tickHint);
+
+            if (SkyhookUI::SegmentedControl("##HostTickrateSeg", kTickRateLabels, 4, &m_tickRateIndex, 0.0f, 28.0f, m_fadeAlpha, false))
+            {
+                sv_tickrate.SetValue(kTickRatePresets[clamp(m_tickRateIndex, 0, 3)]);
+            }
+
+            ImGui::Dummy(ImVec2(0.0f, 6.0f));
 
             // Smooth Animated Pill Switches (No Infinite Ammo / Double-Jump)
             bool cheatsOn = sv_cheats ? sv_cheats->GetBool() : false;
@@ -1549,8 +1604,8 @@ void CBrowser::DrawHostPanel(void)
 
             if (isLiveMap)
             {
-                ImGui::Dummy(ImVec2(0.0f, 4.0f));
-                if (SkyhookUI::Button(ICON_CI_SETTINGS "  Open Live Match Settings Tab##GotoLiveTab", ImVec2(-1.0f, 28.0f), SkyhookUI::ButtonStyle::SuccessSoft, m_fadeAlpha, 2.0f))
+                ImGui::Dummy(ImVec2(0.0f, 2.0f));
+                if (SkyhookUI::Button(ICON_CI_SETTINGS "  Open Live Match Settings Tab##GotoLiveTab", ImVec2(-1.0f, 26.0f), SkyhookUI::ButtonStyle::SuccessSoft, m_fadeAlpha, 2.0f))
                     m_activeTab = 3;
             }
         }
@@ -1709,8 +1764,11 @@ void CBrowser::DrawLiveMatchSettingsPanel(void)
         DrawMicroTag(modeBadge, SkyhookUI::kAccentFill, SkyhookUI::kTextPrimary, m_fadeAlpha);
         ImGui::SameLine(0.0f, 10.0f);
         ImGui::AlignTextToFramePadding();
+        const int liveTick = (g_pCommonHostState && g_pCommonHostState->interval_per_tick > 0.0001f)
+            ? static_cast<int>(std::lround(1.0f / g_pCommonHostState->interval_per_tick))
+            : 20;
         ImGui::PushFont(ImguiSystem()->GetMonoFont());
-        ImGui::TextColored(SkyhookUI::kTextMuted, "%s  |  %s  |  %d / %d Players", curMap, plStr.c_str(), curPlayers, maxPlayers);
+        ImGui::TextColored(SkyhookUI::kTextMuted, "%s  |  %s  |  %d Hz  |  %d / %d Players", curMap, plStr.c_str(), liveTick, curPlayers, maxPlayers);
         ImGui::PopFont();
 
         const float restartW = 98.0f;

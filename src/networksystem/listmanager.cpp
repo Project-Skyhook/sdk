@@ -45,6 +45,10 @@ static NetGameServer_t ConvertSteamListing(const SteamPlatform::ServerListing_t&
     out.maxPlayers = s.maxPlayers;
     out.transport = s.transport;
     out.steamId = s.steamId;
+    out.pingLocation = s.pingLocation;
+    out.region = s.region;
+    out.tickRate = s.tickRate;
+    out.ping = (s.ping >= 0) ? s.ping : SteamPlatform::EstimatePingFromLocationString(s.pingLocation);
     return out;
 }
 
