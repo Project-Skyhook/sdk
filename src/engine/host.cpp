@@ -107,58 +107,62 @@ void Host_Error(const char* const error, ...)
 	v_Host_Error(buf);
 }
 
-void Host_ReparseAllScripts()
+void Host_ReparseAllScripts(const bool bRebootAudio)
 {
-	// NOTE: the following are already called during "reload" or "reconnect".
-	//"aisettings_reparse"
-	//"aisettings_reparse_client"
+	Msg(eDLL_T::ENGINE, "Reparsing scripts...\n");
 
-	//"damagedefs_reparse"
-	//"damagedefs_reparse_client"
-
-	//"playerSettings_reparse"
-	//"fx_impact_reparse"
+	// NOTE: aisettings_reparse, damagedefs_reparse, playerSettings_reparse, and
+	// fx_impact_reparse are already reloaded during "reload" or "reconnect".
 
 #ifndef DEDICATED
-	// Reparse banks.rson
-	Cbuf_AddText(Cbuf_GetCurrentPlayer(), "miles_reboot", cmd_source_t::kCommandSrcCode);
+	if (bRebootAudio)
+	{
+		// Reparse banks.rson
+		Cbuf_AddText(Cbuf_GetCurrentPlayer(), "miles_reboot\n", cmd_source_t::kCommandSrcCode);
+	}
 #endif // !DEDICATED
 
-	Cbuf_AddText(Cbuf_GetCurrentPlayer(), "downloadPlaylists", cmd_source_t::kCommandSrcCode);
-	Cbuf_AddText(Cbuf_GetCurrentPlayer(), "banlist_reload", cmd_source_t::kCommandSrcCode);
+	Cbuf_AddText(Cbuf_GetCurrentPlayer(), "playlist_reload\n", cmd_source_t::kCommandSrcCode);
+	Cbuf_AddText(Cbuf_GetCurrentPlayer(), "banlist_reload\n", cmd_source_t::kCommandSrcCode);
 
-	Cbuf_AddText(Cbuf_GetCurrentPlayer(), "ReloadAimAssistSettings", cmd_source_t::kCommandSrcCode);
-	Cbuf_AddText(Cbuf_GetCurrentPlayer(), "reload_localization", cmd_source_t::kCommandSrcCode);
-
-	Cbuf_AddText(Cbuf_GetCurrentPlayer(), "weapon_reparse", cmd_source_t::kCommandSrcCode);
+#ifndef DEDICATED
+	Cbuf_AddText(Cbuf_GetCurrentPlayer(), "ReloadAimAssistSettings\n", cmd_source_t::kCommandSrcCode);
+#endif // !DEDICATED
+	Cbuf_AddText(Cbuf_GetCurrentPlayer(), "reload_localization\n", cmd_source_t::kCommandSrcCode);
+	Cbuf_AddText(Cbuf_GetCurrentPlayer(), "weapon_reparse\n", cmd_source_t::kCommandSrcCode);
 
 #ifndef DEDICATED
 	// Recompile all UI scripts
-	Cbuf_AddText(Cbuf_GetCurrentPlayer(), "uiscript_reset", cmd_source_t::kCommandSrcCode);
+	Cbuf_AddText(Cbuf_GetCurrentPlayer(), "uiscript_reset\n", cmd_source_t::kCommandSrcCode);
 #endif // !DEDICATED
 
 	bool serverActive = false;
 
 #ifndef CLIENT_DLL
-	if (g_pServer->IsActive())
+	if (g_pServer && g_pServer->IsActive())
 	{
 		// If we hit this code path, we are the server (or the listen server),
-		// reload it to recompile all scripts.
-		Cbuf_AddText(Cbuf_GetCurrentPlayer(), "reload", cmd_source_t::kCommandSrcCode);
+		// reload it to recompile all server and client scripts.
+		Cbuf_AddText(Cbuf_GetCurrentPlayer(), "reload\n", cmd_source_t::kCommandSrcCode);
 		serverActive = true;
 	}
 #endif // !CLIENT_DLL
 #ifndef DEDICATED
-	if (!serverActive && g_pClientState->IsActive())
+	if (!serverActive && g_pClientState && g_pClientState->IsActive())
 	{
 		// If we hit this code path, we are connected to a remote server,
 		// reconnect to it to recompile all client side scripts.
-		Cbuf_AddText(Cbuf_GetCurrentPlayer(), "reconnect", cmd_source_t::kCommandSrcCode);
+		Cbuf_AddText(Cbuf_GetCurrentPlayer(), "reconnect\n", cmd_source_t::kCommandSrcCode);
 	}
 #endif // !DEDICATED
-
-	Cbuf_Execute();
 }
+
+static void Host_ReparseScripts_f()
+{
+	Host_ReparseAllScripts(false);
+}
+
+static ConCommand reparse_scripts("reparse_scripts", Host_ReparseScripts_f, "Reparses playlists, localization, weapon scripts, UI VM, and reloads the active level to recompile server/client scripts.", FCVAR_RELEASE);
 
 //-----------------------------------------------------------------------------
 // Purpose: counts ConVars matching the specified flags

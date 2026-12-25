@@ -612,6 +612,18 @@ void ConCommand_InitShipped(void)
 			"set",
 			"status",
 			"version",
+			"reload_localization",
+			"weapon_reparse",
+			"aisettings_reparse",
+			"damagedefs_reparse",
+			"playerSettings_reparse",
+			"fx_impact_reparse",
+#ifndef DEDICATED
+			"ReloadAimAssistSettings",
+			"uiscript_reset",
+			"aisettings_reparse_client",
+			"damagedefs_reparse_client",
+#endif // !DEDICATED
 		};
 
 		for (size_t i = 0; i < SDK_ARRAYSIZE(pszMaskedBases); i++)

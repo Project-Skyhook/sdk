@@ -1676,7 +1676,7 @@ void CBrowser::DrawHostPanel(void)
             const float btnW = (ImGui::GetContentRegionAvail().x - style.ItemSpacing.x * 3.0f) / 4.0f;
 
             if (SkyhookUI::Button("Reparse Scripts", ImVec2(btnW, 24.0f), SkyhookUI::ButtonStyle::Neutral, m_fadeAlpha, 2.0f))
-                Host_ReparseAllScripts();
+                ProcessCommand("reparse_scripts\n");
             ImGui::SameLine();
             if (SkyhookUI::Button("Reload Playlists", ImVec2(btnW, 24.0f), SkyhookUI::ButtonStyle::Neutral, m_fadeAlpha, 2.0f))
             {

@@ -28,7 +28,7 @@ static void ModSystem_Reload_f()
 	ModSystem()->Init();
 
 	Mod_InitiateUserLevelModPaksReprocess(); // Make sure our level mod rpaks reload.
-	Host_ReparseAllScripts(); // Reparse every script of the game.
+	Host_ReparseAllScripts(true); // Reparse every script and audio bank of the game.
 }
 
 static void ModSystem_EnableChanged_f(IConVar* var, const char* pOldValue, float flOldValue, ChangeUserData_t pUserData)
