@@ -209,6 +209,11 @@ public:
 
 	char			GetLifeState(void) const { return m_lifeState; }
 	int            GetTeamNum(void) const { return m_iTeamNum; }
+	inline int     GetBleedoutState(void) const { return m_bleedoutState; }
+	inline bool    IsDowned(void) const { return m_bleedoutState != 0; }
+	inline bool    IsSkydiving(void) const { return m_skydiveIsDiving; }
+	inline int     GetButtons(void) const { return m_nButtons; }
+	inline const CUserCmd& GetLastUserCommand(void) const { return m_LastCmd; }
 	const EHANDLE& GetThirdPersonEnt() const { return m_hThirdPersonEnt; }
 	const EHANDLE* GetViewModels() const { return m_hViewModels; }
 private:

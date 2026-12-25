@@ -40,6 +40,9 @@ Purpose: Skyhook Custom Borderless UI — Server Browser, Host Match & Live Mode
 #include "public/edict.h"
 #include "game/shared/vscript_shared.h"
 #include "game/server/gameinterface.h"
+#ifndef CLIENT_DLL
+#include "game/server/bots/bot_manager.h"
+#endif // !CLIENT_DLL
 
 static ConCommand togglebrowser("togglebrowser", CBrowser::ToggleBrowser_f, "Show/hide the server browser", FCVAR_CLIENTDLL | FCVAR_RELEASE);
 
@@ -49,11 +52,23 @@ namespace
     constexpr int kTickRatePresets[] = { 20, 30, 60, 120 };
     const char* const kTickRateLabels[] = { "20 Hz", "30 Hz", "60 Hz", "120 Hz" };
 
+    constexpr float kBotDiffValues[] = { 0.20f, 0.50f, 0.75f, 0.95f };
+    const char* const kBotDiffLabels[] = { "Easy", "Med", "Hard", "Max" };
+    const char* const kBotFillLabels[] = { "Off", "12", "30", "Full" };
+
     int TickRateToPresetIndex(int tickRate)
     {
         if (tickRate >= 90) return 3;
         if (tickRate >= 45) return 2;
         if (tickRate >= 25) return 1;
+        return 0;
+    }
+
+    int BotDiffToIndex(float d)
+    {
+        if (d >= 0.85f) return 3;
+        if (d >= 0.62f) return 2;
+        if (d >= 0.35f) return 1;
         return 0;
     }
 #endif // !CLIENT_DLL
@@ -211,6 +226,8 @@ CBrowser::CBrowser(void)
     , m_maxPlayers(60)
     , m_squadSize(0)
     , m_tickRateIndex(0)
+    , m_botFillMode(0)
+    , m_botDiffIndex(1)
     , m_botCount(6)
     , m_showServerTools(false)
     , m_frCombatDummies(false)
@@ -1307,6 +1324,15 @@ void CBrowser::ApplyHostMatchSettings(void)
     m_tickRateIndex = clamp(m_tickRateIndex, 0, 3);
     sv_tickrate.SetValue(kTickRatePresets[m_tickRateIndex]);
 
+    m_botDiffIndex = clamp(m_botDiffIndex, 0, 3);
+    bot_difficulty.SetValue(kBotDiffValues[m_botDiffIndex]);
+
+    int targetFill = 0;
+    if (m_botFillMode == 1) targetFill = ImMin(12, m_maxPlayers);
+    else if (m_botFillMode == 2) targetFill = ImMin(30, m_maxPlayers);
+    else if (m_botFillMode == 3) targetFill = m_maxPlayers;
+    bot_autofill.SetValue(targetFill);
+
     if (hostname && !m_serverName.empty())
         hostname->SetValue(m_serverName.c_str());
 
@@ -1408,7 +1434,7 @@ void CBrowser::DrawHostPanel(void)
 
     // 2. Balanced Two-Column Borderless Cards (Tight, Zero Dead Space!)
     const float footerReserve = m_showServerTools ? (serverActive ? 116.0f : 82.0f) : 42.0f;
-    const float cardH = ImClamp(ImGui::GetContentRegionAvail().y - footerReserve, 326.0f, 410.0f);
+    const float cardH = ImClamp(ImGui::GetContentRegionAvail().y - footerReserve, 376.0f, 440.0f);
 
     if (ImGui::BeginTable("##HostSplitLayout", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoBordersInBody))
     {
@@ -1591,7 +1617,34 @@ void CBrowser::DrawHostPanel(void)
                 sv_tickrate.SetValue(kTickRatePresets[clamp(m_tickRateIndex, 0, 3)]);
             }
 
-            ImGui::Dummy(ImVec2(0.0f, 6.0f));
+            ImGui::Dummy(ImVec2(0.0f, 4.0f));
+
+            // AI Bots: Fill Mode & Difficulty side-by-side
+            if (ImGui::BeginTable("##HostBotsGrid", 2, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoBordersInBody))
+            {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextColored(SkyhookUI::kTextMuted, "AI Bot Fill");
+                if (SkyhookUI::SegmentedControl("##HostBotFillSeg", kBotFillLabels, 4, &m_botFillMode, 0.0f, 26.0f, m_fadeAlpha, false))
+                {
+                    int tf = 0;
+                    if (m_botFillMode == 1) tf = ImMin(12, m_maxPlayers);
+                    else if (m_botFillMode == 2) tf = ImMin(30, m_maxPlayers);
+                    else if (m_botFillMode == 3) tf = m_maxPlayers;
+                    bot_autofill.SetValue(tf);
+                }
+
+                ImGui::TableNextColumn();
+                m_botDiffIndex = BotDiffToIndex(bot_difficulty.GetFloat());
+                ImGui::TextColored(SkyhookUI::kTextMuted, "Bot Difficulty");
+                if (SkyhookUI::SegmentedControl("##HostBotDiffSeg", kBotDiffLabels, 4, &m_botDiffIndex, 0.0f, 26.0f, m_fadeAlpha, false))
+                {
+                    bot_difficulty.SetValue(kBotDiffValues[clamp(m_botDiffIndex, 0, 3)]);
+                }
+                ImGui::EndTable();
+            }
+
+            ImGui::Dummy(ImVec2(0.0f, 4.0f));
 
             // Smooth Animated Pill Switches (No Infinite Ammo / Double-Jump)
             bool cheatsOn = sv_cheats ? sv_cheats->GetBool() : false;
@@ -1969,7 +2022,19 @@ void CBrowser::DrawLiveMatchSettingsPanel(void)
                     pTimescale->SetValue(ts);
             }
 
-            ImGui::Dummy(ImVec2(0.0f, 8.0f));
+            ImGui::Dummy(ImVec2(0.0f, 6.0f));
+
+            // AI Bot Brain & Difficulty
+            bool botAiOn = bot_ai_enable.GetBool();
+            if (SkyhookUI::ToggleSwitchRow("##LiveBotAiSw", "AI Bot Brain", "(bot_ai_enable)", &botAiOn, m_fadeAlpha))
+                bot_ai_enable.SetValue(botAiOn);
+
+            m_botDiffIndex = BotDiffToIndex(bot_difficulty.GetFloat());
+            ImGui::TextColored(SkyhookUI::kTextMuted, "Bot Difficulty");
+            if (SkyhookUI::SegmentedControl("##LiveBotDiffSeg", kBotDiffLabels, 4, &m_botDiffIndex, 0.0f, 26.0f, m_fadeAlpha, false))
+                bot_difficulty.SetValue(kBotDiffValues[clamp(m_botDiffIndex, 0, 3)]);
+
+            ImGui::Dummy(ImVec2(0.0f, 4.0f));
 
             // Practice Bots Stepper
             ImGui::TextColored(SkyhookUI::kTextMuted, "Practice Bots");

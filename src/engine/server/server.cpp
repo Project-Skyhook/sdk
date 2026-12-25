@@ -27,6 +27,7 @@
 #include "public/edict.h"
 #include "pluginsystem/pluginsystem.h"
 #include "game/server/gameinterface.h"
+#include "game/server/bots/bot_manager.h"
 
 //---------------------------------------------------------------------------------
 // Console variables
@@ -220,6 +221,9 @@ CClient* CServer::ConnectClient(CServer* pServer, user_creds_s* pChallenge)
 		return nullptr;
 	}
 
+	// If server is full of autofilled bots, free one slot for this human player.
+	g_BotManager.KickOneBotForHuman();
+
 	CClient* const pClient = CServer__ConnectClient(pServer, pChallenge);
 
 	for (auto& callback : !PluginSystem()->GetConnectClientCallbacks())
@@ -270,6 +274,7 @@ void CServer::BroadcastMessage(CNetMessage* const msg, const bool onlyActive, co
 void CServer::RunFrame(CServer* pServer)
 {
 	CServer__RunFrame(pServer);
+	g_BotManager.OnServerFrame();
 
 	for (auto& callback : !PluginSystem()->GetServerFrameCallbacks())
 		callback.Function()(pServer);
@@ -318,6 +323,7 @@ bool CServer::SpawnServer(CServer* pServer, const char* pszMapName, const char* 
 			pszMapName, targetTickRate, tickInterval);
 	}
 
+	g_BotManager.OnLevelInit();
 	return CServer__SpawnServer(pServer, pszMapName, pszMapGroupName);
 }
 

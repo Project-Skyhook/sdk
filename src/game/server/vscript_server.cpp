@@ -30,7 +30,9 @@
 #include "liveapi/liveapi.h"
 #include "vscript_server.h"
 #include "player.h"
+#include "util_server.h"
 #include "detour_impl.h"
+#include "bots/bot_manager.h"
 
 /*
 =====================
@@ -706,6 +708,154 @@ static SQRESULT ServerScript_SaveRecordedAnimation(HSQUIRRELVM v)
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
+//-----------------------------------------------------------------------------
+// Purpose: Skyhook Bot Squirrel bridge natives
+//-----------------------------------------------------------------------------
+static SQRESULT ServerScript_SkyhookBot_IsEnabled(HSQUIRRELVM v)
+{
+    sq_pushbool(v, bot_ai_enable.GetBool());
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_GetDifficulty(HSQUIRRELVM v)
+{
+    sq_pushfloat(v, bot_difficulty.GetFloat());
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_GetGoal(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    sq_getinteger(v, 2, &entIndex);
+
+    CPlayer* pPlayer = UTIL_PlayerByIndex(static_cast<int>(entIndex));
+    sq_pushinteger(v, pPlayer ? g_BotManager.GetBotGoal(pPlayer) : 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_SetOrder(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    SQInteger goalType = 0;
+    const SQVector3D* targetPos = nullptr;
+    SQFloat duration = 1.0f;
+    SQInteger extraButtons = 0;
+
+    sq_getinteger(v, 2, &entIndex);
+    sq_getinteger(v, 3, &goalType);
+    sq_getvector(v, 4, &targetPos);
+    sq_getfloat(v, 5, &duration);
+    sq_getinteger(v, 6, &extraButtons);
+
+    CPlayer* pPlayer = UTIL_PlayerByIndex(static_cast<int>(entIndex));
+    if (pPlayer && targetPos)
+    {
+        g_BotManager.SetScriptOrder(pPlayer, static_cast<SkyhookBots::BotGoalType_e>(goalType),
+            Vector3D(targetPos->x, targetPos->y, targetPos->z), duration, static_cast<int>(extraButtons));
+    }
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_ClearOrder(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    sq_getinteger(v, 2, &entIndex);
+
+    CPlayer* pPlayer = UTIL_PlayerByIndex(static_cast<int>(entIndex));
+    if (pPlayer)
+        g_BotManager.ClearScriptOrder(pPlayer);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_NotifyDamaged(HSQUIRRELVM v)
+{
+    SQInteger botIndex = 0;
+    SQInteger attackerIndex = 0;
+    SQFloat damage = 0.0f;
+
+    sq_getinteger(v, 2, &botIndex);
+    sq_getinteger(v, 3, &attackerIndex);
+    sq_getfloat(v, 4, &damage);
+
+    CPlayer* pBot = UTIL_PlayerByIndex(static_cast<int>(botIndex));
+    CPlayer* pAttacker = UTIL_PlayerByIndex(static_cast<int>(attackerIndex));
+    if (pBot && pAttacker)
+        g_BotManager.NotifyDamaged(pBot, pAttacker, damage);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_PressButton(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    SQInteger buttonMask = 0;
+    SQFloat duration = 0.15f;
+
+    sq_getinteger(v, 2, &entIndex);
+    sq_getinteger(v, 3, &buttonMask);
+    sq_getfloat(v, 4, &duration);
+
+    CPlayer* pPlayer = UTIL_PlayerByIndex(static_cast<int>(entIndex));
+    if (pPlayer)
+        g_BotManager.PressButton(pPlayer, static_cast<int>(buttonMask), duration);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_SelectWeaponSlot(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    SQInteger slot = 0;
+
+    sq_getinteger(v, 2, &entIndex);
+    sq_getinteger(v, 3, &slot);
+
+    CPlayer* pPlayer = UTIL_PlayerByIndex(static_cast<int>(entIndex));
+    if (pPlayer)
+        g_BotManager.SelectWeaponSlot(pPlayer, static_cast<WeaponInventorySlot_t>(slot));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_SetRingState(HSQUIRRELVM v)
+{
+    const SQVector3D* center = nullptr;
+    SQFloat curRadius = 0.0f;
+    const SQVector3D* nextCenter = nullptr;
+    SQFloat nextRadius = 0.0f;
+    SQBool closing = false;
+
+    sq_getvector(v, 2, &center);
+    sq_getfloat(v, 3, &curRadius);
+    sq_getvector(v, 4, &nextCenter);
+    sq_getfloat(v, 5, &nextRadius);
+    sq_getbool(v, 6, &closing);
+
+    if (center && nextCenter)
+    {
+        g_BotManager.SetRingState(
+            Vector3D(center->x, center->y, center->z), curRadius,
+            Vector3D(nextCenter->x, nextCenter->y, nextCenter->z), nextRadius,
+            closing != 0);
+    }
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_SpawnBots(HSQUIRRELVM v)
+{
+    SQInteger count = 1;
+    SQInteger team = 0;
+    sq_getinteger(v, 2, &count);
+    sq_getinteger(v, 3, &team);
+
+    const int spawned = g_BotManager.SpawnBots(static_cast<int>(count), static_cast<int>(team), false);
+    sq_pushinteger(v, spawned);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_KickAllBots(HSQUIRRELVM v)
+{
+    g_BotManager.KickAllBots();
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
 //---------------------------------------------------------------------------------
 // Purpose: registers script functions in SERVER context
 // Input  : *s - 
@@ -750,6 +900,19 @@ void Script_RegisterCoreServerFunctions(CSquirrelVM* s)
     DEFINE_SERVER_SCRIPTFUNC_NAMED(s, NavMesh_GetNearestPosInBounds, "Finds the nearest position to the provided point on the hull's NavMesh using provided bounds as extents", "vector ornull", "vector searchPoint, vector halfExtents, int hullType", false);
 
     DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SaveRecordedAnimation, "Saves an anim_recording asset to be used by bakery. (dev only)", "void", "var recordedAnim, string fileName", false);
+
+    // Skyhook Bots native API
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_IsEnabled, "Returns whether the Skyhook C++ bot AI system is enabled", "bool", "", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_GetDifficulty, "Returns current bot_difficulty (0.0 - 1.0)", "float", "", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_GetGoal, "Returns active BotGoalType_e for a bot player entIndex", "int", "int entIndex", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_SetOrder, "Pushes a script-driven Utility AI goal order for a bot", "void", "int entIndex, int goalType, vector targetPos, float duration, int extraButtons", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_ClearOrder, "Clears any active script goal order for a bot", "void", "int entIndex", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_NotifyDamaged, "Alerts a bot immediately when damaged by an attacker", "void", "int botEntIndex, int attackerEntIndex, float damage", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_PressButton, "Holds a CUserCmd button bitmask for a bot for duration seconds", "void", "int entIndex, int buttonMask, float duration", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_SelectWeaponSlot, "Requests a bot to switch to a primary weapon slot", "void", "int entIndex, int slot", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_SetRingState, "Updates current and next Survival deathfield ring state for all bots", "void", "vector center, float currentRadius, vector nextCenter, float nextRadius, bool closing", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_SpawnBots, "Spawns N Skyhook AI bots (team=0 for auto-balance)", "int", "int count, int team", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_KickAllBots, "Kicks all AI bots from the server", "void", "", false);
 }
 
 //---------------------------------------------------------------------------------

@@ -102,6 +102,13 @@ endif()
 if( ${PROJECT_NAME} STREQUAL "server_static" )
 
 add_sources( SOURCE_GROUP "AI"
+    "server/bots/bot_defs.h"
+    "server/bots/bot_navigator.h"
+    "server/bots/bot_navigator.cpp"
+    "server/bots/bot_combat.h"
+    "server/bots/bot_combat.cpp"
+    "server/bots/bot_manager.h"
+    "server/bots/bot_manager.cpp"
     "server/ai_basenpc.cpp"
     "server/ai_basenpc.h"
     "server/ai_network.cpp"

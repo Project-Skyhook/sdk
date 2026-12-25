@@ -1,4 +1,4 @@
-//====== Copyright © 1996-2005, Valve Corporation, All rights reserved. =======//
+ï»¿//====== Copyright (c) 1996-2005, Valve Corporation, All rights reserved. =======//
 //
 // Purpose: Physics simulation for non-havok/ipion objects
 //
@@ -8,6 +8,7 @@
 #include "tier1/cvar.h"
 #include "player.h"
 #include "physics_main.h"
+#include "bots/bot_manager.h"
 #include "engine/server/server.h"
 #include "engine/client/client.h"
 #include "game/server/util_server.h"
@@ -30,7 +31,7 @@ void Physics_RunBotSimulation(bool bSimulating)
 		{
 			CPlayer* const pPlayer = UTIL_PlayerByIndex(pClient->GetHandle());
 			if (pPlayer)
-				pPlayer->RunNullCommand();
+				g_BotManager.RunBotCommand(pPlayer);
 		}
 	}
 }

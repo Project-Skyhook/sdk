@@ -58,7 +58,7 @@ QAngle* CPlayer::EyeAngles(QAngle* pAngles)
 // Purpose: sets the time base for this player
 // Input  : flTimeBase - 
 //------------------------------------------------------------------------------
-inline void CPlayer::SetTimeBase(float flTimeBase)
+void CPlayer::SetTimeBase(float flTimeBase)
 {
 	const float fRemainderTime = Max((float)TIME_TO_TICKS(flTimeBase), 0.0f);
 	SetLastUCmdSimulationRemainderTime(fRemainderTime);
