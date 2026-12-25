@@ -136,7 +136,24 @@ $ENUM_START eCharacterFlavor
 	SAID00827049897
 	SAID00187386164
 	SAID00080232848
-	SAID00089380567 // character_alter, always reserved
+	SAID00064207844//character_revenant
+	SAID01579967516//character_loba
+	SAID00996325304//character_dummie
+	SAID01897196488//character_random
+	SAID00996325301//character_pilot
+	SAID02105222312//character_rampart
+	SAID00089380567//character_alter
+	SAID00216194192//character_ash
+	SAID00596489740//character_ballistic
+	SAID00147804686//character_catalyst
+	SAID01847866776//character_conduit
+	SAID00405279270//character_fuse
+	SAID00088599337//character_horizon
+	SAID00496516687//character_madmaggie
+	SAID01014661899//character_newcastle
+	SAID01399802246//character_seer
+	SAID00435256162//character_valkyrie
+	SAID00126647596//character_vantage
 $ENUM_END
 
 // All the weapon item flavors from Bakery that are registered in the game.
@@ -163,6 +180,8 @@ $ENUM_START eWeaponFlavor
 	SAID01820095990
 	SAID00194888968
 	SAID00107352658
+	SAID00947460272
+	SAID00342631558
 $ENUM_END
 
 // All the weapon stats categories.
@@ -224,6 +243,14 @@ $STRUCT_START sLoadoutsData
 	int weapon_charm_for_SAID00194888968
 	int weapon_skin_for_SAID00107352658
 	int weapon_charm_for_SAID00107352658
+	int weapon_skin_for_SAID00947460272
+	int weapon_charm_for_SAID00947460272
+	int weapon_skin_for_SAID00342631558
+	int weapon_charm_for_SAID00342631558
+	int weapon_skin_for_SAID01408780340
+	int weapon_charm_for_SAID01408780340
+	int weapon_skin_for_SAID01644528094
+	int weapon_charm_for_SAID01644528094
 	int loadscreen_selection
 	int music_pack_selection
 $STRUCT_END
@@ -515,6 +542,15 @@ $STRUCT_START sStatsData
 	int elite_badge_unlock
 	int loot_bins_opened
 	int opponents_outlived
+	int revenant_silenced_target
+	int revenant_silenced_target_knockdowns
+	int revenant_death_totem_activates
+	int loba_passive_loot_pinged_through_walls
+	int loba_ultimate_loot_taken_by_allies
+	float loba_tactical_meters_teleported
+	float rampart_tactical_damage_blocked
+	int rampart_ultimate_bullets_fired
+	int rampart_tactical_bullets_amped
 	int season01_event_placements_top_5
 	int season01_event_elite_placements_top_5
 	int season01_event_placements_win
