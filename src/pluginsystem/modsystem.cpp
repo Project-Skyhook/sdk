@@ -611,7 +611,6 @@ static bool ModSystem_ResolveCharacterIds(CModSystem::ModInstance_t* const mod, 
 		addCandidate(path);
 	for (const ModCharacters::Definition& definition : mod->customCharacters)
 		addCandidate(rootPakDirectory + definition.asset.substr(definition.asset.find_last_of('/') + 1));
-	addCandidate(rootPakDirectory + "common_sdk.rpak");
 	addCandidate(rootPakDirectory + "common.rpak");
 
 	std::string lastError;

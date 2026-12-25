@@ -71,16 +71,6 @@ struct CommonPakData_s
 //-----------------------------------------------------------------------------
 struct CustomPakData_s
 {
-	enum PakType_e
-	{
-		// the pak that loads after CommonPakData_t::PAK_TYPE_COMMON_GM has loaded,
-		// and unloads before CommonPakData_t::PAK_TYPE_COMMON_GM gets unloaded
-		PAK_TYPE_COMMON_SDK = 0,
-
-		// the total number of base SDK pak files
-		PAK_TYPE_COUNT
-	};
-
 	enum
 	{
 		// the absolute max number of custom paks, note that the engine's limit
@@ -96,8 +86,7 @@ struct CustomPakData_s
 			handles[i] = PAK_INVALID_HANDLE;
 		}
 
-		// the first # handles are reserved for base SDK paks
-		numHandles = PAK_TYPE_COUNT;
+		numHandles = 0;
 		numPreload = 0;
 		numMods = 0;
 
@@ -113,9 +102,6 @@ struct CustomPakData_s
 	bool UnloadAndRemoveNonPreloaded(const bool modsOnly);
 	bool UnloadAndRemovePreloaded();
 
-	PakHandle_t LoadBasePak(const char* const pakFile, const PakType_e type);
-	bool UnloadBasePak(const PakType_e type);
-
 private:
 	bool UnloadAndRemovePak(const int index);
 
@@ -126,9 +112,9 @@ public:
 	// each pak listed in this vector gets unloaded.
 	PakHandle_t handles[MAX_CUSTOM_PAKS];
 
-	int numHandles; // Total number of loaded non-base SDK paks.
-	int numPreload; // preloaded paks come after base SDK paks.
-	int numMods;    // level mod paks come after level core and base SDK paks.
+	int numHandles; // Total number of loaded custom paks.
+	int numPreload; // preloaded paks come first.
+	int numMods;    // level mod paks come after level core paks.
 
 	// True if we are currently in the lobby map.
 	bool inLobby;

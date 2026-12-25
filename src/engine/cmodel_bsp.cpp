@@ -103,7 +103,7 @@ PakHandle_t CustomPakData_s::PreloadAndAddPak(const char* const pakFile)
     // this must never be called after a non-preloaded pak has been added!
     // preloaded paks must always appear before custom user requested paks
     // due to the unload order: user-requested -> preloaded -> sdk -> core.
-    assert(handles[CustomPakData_s::PAK_TYPE_COUNT+numPreload] == PAK_INVALID_HANDLE);
+    assert(handles[numPreload] == PAK_INVALID_HANDLE);
 
     const PakHandle_t pakId = LoadAndAddPak(pakFile, false);
 
@@ -127,7 +127,7 @@ bool CustomPakData_s::UnloadAndRemoveNonPreloaded(const bool modsOnly)
     // engine paks are unloaded. Only unload user requested and level settings
     // paks from here. Unload them in reverse order, the last pak loaded should
     // be the first one to be unloaded.
-    for (int n = (numHandles-1); n >= CustomPakData_s::PAK_TYPE_COUNT + numPreload; n--)
+    for (int n = (numHandles-1); n >= numPreload; n--)
     {
         if (!UnloadAndRemovePak(n))
             return false;
@@ -157,46 +157,13 @@ bool CustomPakData_s::UnloadAndRemovePreloaded()
     // one to be unloaded.
     for (; numPreload > 0; numPreload--)
     {
-        if (!UnloadAndRemovePak(CustomPakData_s::PAK_TYPE_COUNT + (numPreload-1)))
+        if (!UnloadAndRemovePak(numPreload-1))
             return false;
 
         numHandles--;
     }
 
     return true;
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: loads the base SDK pak file by type
-// Input  : *pakFile - 
-//          type     - 
-// Output : pak handle, PAK_INVALID_HANDLE on failure
-//-----------------------------------------------------------------------------
-PakHandle_t CustomPakData_s::LoadBasePak(const char* const pakFile, const PakType_e type)
-{
-    if (!Pak_IsOptionalPakInstalled(pakFile))
-    {
-        handles[type] = PAK_INVALID_HANDLE;
-        return PAK_INVALID_HANDLE;
-    }
-
-    const PakHandle_t pakId = g_pakLoadApi->LoadAsync(pakFile, AlignedMemAlloc(), 4, 0);
-
-    assert(pakId != PAK_INVALID_HANDLE);
-    handles[type] = pakId;
-
-    return pakId;
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: unload the SDK base pak file by type, keep calling this
-//          over time until it returns true
-// Input  : type - 
-// Output : true if the given pak is unloaded
-//-----------------------------------------------------------------------------
-bool CustomPakData_s::UnloadBasePak(const PakType_e type)
-{
-    return UnloadAndRemovePak(type);
 }
 
 //-----------------------------------------------------------------------------
@@ -364,20 +331,19 @@ static bool Mod_IsCustomPakLoadFinished(const int commonType)
     {
     case CommonPakData_s::PakType_e::PAK_TYPE_UI_GM: // ui_sdk.rpak is loaded during startup.
     case CommonPakData_s::PakType_e::PAK_TYPE_COMMON:
-        return true;
     case CommonPakData_s::PakType_e::PAK_TYPE_COMMON_GM:
-        return Mod_IsPakLoadFinished(s_customPakData.handles[CustomPakData_s::PakType_e::PAK_TYPE_COMMON_SDK]);
+        return true;
     case CommonPakData_s::PakType_e::PAK_TYPE_LOBBY:
         // Check for preloaded paks at this stage (loaded from preload.rson).
         for (int i = 0, n = s_customPakData.numPreload; i < n; i++)
         {
-            if (!Mod_IsPakLoadFinished(s_customPakData.handles[CustomPakData_s::PAK_TYPE_COUNT + i]))
+            if (!Mod_IsPakLoadFinished(s_customPakData.handles[i]))
                 return false;
         }
         break;
     case CommonPakData_s::PakType_e::PAK_TYPE_LEVEL:
         // Check for extra level paks at this stage (loaded from <levelname>.kv).
-        for (int i = CustomPakData_s::PAK_TYPE_COUNT + s_customPakData.numPreload, n = s_customPakData.numHandles; i < n; i++)
+        for (int i = s_customPakData.numPreload, n = s_customPakData.numHandles; i < n; i++)
         {
             if (!Mod_IsPakLoadFinished(s_customPakData.handles[i]))
                 return false;
@@ -832,13 +798,6 @@ static bool Mod_HandleCustomPakUnloadForType(const int type)
         g_StudioMdlFallbackHandler.Clear();
         break;
     }
-    case CommonPakData_s::PakType_e::PAK_TYPE_COMMON_GM:
-    {
-        if (!s_customPakData.UnloadBasePak(CustomPakData_s::PakType_e::PAK_TYPE_COMMON_SDK))
-            return false;
-
-        break;
-    }
     case CommonPakData_s::PakType_e::PAK_TYPE_LOBBY:
     {
         if (!Mod_UnloadPreloadedPaks())
@@ -967,11 +926,6 @@ static void Mod_HandleCustomPakLoadForType(const int type)
 {
     switch (type)
     {
-    case CommonPakData_s::PakType_e::PAK_TYPE_COMMON_GM:
-    {
-        s_customPakData.LoadBasePak("common_sdk.rpak", CustomPakData_s::PakType_e::PAK_TYPE_COMMON_SDK);
-        break;
-    }
     case CommonPakData_s::PakType_e::PAK_TYPE_LOBBY:
     {
         Mod_PreloadAllPaks();

@@ -203,9 +203,9 @@ bool EligibleWeapon(Side side, void* weapon)
     const auto& layout = layouts[Index(side)];
     if (Read<void*>(weapon, 0) != image + layout.weaponVtable) return false;
     const auto* name = static_cast<const char*>(weapon) + layout.name;
-    return strcmp(name, "mp_weapon_arenas_semipistol_akimbo") == 0 ||
-        strcmp(name, "mp_weapon_arenas_shotgun_pistol_akimbo") == 0 ||
-        strcmp(name, "mp_weapon_arenas_wingman") == 0;
+    return strcmp(name, "mp_weapon_semipistol_akimbo") == 0 ||
+        strcmp(name, "mp_weapon_shotgun_pistol_akimbo") == 0 ||
+        strcmp(name, "mp_weapon_wingman_akimbo") == 0;
 }
 
 bool Validate(Side side, const Pair& pair)
@@ -726,7 +726,7 @@ int SelectPairSequence(Side side, void* weapon, int activity, const uint16_t* mo
     if (used < 0) return original(weapon, activity, modifiers, count);
     if (NeedEmptyReloadContext(dual, mode,
         strcmp(static_cast<const char*>(weapon) + layout.name,
-            "mp_weapon_arenas_shotgun_pistol_akimbo") == 0,
+            "mp_weapon_shotgun_pistol_akimbo") == 0,
         activity, Read<int>(weapon, layout.clip), Read<int>(weapon, layout.capacity)))
     {
         const auto lookup = NativeEmptyReloadSymbol(dualSymbol, altSymbol);
@@ -860,7 +860,7 @@ bool GetSnapshot(Side side, const Pair& pair, void* weapon, Snapshot& snapshot)
     // one-shot endpoint, not a second independently admitted burst. Its
     // private native mod uses the same pair interval to preserve the queue.
     if (strcmp(static_cast<const char*>(pair.hands[0].pointer) + layout.name,
-        "mp_weapon_arenas_wingman") == 0) snapshot.interval = first;
+        "mp_weapon_wingman_akimbo") == 0) snapshot.interval = first;
     return Valid(snapshot);
 }
 
@@ -987,7 +987,7 @@ bool HasAmmoForPendingBurst(Side side, void* weapon)
     Snapshot snapshot;
     const auto& layout = layouts[Index(side)];
     if (!attached || !EligibleWeapon(side, weapon) ||
-        strcmp(static_cast<const char*>(weapon) + layout.name, "mp_weapon_arenas_wingman") != 0 ||
+        strcmp(static_cast<const char*>(weapon) + layout.name, "mp_weapon_wingman_akimbo") != 0 ||
         !Find(side, weapon, pair, hand) || hand != 0 || !Active(side, pair) || PairMode(side, pair) != 0 ||
         !GetSnapshot(side, pair, weapon, snapshot) || snapshot.reloading[0] || snapshot.reloading[1])
         return original(weapon);
@@ -1035,7 +1035,7 @@ bool Primary(Side side, void* weapon)
     // native callback, ammo decrement, animation and projectile retain that
     // weapon as `this`. Do not manufacture dual-wield command/button bits.
     const bool mainOwnsBurst = strcmp(static_cast<const char*>(pair.hands[0].pointer) + layout.name,
-        "mp_weapon_arenas_wingman") == 0;
+        "mp_weapon_wingman_akimbo") == 0;
     const int burstIndex = mainOwnsBurst ? ReadBurstProgress(side, pair).index[0] : 0;
     bool valid = GetSnapshot(side, pair, weapon, snapshot);
     const int next = valid ? NextHand(snapshot, mainOwnsBurst, burstIndex) : -1;
@@ -1333,19 +1333,19 @@ template <Side side> void RegisterAbilityFunctions(CSquirrelVM* vm)
 {
     const uint64_t generation = abilityGeneration[Index(side)].fetch_add(1) + 1;
     if (!generation || generation > static_cast<uint64_t>((std::numeric_limits<SQInteger>::max)())) return;
-    bool bound = AddAbilityBinding(vm, "ArenasAbility_GetCapabilities", "int generation",
+    bool bound = AddAbilityBinding(vm, "AbilityNative_GetCapabilities", "int generation",
         reinterpret_cast<void*>(ScriptAbilityCapabilities<side>));
     if constexpr (side == Side::Server)
-        bound = bound && AddAbilityBinding(vm, "ArenasAbility_MarkTeleportNoInterp", "int index, int handle, int generation",
+        bound = bound && AddAbilityBinding(vm, "AbilityNative_MarkTeleportNoInterp", "int index, int handle, int generation",
             reinterpret_cast<void*>(ScriptAbilityMarkTeleportNoInterp));
     if (!bound) { Log("Ability native binding refused; facade was not published.\n"); return; }
     std::string script = "int arenasAbilityGeneration = " + std::to_string(generation) + "\n";
     script += R"SQ(table arenasAbilityApi = {
-    GetCapabilities = int function() : (arenasAbilityGeneration) { return ArenasAbility_GetCapabilities( arenasAbilityGeneration ) }
-    , IsAvailable = bool function() : (arenasAbilityGeneration) { return ArenasAbility_GetCapabilities( arenasAbilityGeneration ) != 0 }
+    GetCapabilities = int function() : (arenasAbilityGeneration) { return AbilityNative_GetCapabilities( arenasAbilityGeneration ) }
+    , IsAvailable = bool function() : (arenasAbilityGeneration) { return AbilityNative_GetCapabilities( arenasAbilityGeneration ) != 0 }
 )SQ";
     if constexpr (side == Side::Server)
-        script += R"SQ(    , MarkTeleportNoInterp = int function( int index, int handle ) : (arenasAbilityGeneration) { return ArenasAbility_MarkTeleportNoInterp( index, handle, arenasAbilityGeneration ) }
+        script += R"SQ(    , MarkTeleportNoInterp = int function( int index, int handle ) : (arenasAbilityGeneration) { return AbilityNative_MarkTeleportNoInterp( index, handle, arenasAbilityGeneration ) }
 )SQ";
     script += "}\ntable arenasAbilityRoot = getroottable()\narenasAbilityRoot.ArenasAbility_NativeApi <- arenasAbilityApi\n";
     if (!vm->Run(script.c_str())) Log("Ability native facade publication failed.\n");
@@ -1359,21 +1359,21 @@ template <Side side> bool PublishScriptApi(CSquirrelVM* vm)
     // fixed facade with direct coded-native calls through the official Run
     // interface, so an optional mod can look them up without VM ABI access.
     std::string script = R"SQ(table arenasApi = {
-    ArenasAkimbo_GetCapabilities = int function() { return ArenasAkimbo_GetCapabilities() },
-    ArenasAkimbo_BindPair = bool function( int a, int ah, int b, int bh ) { return ArenasAkimbo_BindPair( a, ah, b, bh ) },
-    ArenasAkimbo_UnbindPair = bool function( int index, int handle ) { return ArenasAkimbo_UnbindPair( index, handle ) },
-    ArenasAkimbo_GetSharedClip = int function( int index, int handle ) { return ArenasAkimbo_GetSharedClip( index, handle ) },
-    ArenasAkimbo_DebugState = string function( int index, int handle ) { return ArenasAkimbo_DebugState( index, handle ) }
+    AkimboNative_GetCapabilities = int function() { return AkimboNative_GetCapabilities() },
+    AkimboNative_BindPair = bool function( int a, int ah, int b, int bh ) { return AkimboNative_BindPair( a, ah, b, bh ) },
+    AkimboNative_UnbindPair = bool function( int index, int handle ) { return AkimboNative_UnbindPair( index, handle ) },
+    AkimboNative_GetSharedClip = int function( int index, int handle ) { return AkimboNative_GetSharedClip( index, handle ) },
+    AkimboNative_DebugState = string function( int index, int handle ) { return AkimboNative_DebugState( index, handle ) }
 )SQ";
     if constexpr (side == Side::Server)
         script += R"SQ(
-    , ArenasAkimbo_PrepareActivation = bool function( int index, int handle ) { return ArenasAkimbo_PrepareActivation( index, handle ) }
-    , ArenasAkimbo_SetPairActive = bool function( int index, int handle, bool active ) { return ArenasAkimbo_SetPairActive( index, handle, active ) }
-    , ArenasAkimbo_BalanceClips = bool function( int index, int handle ) { return ArenasAkimbo_BalanceClips( index, handle ) }
+    , AkimboNative_PrepareActivation = bool function( int index, int handle ) { return AkimboNative_PrepareActivation( index, handle ) }
+    , AkimboNative_SetPairActive = bool function( int index, int handle, bool active ) { return AkimboNative_SetPairActive( index, handle, active ) }
+    , AkimboNative_BalanceClips = bool function( int index, int handle ) { return AkimboNative_BalanceClips( index, handle ) }
 )SQ";
     if constexpr (side == Side::Client)
         script += R"SQ(
-    , ArenasRetailPistols_UpdateUiInputs = bool function( int index, int handle, float fov, bool cloaked ) { return ArenasRetailPistols_UpdateUiInputs( index, handle, fov, cloaked ) }
+    , AutopistolFusion_UpdateUiInputs = bool function( int index, int handle, float fov, bool cloaked ) { return AutopistolFusion_UpdateUiInputs( index, handle, fov, cloaked ) }
 )SQ";
     script += "\n}\ntable arenasRoot = getroottable()\narenasRoot.ArenasAkimbo_NativeApi <- arenasApi\n";
     return vm->Run(script.c_str());
@@ -1395,7 +1395,7 @@ SQRESULT ScriptRetailUiInputs(HSQUIRRELVM vm)
         && std::isfinite(fov) && fov>=1.0f && fov<179.0f;
     const HMODULE module=GetModuleHandleA("ui_sdk.dll");
     using Setter=bool (*)(float,int,bool);
-    const auto setter=module?reinterpret_cast<Setter>(GetProcAddress(module,"ArenasRetailUI_SetLocalInputs")):nullptr;
+    const auto setter=module?reinterpret_cast<Setter>(GetProcAddress(module,"AutopistolFusionUI_SetLocalInputs")):nullptr;
     HMODULE pinned{};
     if(ok && setter)ok=GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
         reinterpret_cast<LPCSTR>(setter),&pinned)!=0 && setter(fov,cloaked?1:0,!clear);
@@ -1415,22 +1415,22 @@ template <Side side> void RegisterFunctions(CSquirrelVM* vm)
         state.bindTraces = state.selectionTraces = state.attackTraces = 0;
         state.rejectedBindTraces = 0;
     }
-    AddBinding(vm, "ArenasAkimbo_GetCapabilities", "int", "", reinterpret_cast<void*>(ScriptCapabilities<side>));
-    AddBinding(vm, "ArenasAkimbo_BindPair", "bool",
+    AddBinding(vm, "AkimboNative_GetCapabilities", "int", "", reinterpret_cast<void*>(ScriptCapabilities<side>));
+    AddBinding(vm, "AkimboNative_BindPair", "bool",
         "int firstIndex, int firstHandle, int secondIndex, int secondHandle", reinterpret_cast<void*>(ScriptBind<side>));
-    AddBinding(vm, "ArenasAkimbo_UnbindPair", "bool", "int index, int handle", reinterpret_cast<void*>(ScriptUnbind<side>));
-    AddBinding(vm, "ArenasAkimbo_GetSharedClip", "int", "int index, int handle", reinterpret_cast<void*>(ScriptCount<side>));
-    AddBinding(vm, "ArenasAkimbo_DebugState", "string", "int index, int handle", reinterpret_cast<void*>(ScriptDebugState<side>));
+    AddBinding(vm, "AkimboNative_UnbindPair", "bool", "int index, int handle", reinterpret_cast<void*>(ScriptUnbind<side>));
+    AddBinding(vm, "AkimboNative_GetSharedClip", "int", "int index, int handle", reinterpret_cast<void*>(ScriptCount<side>));
+    AddBinding(vm, "AkimboNative_DebugState", "string", "int index, int handle", reinterpret_cast<void*>(ScriptDebugState<side>));
     // Ammo writes are authoritative only. Client reads native predicted clips;
     // it must not independently rebalance a partially replicated pair.
     if constexpr (side == Side::Server)
     {
-        AddBinding(vm, "ArenasAkimbo_BalanceClips", "bool", "int index, int handle", reinterpret_cast<void*>(ScriptBalance<side>));
-        AddBinding(vm, "ArenasAkimbo_PrepareActivation", "bool", "int index, int handle", reinterpret_cast<void*>(ScriptPrepareActivation));
-        AddBinding(vm, "ArenasAkimbo_SetPairActive", "bool", "int index, int handle, bool active", reinterpret_cast<void*>(ScriptSetActive));
+        AddBinding(vm, "AkimboNative_BalanceClips", "bool", "int index, int handle", reinterpret_cast<void*>(ScriptBalance<side>));
+        AddBinding(vm, "AkimboNative_PrepareActivation", "bool", "int index, int handle", reinterpret_cast<void*>(ScriptPrepareActivation));
+        AddBinding(vm, "AkimboNative_SetPairActive", "bool", "int index, int handle, bool active", reinterpret_cast<void*>(ScriptSetActive));
     }
     if constexpr (side == Side::Client)
-        AddBinding(vm, "ArenasRetailPistols_UpdateUiInputs", "bool", "int index, int handle, float fov, bool cloaked",
+        AddBinding(vm, "AutopistolFusion_UpdateUiInputs", "bool", "int index, int handle, float fov, bool cloaked",
             reinterpret_cast<void*>(ScriptRetailUiInputs));
     const bool published = PublishScriptApi<side>(vm);
     Log("Registered %s coded natives; root API publication: %s.\n",

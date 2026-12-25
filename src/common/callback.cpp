@@ -577,6 +577,8 @@ Cmd_Exec_f
   executes a cfg file
 =====================
 */
+static ConVar sv_revenant_reborn("sv_revenant_reborn", "1", FCVAR_REPLICATED | FCVAR_RELEASE, "Which Revenant abilities the server uses: 1 = reborn (Shadow Pounce, Forged Shadows), 0 = original (Silence, Death Totem). Takes effect on the next map load.");
+
 #ifndef DEDICATED
 static ConVar sv_quota_scriptExecsPerSecond("sv_quota_scriptExecsPerSecond", "3", FCVAR_REPLICATED | FCVAR_RELEASE,
 	"How many script executions per second clients are allowed to submit, 0 to disable the limitation thereof.", true, 0.f, false, 0.f);
