@@ -171,9 +171,11 @@ namespace SkyhookUI
 
     void HandleWindowHeaderDrag(const ImVec2& headerMin, const ImVec2& headerMax, bool anyHeaderItemHovered)
     {
-        ImGuiWindow* const win = ImGui::GetCurrentWindow();
-        if (!win)
+        ImGuiWindow* const curWin = ImGui::GetCurrentWindow();
+        if (!curWin)
             return;
+
+        ImGuiWindow* const win = curWin->RootWindow ? curWin->RootWindow : curWin;
 
         const ImGuiID dragId = win->ID ^ 0xD4A6001u;
         bool& dragging = s_dragState[dragId];
