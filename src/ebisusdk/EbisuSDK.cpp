@@ -5,7 +5,11 @@
 #include "ebisusdk/EbisuSDK.h"
 #include "steamsdk/steamplatform.h"
 #include "networksystem/listmanager.h"
+#include "networksystem/statsclient.h"
+#include "engine/cmd.h"
 #include "engine/server/sv_main.h"
+#include "vscript/vscript.h"
+#include "vscript/languages/squirrel_re/include/sqvm.h"
 
 static void Steam_OverlayPosChanged_f(IConVar* var, const char* pOldValue, float flOldValue, ChangeUserData_t pUserData)
 {
@@ -157,6 +161,63 @@ void HEbisuSDK_Init()
 		{
 			g_ServerListManager.ConnectToSteamServer(server);
 		};
+		callbacks.onPartyUpdated = [](const SteamPlatform::PartyState_t& party)
+		{
+			g_TaskQueue.Dispatch([party]()
+			{
+				if (ConVar* pPartyId = g_pCVar ? g_pCVar->FindVar("cl_party_id") : nullptr)
+					pPartyId->SetValue(party.inParty ? party.partyId.c_str() : "");
+
+#ifndef DEDICATED
+				if (Script_GetScriptHandle(SQCONTEXT::UI))
+				{
+					Script_Execute("UICodeCallback_OnSteamPartyUpdated()", SQCONTEXT::UI);
+				}
+#endif
+			}, 0);
+		};
+		callbacks.onPartyMatchTarget = [](const SteamPlatform::ServerListing_t& server, const std::string& partyId)
+		{
+			g_TaskQueue.Dispatch([server, partyId]()
+			{
+				if (ConVar* pPartyId = g_pCVar ? g_pCVar->FindVar("cl_party_id") : nullptr)
+					pPartyId->SetValue(partyId.c_str());
+
+				Msg(eDLL_T::CLIENT, "[SteamParty] Following party leader to '%s' (%s)...\n",
+					server.name.c_str(), server.map.c_str());
+				g_ServerListManager.ConnectToSteamServer(server);
+			}, 0);
+		};
+		callbacks.onQuickMatchConnectTarget = [](const SteamPlatform::ServerListing_t& server)
+		{
+			g_TaskQueue.Dispatch([server]()
+			{
+				const SteamPlatform::PartyState_t party = SteamPlatform::GetPartyState();
+				if (party.inParty && party.isLeader && party.members.size() > 1)
+				{
+					SteamPlatform::SetPartyTargetMatch(server);
+				}
+				Msg(eDLL_T::CLIENT, "[QuickMatch] Connecting to '%s' (%s / %s)...\n",
+					server.name.c_str(), server.map.c_str(), server.playlist.c_str());
+				g_ServerListManager.ConnectToSteamServer(server);
+			}, 0);
+		};
+		callbacks.onQuickMatchHostElected = [](const std::string& playlist, const std::string& map)
+		{
+			g_TaskQueue.Dispatch([playlist, map]()
+			{
+				const std::string persona = SteamPlatform::GetPersonaName();
+				const std::string hostTitle = (persona.empty() ? std::string("Skyhook") : persona) + "'s Match";
+				const std::string cmd =
+					"pylon_host_visibility 2; sv_steam_transport 1; "
+					"hostname \"" + hostTitle + "\"; "
+					"launchplaylist \"" + playlist + "\"; "
+					"map \"" + map + "\"\n";
+				Msg(eDLL_T::CLIENT, "[QuickMatch] Elected lowest-ping listen host! Launching %s on %s...\n",
+					playlist.c_str(), map.c_str());
+				Cbuf_AddText(Cbuf_GetCurrentPlayer(), cmd.c_str(), cmd_source_t::kCommandSrcCode);
+			}, 0);
+		};
 
 		if (SteamPlatform::Init(callbacks))
 		{
@@ -173,6 +234,37 @@ void HEbisuSDK_Init()
 			const std::string personaName = SteamPlatform::GetPersonaName();
 			SetClientPersonaName(personaName.empty() ? "unnamed" : personaName.c_str());
 			SteamPlatform::SetOverlayNotificationPosition(steam_overlay_pos.GetInt());
+
+			// Pre-fetch local player's D1 career stats & loadout profile from Cloudflare Worker
+			if (steamId != 0)
+			{
+				g_StatsClient.FetchPlayerProfileAsync(steamId, [](const PlayerStatsProfile_t& prof)
+				{
+					g_TaskQueue.Dispatch([prof]()
+					{
+						SteamPlatform::SetPartyMemberState("", "", false, prof.level, prof.kills, prof.wins, false);
+#ifndef DEDICATED
+						if (Script_GetScriptHandle(SQCONTEXT::UI))
+						{
+							Script_Execute("UICodeCallback_OnStatsProfileUpdated()", SQCONTEXT::UI);
+						}
+#endif
+					}, 0);
+				});
+			}
+
+			// Support launching via Steam "Join Game" invite (+connect_lobby <lobbyId>)
+			const char* connectLobbyArg = nullptr;
+			if (CommandLine()->CheckParm("+connect_lobby", &connectLobbyArg) && connectLobbyArg && connectLobbyArg[0])
+			{
+				const uint64_t lobbyId = strtoull(connectLobbyArg, nullptr, 10);
+				if (lobbyId != 0)
+				{
+					Msg(eDLL_T::CLIENT, "Steam +connect_lobby detected: joining lobby %llu...\n",
+						static_cast<unsigned long long>(lobbyId));
+					SteamPlatform::JoinLobbyById(lobbyId);
+				}
+			}
 
 			Msg(eDLL_T::CLIENT, "Steam initialized: '%s' (%llu)\n", g_originState->userName, g_originState->userId);
 			return;

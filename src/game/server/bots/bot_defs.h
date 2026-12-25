@@ -1,6 +1,6 @@
 //=============================================================================//
 //
-// Purpose: Skyhook Bot definitions, input masks, difficulty curves, and state
+// Purpose: Skyhook Bot definitions, input masks, AutoPlayer aim/combat state
 //
 //=============================================================================//
 #ifndef SKYHOOK_BOT_DEFS_H
@@ -65,17 +65,18 @@ namespace SkyhookBots
 
 	struct BotDifficultyProfile_t
 	{
+		float difficulty;          // Clamped [0..1] effective skill
 		float reactionTimeSec;     // Delay before opening fire on new target
 		float aimTurnSpeedDeg;     // Max degrees/sec angular slew
-		float stationarySpreadDeg; // Aim jitter vs stationary target
-		float movingSpreadDeg;     // Aim jitter vs moving target
 		float leadAccuracy;        // 0..1 projectile velocity lead accuracy
 		float fireToleranceDeg;    // Max angular error allowed to pull trigger
 		float strafeAgility;       // 0..1 frequency & crispness of strafe changes
 		float crouchDodgeChance;   // 0..1 chance to crouch-weave during duel
+		float jumpStrafeChance;    // 0..1 chance to jump/slide-strafe under fire
 		float headAimBias;         // 0..1 blend from chest toward head
 		float burstOnDuration;     // Long-range burst fire window
 		float burstOffDuration;    // Pause between bursts at long range
+		float hitChanceScale;      // Scales base retail hit probability by difficulty
 	};
 
 	inline BotDifficultyProfile_t BuildDifficultyProfile(float d)
@@ -86,22 +87,40 @@ namespace SkyhookBots
 		auto lerp = [](float a, float b, float t) { return a + (b - a) * t; };
 
 		BotDifficultyProfile_t p{};
-		p.reactionTimeSec     = lerp(0.55f, 0.12f, d);
-		p.aimTurnSpeedDeg     = lerp(155.0f, 520.0f, d);
-		p.stationarySpreadDeg = lerp(4.8f, 0.65f, d);
-		p.movingSpreadDeg     = lerp(7.2f, 1.35f, d);
-		p.leadAccuracy        = lerp(0.15f, 0.92f, d);
-		p.fireToleranceDeg    = lerp(12.0f, 5.5f, d);
-		p.strafeAgility       = lerp(0.28f, 1.0f, d);
-		p.crouchDodgeChance   = lerp(0.04f, 0.42f, d);
-		p.headAimBias         = lerp(0.05f, 0.48f, d);
-		p.burstOnDuration     = lerp(0.25f, 0.55f, d);
-		p.burstOffDuration    = lerp(0.45f, 0.14f, d);
+		p.difficulty        = d;
+		p.reactionTimeSec   = lerp(0.48f, 0.10f, d);
+		p.aimTurnSpeedDeg   = lerp(185.0f, 560.0f, d);
+		p.leadAccuracy      = lerp(0.20f, 0.94f, d);
+		p.fireToleranceDeg  = lerp(14.0f, 6.0f, d);
+		p.strafeAgility     = lerp(0.30f, 1.0f, d);
+		p.crouchDodgeChance = lerp(0.06f, 0.44f, d);
+		p.jumpStrafeChance  = lerp(0.04f, 0.28f, d);
+		p.headAimBias       = lerp(0.06f, 0.50f, d);
+		p.burstOnDuration   = lerp(0.28f, 0.62f, d);
+		p.burstOffDuration  = lerp(0.42f, 0.12f, d);
+		p.hitChanceScale    = lerp(0.65f, 2.25f, d);
 		return p;
 	}
 
 	constexpr int kMaxBotWaypoints = 64;
 	constexpr int kMaxBotSlots = 128;
+	constexpr int kMaxHazardZones = 16;
+	constexpr int kMaxTrackedTargets = 8;
+
+	struct BotHazardZone_t
+	{
+		bool active = false;
+		Vector3D center = Vector3D(0.0f, 0.0f, 0.0f);
+		float radius = 0.0f;
+		float expireTime = 0.0f;
+	};
+
+	struct BotArenaBounds_t
+	{
+		bool valid = false;
+		Vector3D center = Vector3D(0.0f, 0.0f, 0.0f);
+		float radius = 0.0f;
+	};
 
 	struct BotRingState_t
 	{
@@ -124,6 +143,37 @@ namespace SkyhookBots
 		Vector3D lookTarget = Vector3D(0.0f, 0.0f, 0.0f);
 	};
 
+	// AutoPlayer Target Tracker slot: remembers recently seen threats & damage dealt
+	struct BotTrackedTarget_t
+	{
+		int edict = -1;
+		Vector3D lastSeenPos = Vector3D(0.0f, 0.0f, 0.0f);
+		Vector3D lastSeenVel = Vector3D(0.0f, 0.0f, 0.0f);
+		float firstSpottedTime = 0.0f;
+		float lastSeenTime = 0.0f;
+		float lastLostLosTime = 0.0f;
+		float damageReceived = 0.0f;
+		float lastDamageTime = 0.0f;
+		bool hasLOS = false;
+	};
+
+	// AutoPlayer Polar Aim-Offset & Hit-Gate state (models natural human miss arcs)
+	struct BotAimState_t
+	{
+		float polarAngleRad = 0.0f;
+		float polarRadius = 32.0f;
+		bool  polarInitialized = false;
+		float nextNewAngleTime = 0.0f;
+		float nextOffsetStepTime = 0.0f;
+
+		bool  shouldHit = false;
+		float nextHitRollTime = 0.0f;
+
+		// Target velocity change tracking for reacquisition penalty
+		Vector3D prevTargetVel = Vector3D(0.0f, 0.0f, 0.0f);
+		float reacquireUntilTime = 0.0f;
+	};
+
 	struct BotState_t
 	{
 		bool active = false;
@@ -131,6 +181,8 @@ namespace SkyhookBots
 		int commandNumber = 1;
 		float personalityOffset = 0.0f; // Per-bot variance in [-0.12, +0.12]
 		float rngSeed = 0.0f;
+		uint32_t rngState = 1u;
+		float landedTime = -1.0f;       // Timestamp when bot left skydive/spawned grounded
 
 		// Current Utility AI goal
 		BotGoalType_e currentGoal = BOT_GOAL_ROAM;
@@ -164,24 +216,41 @@ namespace SkyhookBots
 		bool hasRoamTarget = false;
 		float nextRoamPickTime = 0.0f;
 
-		// Combat & perception state
+		// Target Tracker & primary combat target
+		BotTrackedTarget_t trackedTargets[kMaxTrackedTargets];
 		int targetEdict = -1;
 		bool hasTargetLOS = false;
 		Vector3D lastKnownTargetPos = Vector3D(0.0f, 0.0f, 0.0f);
 		Vector3D lastKnownTargetVel = Vector3D(0.0f, 0.0f, 0.0f);
 		float targetAcquiredTime = 0.0f;
 		float targetLastSeenTime = 0.0f;
+		float targetLostLosTime = 0.0f;
 		float nextTargetScanTime = 0.0f;
 
-		// Revenge / damage reaction
+		// Polar aim-offset & hit-chance controller
+		BotAimState_t aim;
+
+		// Suppressive fire & tactical cover/peek state
+		float suppressStartTime = -1.0f;
+		float suppressUntilTime = 0.0f;
+		bool  seekingCover = false;
+		Vector3D coverPos = Vector3D(0.0f, 0.0f, 0.0f);
+		float coverUntilTime = 0.0f;
+		float nextCoverSearchTime = 0.0f;
+
+		// Revenge / damage reaction & shield-crack detection
 		int lastAttackerEdict = -1;
 		float lastDamagedTime = 0.0f;
+		float recentDamageAccum = 0.0f;
+		int prevShieldHealth = 0;
 
 		// Combat movement & weapon timers
 		float strafeDir = 1.0f;
 		float nextStrafeFlipTime = 0.0f;
 		float crouchUntilTime = 0.0f;
 		float nextCrouchCheckTime = 0.0f;
+		float evasiveJumpUntil = 0.0f;
+		float nextEvasiveCheckTime = 0.0f;
 		float reloadCooldownUntil = 0.0f;
 		float weaponSwapCooldownUntil = 0.0f;
 		float firePulsePhase = 0.0f;
@@ -196,17 +265,33 @@ namespace SkyhookBots
 		// Think scheduling
 		float nextBrainEvalTime = 0.0f;
 
+		// Fast deterministic per-bot PRNG in [0, 1)
+		float NextRand01()
+		{
+			rngState = rngState * 1664525u + 1013904223u;
+			return static_cast<float>((rngState >> 8) & 0x00FFFFFFu) / 16777216.0f;
+		}
+
+		float NextRandRange(float lo, float hi)
+		{
+			return lo + (hi - lo) * NextRand01();
+		}
+
 		void Reset(int slotEdict, float curTime)
 		{
 			*this = BotState_t{};
 			active = true;
 			edict = slotEdict;
 			commandNumber = 1;
-			rngSeed = static_cast<float>((slotEdict * 2654435761u) & 0xFFFFu) / 65535.0f;
+			rngState = static_cast<uint32_t>(slotEdict * 2654435761u) ^ 0x9E3779B9u;
+			if (rngState == 0) rngState = 1u;
+			rngSeed = NextRand01();
 			personalityOffset = (rngSeed - 0.5f) * 0.20f;
+			landedTime = curTime;
 			lastProgressTime = curTime;
 			nextRoamPickTime = curTime + 0.5f + rngSeed;
-			nextStrafeFlipTime = curTime + 0.6f;
+			nextStrafeFlipTime = curTime + 0.5f + rngSeed * 0.4f;
+			strafeDir = (slotEdict & 1) ? 1.0f : -1.0f;
 		}
 	};
 

@@ -27,6 +27,7 @@ Purpose: Skyhook Custom Borderless UI — Server Browser, Host Match & Live Mode
 #include "networksystem/pylon.h"
 #include "networksystem/hostmanager.h"
 #include "networksystem/listmanager.h"
+#include "networksystem/statsclient.h"
 #include "steamsdk/steamplatform.h"
 #include "ebisusdk/EbisuSDK.h"
 #include "rtech/playlists/playlists.h"
@@ -220,6 +221,10 @@ CBrowser::CBrowser(void)
     , m_lockedIconShaderResource(nullptr)
     , m_activeTab(0)
     , m_modeFilter(0)
+    , m_quickMatchPlaylistIdx(0)
+    , m_partyLocalReady(false)
+    , m_statsLeaderboardMetric(0)
+    , m_statsLeaderboardFetched(false)
     , m_friendsFilter(0)
     , m_hostMessageColor(SkyhookUI::kTextMuted)
     , m_hiddenServerMessageColor(SkyhookUI::kGreen)
@@ -240,6 +245,7 @@ CBrowser::CBrowser(void)
     memset(m_serverAddressTextBuf, '\0', sizeof(m_serverAddressTextBuf));
     memset(m_serverNetKeyTextBuf, '\0', sizeof(m_serverNetKeyTextBuf));
     memset(m_playlistVarFilter, '\0', sizeof(m_playlistVarFilter));
+    memset(m_partyChatInputBuf, '\0', sizeof(m_partyChatInputBuf));
 
     m_levelName = "mp_rr_canyonlands_mu1";
     m_modeName = "survival";
@@ -402,12 +408,12 @@ bool CBrowser::DrawSurface(void)
         && V_stricmp(g_pHostState->m_levelName, "mp_lobby") != 0;
 #endif
 
-    // Clamp active tab if live match ended
+    // Clamp active tab if live match ended (0=Browse, 1=Friends, 2=Party, 3=Stats, 4=Host, 5=Match)
     const int maxTab =
 #ifdef CLIENT_DLL
-        1;
+        3;
 #else
-        isLiveHostMatch ? 3 : 2;
+        isLiveHostMatch ? 5 : 4;
 #endif
     if (m_activeTab > maxTab)
         m_activeTab = maxTab;
@@ -460,24 +466,33 @@ bool CBrowser::DrawSurface(void)
         char friendsLbl[48];
         V_snprintf(friendsLbl, sizeof(friendsLbl), "FRIENDS (%zu)", m_cachedFriends.size());
 
-        const char* tabLabels[4];
+        const SteamPlatform::PartyState_t hdrParty = SteamPlatform::GetPartyState();
+        char partyLbl[48];
+        if (hdrParty.inParty)
+            V_snprintf(partyLbl, sizeof(partyLbl), "PARTY (%zu/%d)", hdrParty.members.size(), hdrParty.maxMembers);
+        else
+            V_snprintf(partyLbl, sizeof(partyLbl), "PARTY");
+
+        const char* tabLabels[6];
         int tabCount = 0;
         int liveDotIdx = -1;
         tabLabels[tabCount++] = browseLbl;
         tabLabels[tabCount++] = friendsLbl;
+        tabLabels[tabCount++] = partyLbl;
+        tabLabels[tabCount++] = "STATS";
 #ifndef CLIENT_DLL
-        tabLabels[tabCount++] = "HOST MATCH";
+        tabLabels[tabCount++] = "HOST";
         if (isLiveHostMatch)
         {
             liveDotIdx = tabCount;
-            tabLabels[tabCount++] = "MATCH SETTINGS";
+            tabLabels[tabCount++] = "MATCH";
         }
 #endif
 
         const float tabsStartX = (brandSepX - hMin.x) + 8.0f;
         ImGui::SetCursorPos(ImVec2(tabsStartX, 0.0f));
         SkyhookUI::TabStrip("##MainHeaderTabs", tabLabels, tabCount, &m_activeTab, kHeaderH, m_fadeAlpha, liveDotIdx);
-        const float tabsMaxX = tabsStartX + ((tabCount >= 4) ? 545.0f : 420.0f);
+        const float tabsMaxX = tabsStartX + ((tabCount >= 6) ? 620.0f : 540.0f);
         if (ImGui::IsMouseHoveringRect(ImVec2(hMin.x + tabsStartX, hMin.y), ImVec2(hMin.x + tabsMaxX, hMax.y)))
             anyHeaderHovered = true;
 
@@ -556,10 +571,14 @@ bool CBrowser::DrawSurface(void)
             DrawBrowserPanel();
         else if (m_activeTab == 1)
             DrawFriendsPanel();
-#ifndef CLIENT_DLL
         else if (m_activeTab == 2)
+            DrawPartyPanel();
+        else if (m_activeTab == 3)
+            DrawStatsPanel();
+#ifndef CLIENT_DLL
+        else if (m_activeTab == 4)
             DrawHostPanel();
-        else if (m_activeTab == 3 && isLiveHostMatch)
+        else if (m_activeTab == 5 && isLiveHostMatch)
             DrawLiveMatchSettingsPanel();
 #endif
         ImGui::PopStyleVar(1);
@@ -650,16 +669,61 @@ void CBrowser::DrawBrowserPanel(void)
     const ImGuiStyle& style = ImGui::GetStyle();
     constexpr float kCtrlH = 26.0f;
 
-    // 1. Sleek Single-Row Toolbar: Search + Sliding Mode Filter + Direct Join + Refresh
+    // 0. Quick Match Strip (Auto-Match + Lowest-Ping Listen-Host Election)
+    {
+        static const char* kQmLabels[] = { "Trios (World's Edge)", "Duos", "Solos (Kings Canyon)", "TDM (Overflow)", "Firing Range" };
+        static const char* kQmPlaylists[] = { "survival", "duos", "survival_solos", "custom_tdm", "survival_firingrange" };
+        static const char* kQmMaps[] = { "mp_rr_desertlands_64k_x_64k", "mp_rr_desertlands_64k_x_64k", "mp_rr_canyonlands_mu1", "mp_rr_aqueduct", "mp_rr_canyonlands_staging" };
+
+        const SteamPlatform::QuickMatchState_t qm = SteamPlatform::GetQuickMatchState();
+
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 2.0f);
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, SkyhookUI::kRecessedBg);
+        ImGui::SetNextItemWidth(190.0f);
+        if (ImGui::Combo("##QuickMatchMode", &m_quickMatchPlaylistIdx, kQmLabels, IM_ARRAYSIZE(kQmLabels)))
+        {
+            SteamPlatform::SetPartyPlaylist(kQmPlaylists[m_quickMatchPlaylistIdx], kQmMaps[m_quickMatchPlaylistIdx]);
+        }
+        ImGui::PopStyleColor(1);
+        ImGui::PopStyleVar(1);
+
+        ImGui::SameLine(0.0f, 6.0f);
+        if (qm.active)
+        {
+            if (SkyhookUI::Button(ICON_CI_CLOSE "  Cancel Queue##QmCancel", ImVec2(124.0f, kCtrlH), SkyhookUI::ButtonStyle::Neutral, m_fadeAlpha, 2.0f))
+                SteamPlatform::CancelQuickMatch();
+            ImGui::SameLine(0.0f, 10.0f);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(SkyhookUI::kGreenSoftText, "%s", qm.statusText.c_str());
+        }
+        else
+        {
+            if (SkyhookUI::Button(ICON_CI_PLAY "  Quick Match##QmStart", ImVec2(124.0f, kCtrlH), SkyhookUI::ButtonStyle::Crimson, m_fadeAlpha, 2.0f))
+            {
+#ifdef CLIENT_DLL
+                constexpr bool kCanHost = false;
+#else
+                constexpr bool kCanHost = true;
+#endif
+                SteamPlatform::StartQuickMatch(kQmPlaylists[m_quickMatchPlaylistIdx], kQmMaps[m_quickMatchPlaylistIdx], kCanHost, 8);
+            }
+            ImGui::SameLine(0.0f, 10.0f);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(SkyhookUI::kTextDim, "Auto-joins lowest-ping match or elects a listen host if none exists");
+        }
+        ImGui::Dummy(ImVec2(0.0f, 2.0f));
+    }
+
+    // 1. Sleek Single-Row Toolbar: Search + Sliding Mode/Favorites/History Filter + Direct Join + Refresh
     if (DrawCompactInput("##ServerSearch", ICON_CI_SEARCH "  Search servers, maps, friends...",
-        m_serverBrowserTextFilter.InputBuf, IM_ARRAYSIZE(m_serverBrowserTextFilter.InputBuf), 205.0f, m_fadeAlpha))
+        m_serverBrowserTextFilter.InputBuf, IM_ARRAYSIZE(m_serverBrowserTextFilter.InputBuf), 185.0f, m_fadeAlpha))
     {
         m_serverBrowserTextFilter.Build();
     }
 
     ImGui::SameLine(0.0f, 6.0f);
-    static const char* kFilterLabels[] = { "All", "BR", "TDM", "Arenas", "Range", "Friends" };
-    SkyhookUI::SegmentedControl("##BrowserModeSeg", kFilterLabels, 6, &m_modeFilter, 326.0f, kCtrlH, m_fadeAlpha, false);
+    static const char* kFilterLabels[] = { "All", "BR", "TDM", "Arenas", "Range", "Friends", "Fav", "History" };
+    SkyhookUI::SegmentedControl("##BrowserModeSeg", kFilterLabels, 8, &m_modeFilter, 412.0f, kCtrlH, m_fadeAlpha, false);
 
     // Right-aligned Direct SteamID/IP Join + Refresh
     const float directW = 166.0f;
@@ -734,9 +798,27 @@ void CBrowser::DrawBrowserPanel(void)
             const NetGameServer_t& s = g_ServerListManager.m_vServerList[i];
             std::vector<std::string> friendsHere = GetFriendsOnServer(s, m_cachedFriends);
 
+            auto toSteamKey = [](const NetGameServer_t& sv)
+            {
+                SteamPlatform::ServerListing_t sl;
+                sl.serverId = sv.serverId; sl.steamId = sv.steamId;
+                sl.address = sv.address; sl.port = sv.port; sl.transport = sv.transport;
+                return sl;
+            };
+
             if (m_modeFilter == 5)
             {
                 if (friendsHere.empty())
+                    continue;
+            }
+            else if (m_modeFilter == 6)
+            {
+                if (!SteamPlatform::IsServerFavorite(toSteamKey(s)))
+                    continue;
+            }
+            else if (m_modeFilter == 7)
+            {
+                if (!SteamPlatform::IsServerInHistory(toSteamKey(s)))
                     continue;
             }
             else if (!MatchesModeFilter(s.playlist, s.map, m_modeFilter))
@@ -1018,7 +1100,7 @@ void CBrowser::DrawBrowserPanel(void)
                     ImGui::Dummy(ImVec2(0.0f, 6.0f));
                 }
 
-                const float spacer = ImGui::GetContentRegionAvail().y - 66.0f;
+                const float spacer = ImGui::GetContentRegionAvail().y - 98.0f;
                 if (spacer > 4.0f)
                     ImGui::Dummy(ImVec2(0.0f, spacer));
 
@@ -1028,6 +1110,26 @@ void CBrowser::DrawBrowserPanel(void)
                 if (SkyhookUI::Button(joinLbl, ImVec2(-1.0f, 32.0f), isFull ? SkyhookUI::ButtonStyle::Neutral : SkyhookUI::ButtonStyle::Crimson, m_fadeAlpha, 2.0f) && !isFull)
                 {
                     g_ServerListManager.ConnectToServerById(selectedServer->serverId);
+                }
+
+                // Account-Synced Steam Favorite Toggle
+                {
+                    SteamPlatform::ServerListing_t favKey;
+                    favKey.serverId = selectedServer->serverId;
+                    favKey.steamId = selectedServer->steamId;
+                    favKey.address = selectedServer->address;
+                    favKey.port = selectedServer->port;
+                    favKey.transport = selectedServer->transport;
+                    const bool isFav = SteamPlatform::IsServerFavorite(favKey);
+                    const char* favLbl = isFav
+                        ? ICON_CI_STAR_FULL "  Remove Favorite (Steam)##InspectorFav"
+                        : ICON_CI_STAR_EMPTY "  Add to Steam Favorites##InspectorFav";
+                    if (SkyhookUI::Button(favLbl, ImVec2(-1.0f, 26.0f), SkyhookUI::ButtonStyle::Neutral, m_fadeAlpha, 2.0f))
+                    {
+                        SteamPlatform::SetServerFavorite(favKey, !isFav);
+                        ImGui::InsertNotification({ ImGuiToastType::Success, 2200,
+                            !isFav ? "Saved to Steam Account Favorites" : "Removed from Steam Favorites" });
+                    }
                 }
 
                 if (SkyhookUI::Button(ICON_CI_COPY "  Copy Host ID##InspectorCopyId", ImVec2(-1.0f, 26.0f), SkyhookUI::ButtonStyle::Neutral, m_fadeAlpha, 2.0f))
@@ -1133,10 +1235,10 @@ void CBrowser::DrawFriendsPanel(void)
         const ImGuiTableFlags tblFlags = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_PadOuterX;
         if (ImGui::BeginTable("##FriendsTable", 4, tblFlags, ImVec2(0.0f, bodyH)))
         {
-            ImGui::TableSetupColumn("Friend", ImGuiTableColumnFlags_WidthStretch, 28.0f);
-            ImGui::TableSetupColumn("Server / Status", ImGuiTableColumnFlags_WidthStretch, 34.0f);
-            ImGui::TableSetupColumn("Map & Mode", ImGuiTableColumnFlags_WidthStretch, 24.0f);
-            ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthFixed, 102.0f);
+            ImGui::TableSetupColumn("Friend", ImGuiTableColumnFlags_WidthStretch, 26.0f);
+            ImGui::TableSetupColumn("Server / Status", ImGuiTableColumnFlags_WidthStretch, 32.0f);
+            ImGui::TableSetupColumn("Map & Mode", ImGuiTableColumnFlags_WidthStretch, 22.0f);
+            ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthFixed, 170.0f);
             ImGui::TableSetupScrollFreeze(0, 1);
             ImGui::TableHeadersRow();
 
@@ -1189,24 +1291,29 @@ void CBrowser::DrawFriendsPanel(void)
                     ImGui::TextColored(SkyhookUI::kTextDim, "-");
                 }
 
-                // Join Action Button
+                // Join Match / Join Party + Invite Action Buttons
                 ImGui::TableNextColumn();
                 if (f.inServer && f.canJoin)
                 {
-                    if (SkyhookUI::Button(ICON_CI_PLAY " Join##JoinFriend", ImVec2(84.0f, 24.0f), SkyhookUI::ButtonStyle::Crimson, m_fadeAlpha, 2.0f))
+                    if (SkyhookUI::Button(ICON_CI_PLAY " Join##JoinFriend", ImVec2(76.0f, 24.0f), SkyhookUI::ButtonStyle::Crimson, m_fadeAlpha, 2.0f))
                     {
                         g_ServerListManager.ConnectToFriend(f);
                     }
+                    ImGui::SameLine(0.0f, 4.0f);
                 }
-                else if (f.inServer)
+                else if (f.canJoinParty && f.partyLobbyId != 0)
                 {
-                    ImGui::AlignTextToFramePadding();
-                    ImGui::TextColored(SkyhookUI::kTextDim, "Private");
+                    if (SkyhookUI::Button(ICON_CI_ORGANIZATION " Party##JoinPartyFriend", ImVec2(76.0f, 24.0f), SkyhookUI::ButtonStyle::Crimson, m_fadeAlpha, 2.0f))
+                    {
+                        g_ServerListManager.ConnectToFriend(f);
+                    }
+                    ImGui::SameLine(0.0f, 4.0f);
                 }
-                else
+
+                if (SkyhookUI::Button(ICON_CI_PERSON_ADD " Invite##InviteFriendParty", ImVec2(78.0f, 24.0f), SkyhookUI::ButtonStyle::Neutral, m_fadeAlpha, 2.0f))
                 {
-                    ImGui::AlignTextToFramePadding();
-                    ImGui::TextColored(SkyhookUI::kTextDim, "In Lobby");
+                    if (SteamPlatform::InviteFriendToParty(f.steamId))
+                        ImGui::InsertNotification({ ImGuiToastType::Success, 2500, "Invited %s to your Steam Party", f.personaName.c_str() });
                 }
 
                 ImGui::PopID();
@@ -1232,6 +1339,253 @@ void CBrowser::DrawFriendsPanel(void)
         }
     }
     SkyhookUI::EndCard();
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: draws the Steam Pre-Game Party / Squad panel (with Chat & Ready)
+//-----------------------------------------------------------------------------
+void CBrowser::DrawPartyPanel(void)
+{
+    const SteamPlatform::PartyState_t party = SteamPlatform::GetPartyState();
+    const float bodyH = ImMax(220.0f, ImGui::GetContentRegionAvail().y);
+
+    if (!IsSteamInitialized())
+    {
+        ImGui::TextColored(SkyhookUI::kAmber, "Steam is offline. Start Steam to form squads and invite friends.");
+        return;
+    }
+
+    if (ImGui::BeginTable("##PartySplit", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoBordersInBody, ImVec2(0.0f, bodyH)))
+    {
+        ImGui::TableSetupColumn("Squad", ImGuiTableColumnFlags_WidthStretch, 55.0f);
+        ImGui::TableSetupColumn("Chat", ImGuiTableColumnFlags_WidthStretch, 45.0f);
+        ImGui::TableNextRow();
+
+        // Left: Squad Roster & Controls
+        ImGui::TableNextColumn();
+        if (SkyhookUI::BeginCard("##PartyRosterCard", ImVec2(0.0f, bodyH), m_fadeAlpha, ImVec2(14.0f, 12.0f)))
+        {
+            DrawSectionTitle(ICON_CI_ORGANIZATION, "Pre-Game Squad (Steam Party)",
+                party.inParty ? (party.friendsOnly ? "Friends Only" : "Public") : "Solo");
+
+            if (!party.inParty)
+            {
+                ImGui::TextColored(SkyhookUI::kTextMuted, "Create a Steam Party to invite up to 2 friends, chat before launch, and enter matches together on the same squad.");
+                ImGui::Dummy(ImVec2(0.0f, 10.0f));
+                if (SkyhookUI::Button(ICON_CI_PERSON_ADD "  Create Squad & Invite Friends##PartyCreate", ImVec2(240.0f, 32.0f), SkyhookUI::ButtonStyle::Crimson, m_fadeAlpha, 2.0f))
+                {
+                    SteamPlatform::OpenPartyInviteDialog();
+                }
+            }
+            else
+            {
+                if (SkyhookUI::Button(ICON_CI_PERSON_ADD "  Invite Friends##PartyInv", ImVec2(130.0f, 26.0f), SkyhookUI::ButtonStyle::Crimson, m_fadeAlpha, 2.0f))
+                    SteamPlatform::OpenPartyInviteDialog();
+                ImGui::SameLine();
+                if (SkyhookUI::Button(m_partyLocalReady ? ICON_CI_CHECK "  Ready##PartyRdy" : "Ready Up##PartyRdy",
+                    ImVec2(100.0f, 26.0f), m_partyLocalReady ? SkyhookUI::ButtonStyle::CrimsonSoft : SkyhookUI::ButtonStyle::Neutral, m_fadeAlpha, 2.0f))
+                {
+                    m_partyLocalReady = !m_partyLocalReady;
+                    SteamPlatform::SetPartyMemberState("", "", m_partyLocalReady, -1, -1, -1, false);
+                }
+                if (party.isLeader)
+                {
+                    ImGui::SameLine();
+                    if (SkyhookUI::Button(party.friendsOnly ? "Privacy: Friends##PartyPriv" : "Privacy: Public##PartyPriv",
+                        ImVec2(126.0f, 26.0f), SkyhookUI::ButtonStyle::Neutral, m_fadeAlpha, 2.0f))
+                    {
+                        SteamPlatform::SetPartyPrivacy(!party.friendsOnly);
+                    }
+                }
+                ImGui::SameLine();
+                if (SkyhookUI::Button("Leave##PartyLeave", ImVec2(64.0f, 26.0f), SkyhookUI::ButtonStyle::Neutral, m_fadeAlpha, 2.0f))
+                {
+                    m_partyLocalReady = false;
+                    SteamPlatform::LeaveParty();
+                }
+
+                ImGui::Dummy(ImVec2(0.0f, 8.0f));
+                for (size_t i = 0; i < party.members.size(); ++i)
+                {
+                    const auto& m = party.members[i];
+                    ImGui::PushID(static_cast<int>(i));
+                    if (SkyhookUI::BeginCard("##PartySlot", ImVec2(0.0f, 52.0f), m_fadeAlpha, ImVec2(10.0f, 8.0f), SkyhookUI::kRecessedBg))
+                    {
+                        ImGui::PushFont(ImguiSystem()->GetBoldFont());
+                        ImGui::TextColored(SkyhookUI::kTextPrimary, "%s%s", m.personaName.c_str(), m.isLeader ? "  [LEADER]" : "");
+                        ImGui::PopFont();
+                        ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - 70.0f);
+                        ImGui::TextColored(m.ready ? SkyhookUI::kGreen : SkyhookUI::kTextDim, "%s", m.ready ? "READY" : "NOT READY");
+                        ImGui::TextColored(SkyhookUI::kTextMuted, "Lvl %d  |  %d Kills  |  %d Wins  |  %s",
+                            m.level, m.kills, m.wins, m.legend.empty() ? "Legend" : m.legend.c_str());
+                    }
+                    SkyhookUI::EndCard();
+                    ImGui::Dummy(ImVec2(0.0f, 4.0f));
+                    ImGui::PopID();
+                }
+            }
+        }
+        SkyhookUI::EndCard();
+
+        // Right: Live Steam Lobby Party Chat
+        ImGui::TableNextColumn();
+        if (SkyhookUI::BeginCard("##PartyChatCard", ImVec2(0.0f, bodyH), m_fadeAlpha, ImVec2(14.0f, 12.0f)))
+        {
+            DrawSectionTitle(ICON_CI_COMMENT_DISCUSSION, "Party Chat", nullptr);
+
+            const float chatH = ImMax(100.0f, ImGui::GetContentRegionAvail().y - 34.0f);
+            if (ImGui::BeginChild("##PartyChatScroll", ImVec2(0.0f, chatH), false))
+            {
+                if (party.chat.empty())
+                {
+                    ImGui::TextColored(SkyhookUI::kTextDim, party.inParty ? "No messages yet." : "Join or create a party to chat.");
+                }
+                else
+                {
+                    for (const auto& cm : party.chat)
+                    {
+                        ImGui::TextColored(SkyhookUI::kGreenSoftText, "%s:", cm.senderName.c_str());
+                        ImGui::SameLine();
+                        ImGui::TextWrapped("%s", cm.message.c_str());
+                    }
+                }
+            }
+            ImGui::EndChild();
+
+            const float sendW = 60.0f;
+            const bool enterSent = DrawCompactInput("##PartyChatInp", "Message squad...", m_partyChatInputBuf,
+                sizeof(m_partyChatInputBuf), ImMax(120.0f, ImGui::GetContentRegionAvail().x - sendW - 8.0f),
+                m_fadeAlpha, ImGuiInputTextFlags_EnterReturnsTrue);
+            ImGui::SameLine();
+            const bool btnSent = SkyhookUI::Button("Send##PartyChatSend", ImVec2(sendW, 26.0f), SkyhookUI::ButtonStyle::Neutral, m_fadeAlpha, 2.0f);
+            if ((enterSent || btnSent) && m_partyChatInputBuf[0] && party.inParty)
+            {
+                SteamPlatform::SendPartyChat(m_partyChatInputBuf);
+                m_partyChatInputBuf[0] = '\0';
+            }
+        }
+        SkyhookUI::EndCard();
+        ImGui::EndTable();
+    }
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: draws the Cloudflare D1 Career Stats & Global Leaderboard panel
+//-----------------------------------------------------------------------------
+void CBrowser::DrawStatsPanel(void)
+{
+    static const char* kMetrics[] = { "kills", "wins", "damage", "xp" };
+    static const char* kMetricLabels[] = { "Kills", "Wins", "Damage", "XP" };
+
+    if (!m_statsLeaderboardFetched)
+    {
+        m_statsLeaderboardFetched = true;
+        g_StatsClient.FetchLeaderboardAsync(kMetrics[m_statsLeaderboardMetric], "", 25);
+        const uint64_t myId = SteamPlatform::GetSteamID();
+        if (myId != 0)
+            g_StatsClient.FetchPlayerProfileAsync(myId);
+    }
+
+    const float bodyH = ImMax(220.0f, ImGui::GetContentRegionAvail().y);
+    if (ImGui::BeginTable("##StatsSplit", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoBordersInBody, ImVec2(0.0f, bodyH)))
+    {
+        ImGui::TableSetupColumn("Career", ImGuiTableColumnFlags_WidthStretch, 38.0f);
+        ImGui::TableSetupColumn("Leaderboard", ImGuiTableColumnFlags_WidthStretch, 62.0f);
+        ImGui::TableNextRow();
+
+        // Left: Local Player Career Stats
+        ImGui::TableNextColumn();
+        if (SkyhookUI::BeginCard("##MyStatsCard", ImVec2(0.0f, bodyH), m_fadeAlpha, ImVec2(14.0f, 12.0f)))
+        {
+            DrawSectionTitle(ICON_CI_ACCOUNT, "Career Stats (Cloudflare D1)", nullptr);
+            PlayerStatsProfile_t prof;
+            const uint64_t myId = SteamPlatform::GetSteamID();
+            const bool hasProf = (myId != 0 && g_StatsClient.GetCachedProfile(myId, prof));
+
+            if (hasProf)
+            {
+                const float kd = (prof.deaths > 0) ? (static_cast<float>(prof.kills) / static_cast<float>(prof.deaths)) : static_cast<float>(prof.kills);
+                ImGui::PushFont(ImguiSystem()->GetBoldFont());
+                ImGui::TextColored(SkyhookUI::kTextPrimary, "%s  —  Level %d",
+                    prof.personaName.empty() ? SteamPlatform::GetPersonaName().c_str() : prof.personaName.c_str(), prof.level);
+                ImGui::PopFont();
+                ImGui::TextColored(SkyhookUI::kTextMuted, "XP: %d  |  Matches: %d", prof.xp, prof.matches);
+                ImGui::Dummy(ImVec2(0.0f, 8.0f));
+
+                auto statRow = [](const char* k, const char* v)
+                {
+                    ImGui::TextColored(SkyhookUI::kTextDim, "%s", k);
+                    ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - ImGui::CalcTextSize(v).x);
+                    ImGui::TextColored(SkyhookUI::kTextPrimary, "%s", v);
+                };
+
+                char buf[32];
+                V_snprintf(buf, sizeof(buf), "%d", prof.kills); statRow("Kills", buf);
+                V_snprintf(buf, sizeof(buf), "%d", prof.deaths); statRow("Deaths", buf);
+                V_snprintf(buf, sizeof(buf), "%.2f", kd); statRow("K/D Ratio", buf);
+                V_snprintf(buf, sizeof(buf), "%d", prof.wins); statRow("Wins", buf);
+                V_snprintf(buf, sizeof(buf), "%d", prof.top3); statRow("Top 3 Finishes", buf);
+                V_snprintf(buf, sizeof(buf), "%d", prof.damage); statRow("Total Damage", buf);
+                V_snprintf(buf, sizeof(buf), "%d", prof.headshots); statRow("Headshots", buf);
+                V_snprintf(buf, sizeof(buf), "%d", prof.revives); statRow("Revives", buf);
+            }
+            else
+            {
+                ImGui::TextColored(SkyhookUI::kTextDim, "No stats recorded yet. Play on a Skyhook server to track career stats.");
+            }
+
+            ImGui::Dummy(ImVec2(0.0f, 10.0f));
+            if (SkyhookUI::Button(ICON_CI_REFRESH "  Refresh Stats##StatsRefresh", ImVec2(-1.0f, 26.0f), SkyhookUI::ButtonStyle::Neutral, m_fadeAlpha, 2.0f))
+            {
+                if (myId != 0) g_StatsClient.FetchPlayerProfileAsync(myId);
+                g_StatsClient.FetchLeaderboardAsync(kMetrics[m_statsLeaderboardMetric], "", 25);
+            }
+        }
+        SkyhookUI::EndCard();
+
+        // Right: Global Leaderboard
+        ImGui::TableNextColumn();
+        if (SkyhookUI::BeginCard("##LeaderboardCard", ImVec2(0.0f, bodyH), m_fadeAlpha, ImVec2(14.0f, 12.0f)))
+        {
+            DrawSectionTitle(ICON_CI_GRAPH, "Global Leaderboard", "skyhook-stats");
+
+            const int prevMetric = m_statsLeaderboardMetric;
+            SkyhookUI::SegmentedControl("##LbMetricSeg", kMetricLabels, 4, &m_statsLeaderboardMetric, 260.0f, 24.0f, m_fadeAlpha, false);
+            if (m_statsLeaderboardMetric != prevMetric)
+                g_StatsClient.FetchLeaderboardAsync(kMetrics[m_statsLeaderboardMetric], "", 25);
+
+            ImGui::Dummy(ImVec2(0.0f, 6.0f));
+
+            const auto lb = g_StatsClient.GetCachedLeaderboard();
+            const float tblH = ImMax(120.0f, ImGui::GetContentRegionAvail().y);
+            if (ImGui::BeginTable("##LbTable", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY, ImVec2(0.0f, tblH)))
+            {
+                ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed, 32.0f);
+                ImGui::TableSetupColumn("Player", ImGuiTableColumnFlags_WidthStretch, 38.0f);
+                ImGui::TableSetupColumn("Lvl", ImGuiTableColumnFlags_WidthFixed, 42.0f);
+                ImGui::TableSetupColumn("Kills", ImGuiTableColumnFlags_WidthFixed, 58.0f);
+                ImGui::TableSetupColumn("Wins", ImGuiTableColumnFlags_WidthFixed, 52.0f);
+                ImGui::TableSetupColumn("Damage", ImGuiTableColumnFlags_WidthFixed, 76.0f);
+                ImGui::TableSetupScrollFreeze(0, 1);
+                ImGui::TableHeadersRow();
+
+                for (size_t i = 0; i < lb.size(); ++i)
+                {
+                    const auto& e = lb[i];
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn(); ImGui::TextColored(SkyhookUI::kTextDim, "%zu", i + 1);
+                    ImGui::TableNextColumn(); ImGui::TextUnformatted(e.personaName.c_str());
+                    ImGui::TableNextColumn(); ImGui::Text("%d", e.level);
+                    ImGui::TableNextColumn(); ImGui::Text("%d", e.kills);
+                    ImGui::TableNextColumn(); ImGui::Text("%d", e.wins);
+                    ImGui::TableNextColumn(); ImGui::Text("%d", e.damage);
+                }
+                ImGui::EndTable();
+            }
+        }
+        SkyhookUI::EndCard();
+        ImGui::EndTable();
+    }
 }
 
 //-----------------------------------------------------------------------------

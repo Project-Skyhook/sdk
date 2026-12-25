@@ -27,6 +27,7 @@
 #include "networksystem/pylon.h"
 #include "networksystem/listmanager.h"
 #include "networksystem/hostmanager.h"
+#include "networksystem/statsclient.h"
 #include "steamsdk/steamplatform.h"
 
 #include "vscript/vscript.h"
@@ -1224,6 +1225,460 @@ static SQRESULT UIScript_DestroyServer(HSQUIRRELVM v)
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
+//-----------------------------------------------------------------------------
+// Purpose: Steam Account-Synced Favorites & Server History UI natives
+//-----------------------------------------------------------------------------
+static SteamPlatform::ServerListing_t Script_BuildSteamListingFromNetServer(const NetGameServer_t& s)
+{
+    SteamPlatform::ServerListing_t out;
+    out.serverId = s.serverId;
+    out.name = s.name;
+    out.map = s.map;
+    out.playlist = s.playlist;
+    out.transport = s.transport;
+    out.steamId = s.steamId;
+    out.address = s.address;
+    out.port = s.port;
+    return out;
+}
+
+static SQRESULT UIScript_IsServerFavorite(HSQUIRRELVM v)
+{
+    AUTO_LOCK(g_ServerListManager.m_Mutex);
+    SQInteger idx = -1;
+    sq_getinteger(v, 2, &idx);
+    if (idx < 0 || static_cast<size_t>(idx) >= g_ServerListManager.m_vServerList.size())
+    {
+        sq_pushbool(v, false);
+        SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+    }
+    const auto sl = Script_BuildSteamListingFromNetServer(g_ServerListManager.m_vServerList[static_cast<size_t>(idx)]);
+    sq_pushbool(v, SteamPlatform::IsServerFavorite(sl));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SetServerFavorite(HSQUIRRELVM v)
+{
+    AUTO_LOCK(g_ServerListManager.m_Mutex);
+    SQInteger idx = -1;
+    SQBool fav = false;
+    sq_getinteger(v, 2, &idx);
+    sq_getbool(v, 3, &fav);
+    if (idx < 0 || static_cast<size_t>(idx) >= g_ServerListManager.m_vServerList.size())
+    {
+        sq_pushbool(v, false);
+        SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+    }
+    const auto sl = Script_BuildSteamListingFromNetServer(g_ServerListManager.m_vServerList[static_cast<size_t>(idx)]);
+    sq_pushbool(v, SteamPlatform::SetServerFavorite(sl, fav != 0));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_IsServerInHistory(HSQUIRRELVM v)
+{
+    AUTO_LOCK(g_ServerListManager.m_Mutex);
+    SQInteger idx = -1;
+    sq_getinteger(v, 2, &idx);
+    if (idx < 0 || static_cast<size_t>(idx) >= g_ServerListManager.m_vServerList.size())
+    {
+        sq_pushbool(v, false);
+        SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+    }
+    const auto sl = Script_BuildSteamListingFromNetServer(g_ServerListManager.m_vServerList[static_cast<size_t>(idx)]);
+    sq_pushbool(v, SteamPlatform::IsServerInHistory(sl));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_GetServerLastPlayed(HSQUIRRELVM v)
+{
+    AUTO_LOCK(g_ServerListManager.m_Mutex);
+    SQInteger idx = -1;
+    sq_getinteger(v, 2, &idx);
+    if (idx < 0 || static_cast<size_t>(idx) >= g_ServerListManager.m_vServerList.size())
+    {
+        sq_pushinteger(v, 0);
+        SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+    }
+    const auto sl = Script_BuildSteamListingFromNetServer(g_ServerListManager.m_vServerList[static_cast<size_t>(idx)]);
+    sq_pushinteger(v, static_cast<SQInteger>(SteamPlatform::GetServerLastPlayed(sl)));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: Steam Pre-Game Party UI natives
+//-----------------------------------------------------------------------------
+static SQRESULT UIScript_SteamParty_Create(HSQUIRRELVM v)
+{
+    SQInteger maxMembers = 3;
+    SQBool friendsOnly = true;
+    sq_getinteger(v, 2, &maxMembers);
+    sq_getbool(v, 3, &friendsOnly);
+    sq_pushbool(v, SteamPlatform::CreateParty(static_cast<int>(maxMembers), friendsOnly != 0));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SteamParty_Leave(HSQUIRRELVM v)
+{
+    SteamPlatform::LeaveParty();
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SteamParty_IsInParty(HSQUIRRELVM v)
+{
+    sq_pushbool(v, SteamPlatform::GetPartyState().inParty);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SteamParty_IsLeader(HSQUIRRELVM v)
+{
+    const auto p = SteamPlatform::GetPartyState();
+    sq_pushbool(v, !p.inParty || p.isLeader);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SteamParty_GetMemberCount(HSQUIRRELVM v)
+{
+    sq_pushinteger(v, static_cast<SQInteger>(SteamPlatform::GetPartyState().members.size()));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SteamParty_GetMemberName(HSQUIRRELVM v)
+{
+    SQInteger idx = 0;
+    sq_getinteger(v, 2, &idx);
+    const auto p = SteamPlatform::GetPartyState();
+    if (idx >= 0 && static_cast<size_t>(idx) < p.members.size())
+        sq_pushstring(v, p.members[static_cast<size_t>(idx)].personaName.c_str(), -1);
+    else
+        sq_pushstring(v, "", 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SteamParty_GetMemberSteamID(HSQUIRRELVM v)
+{
+    SQInteger idx = 0;
+    sq_getinteger(v, 2, &idx);
+    const auto p = SteamPlatform::GetPartyState();
+    if (idx >= 0 && static_cast<size_t>(idx) < p.members.size())
+    {
+        const std::string s = std::to_string(p.members[static_cast<size_t>(idx)].steamId);
+        sq_pushstring(v, s.c_str(), static_cast<SQInteger>(s.size()));
+    }
+    else
+    {
+        sq_pushstring(v, "", 0);
+    }
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SteamParty_GetMemberLegend(HSQUIRRELVM v)
+{
+    SQInteger idx = 0;
+    sq_getinteger(v, 2, &idx);
+    const auto p = SteamPlatform::GetPartyState();
+    if (idx >= 0 && static_cast<size_t>(idx) < p.members.size())
+        sq_pushstring(v, p.members[static_cast<size_t>(idx)].legend.c_str(), -1);
+    else
+        sq_pushstring(v, "", 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SteamParty_GetMemberReady(HSQUIRRELVM v)
+{
+    SQInteger idx = 0;
+    sq_getinteger(v, 2, &idx);
+    const auto p = SteamPlatform::GetPartyState();
+    sq_pushbool(v, idx >= 0 && static_cast<size_t>(idx) < p.members.size() && p.members[static_cast<size_t>(idx)].ready);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SteamParty_GetMemberLevel(HSQUIRRELVM v)
+{
+    SQInteger idx = 0;
+    sq_getinteger(v, 2, &idx);
+    const auto p = SteamPlatform::GetPartyState();
+    sq_pushinteger(v, (idx >= 0 && static_cast<size_t>(idx) < p.members.size()) ? p.members[static_cast<size_t>(idx)].level : 1);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SteamParty_GetMemberIsLeader(HSQUIRRELVM v)
+{
+    SQInteger idx = 0;
+    sq_getinteger(v, 2, &idx);
+    const auto p = SteamPlatform::GetPartyState();
+    sq_pushbool(v, idx >= 0 && static_cast<size_t>(idx) < p.members.size() && p.members[static_cast<size_t>(idx)].isLeader);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SteamParty_SetLocalState(HSQUIRRELVM v)
+{
+    const SQChar* legend = "";
+    const SQChar* skin = "";
+    SQBool ready = false;
+    sq_getstring(v, 2, &legend);
+    sq_getstring(v, 3, &skin);
+    sq_getbool(v, 4, &ready);
+
+    PlayerStatsProfile_t prof;
+    const uint64_t myId = SteamPlatform::GetSteamID();
+    const bool hasProf = (myId != 0 && g_StatsClient.GetCachedProfile(myId, prof));
+    SteamPlatform::SetPartyMemberState(
+        legend ? legend : "",
+        skin ? skin : "",
+        ready != 0,
+        hasProf ? prof.level : 1,
+        hasProf ? prof.kills : 0,
+        hasProf ? prof.wins : 0,
+        false);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SteamParty_SetPlaylist(HSQUIRRELVM v)
+{
+    const SQChar* playlist = "";
+    const SQChar* map = "";
+    sq_getstring(v, 2, &playlist);
+    sq_getstring(v, 3, &map);
+    SteamPlatform::SetPartyPlaylist(playlist ? playlist : "", map ? map : "");
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SteamParty_GetPlaylist(HSQUIRRELVM v)
+{
+    const std::string pl = SteamPlatform::GetPartyState().playlist;
+    sq_pushstring(v, pl.c_str(), static_cast<SQInteger>(pl.size()));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SteamParty_SendChat(HSQUIRRELVM v)
+{
+    const SQChar* msg = "";
+    sq_getstring(v, 2, &msg);
+    sq_pushbool(v, msg && msg[0] && SteamPlatform::SendPartyChat(msg));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SteamParty_InviteFriend(HSQUIRRELVM v)
+{
+    SQInteger idx = -1;
+    sq_getinteger(v, 2, &idx);
+    if (idx < 0 || static_cast<size_t>(idx) >= s_uiFriends.size())
+    {
+        sq_pushbool(v, false);
+        SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+    }
+    sq_pushbool(v, SteamPlatform::InviteFriendToParty(s_uiFriends[static_cast<size_t>(idx)].steamId));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SteamParty_OpenInviteDialog(HSQUIRRELVM v)
+{
+    sq_pushbool(v, SteamPlatform::OpenPartyInviteDialog());
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: Quick Match UI natives (auto-match + lowest-ping listen-host election)
+//-----------------------------------------------------------------------------
+static SQRESULT UIScript_QuickMatch_Start(HSQUIRRELVM v)
+{
+    const SQChar* playlist = "";
+    const SQChar* defaultMap = "";
+    sq_getstring(v, 2, &playlist);
+    sq_getstring(v, 3, &defaultMap);
+#ifdef CLIENT_DLL
+    constexpr bool kCanHost = false;
+#else
+    constexpr bool kCanHost = true;
+#endif
+    sq_pushbool(v, SteamPlatform::StartQuickMatch(playlist ? playlist : "survival",
+        defaultMap ? defaultMap : "mp_rr_desertlands_64k_x_64k", kCanHost, 8));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_QuickMatch_Cancel(HSQUIRRELVM v)
+{
+    SteamPlatform::CancelQuickMatch();
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_QuickMatch_IsActive(HSQUIRRELVM v)
+{
+    sq_pushbool(v, SteamPlatform::GetQuickMatchState().active);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_QuickMatch_GetStatus(HSQUIRRELVM v)
+{
+    const std::string s = SteamPlatform::GetQuickMatchState().statusText;
+    sq_pushstring(v, s.c_str(), static_cast<SQInteger>(s.size()));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_QuickMatch_GetStage(HSQUIRRELVM v)
+{
+    const std::string s = SteamPlatform::GetQuickMatchState().stage;
+    sq_pushstring(v, s.c_str(), static_cast<SQInteger>(s.size()));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: Extended Steam Friends party helpers
+//-----------------------------------------------------------------------------
+static SQRESULT UIScript_GetSkyhookFriendInParty(HSQUIRRELVM v)
+{
+    SQInteger idx = -1;
+    sq_getinteger(v, 2, &idx);
+    sq_pushbool(v, idx >= 0 && static_cast<size_t>(idx) < s_uiFriends.size() && s_uiFriends[static_cast<size_t>(idx)].inParty);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_GetSkyhookFriendCanJoinParty(HSQUIRRELVM v)
+{
+    SQInteger idx = -1;
+    sq_getinteger(v, 2, &idx);
+    sq_pushbool(v, idx >= 0 && static_cast<size_t>(idx) < s_uiFriends.size() && s_uiFriends[static_cast<size_t>(idx)].canJoinParty);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: Cloudflare D1 Stats & Local Loadout UI natives
+//-----------------------------------------------------------------------------
+static SQRESULT UIScript_SkyhookStats_Refresh(HSQUIRRELVM v)
+{
+    const uint64_t sid = SteamPlatform::GetSteamID();
+    if (sid != 0)
+    {
+        g_StatsClient.FetchPlayerProfileAsync(sid, [](const PlayerStatsProfile_t& prof)
+        {
+            g_TaskQueue.Dispatch([prof]()
+            {
+                SteamPlatform::SetPartyMemberState("", "", false, prof.level, prof.kills, prof.wins, false);
+                if (g_pUIScript)
+                {
+                    if (HSCRIPT fn = g_pUIScript->FindFunction("UICodeCallback_OnStatsProfileUpdated", "void functionref()", nullptr))
+                    {
+                        g_pUIScript->ExecuteFunction(fn, nullptr, 0, nullptr, 0);
+                        free(fn);
+                    }
+                }
+            }, 0);
+        });
+    }
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SkyhookStats_IsLoaded(HSQUIRRELVM v)
+{
+    PlayerStatsProfile_t p;
+    const uint64_t sid = SteamPlatform::GetSteamID();
+    sq_pushbool(v, sid != 0 && g_StatsClient.GetCachedProfile(sid, p) && p.loaded);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SkyhookStats_GetLevel(HSQUIRRELVM v)
+{
+    PlayerStatsProfile_t p;
+    const uint64_t sid = SteamPlatform::GetSteamID();
+    sq_pushinteger(v, (sid != 0 && g_StatsClient.GetCachedProfile(sid, p)) ? p.level : 1);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SkyhookStats_GetXP(HSQUIRRELVM v)
+{
+    PlayerStatsProfile_t p;
+    const uint64_t sid = SteamPlatform::GetSteamID();
+    sq_pushinteger(v, (sid != 0 && g_StatsClient.GetCachedProfile(sid, p)) ? p.xp : 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SkyhookStats_GetKills(HSQUIRRELVM v)
+{
+    PlayerStatsProfile_t p;
+    const uint64_t sid = SteamPlatform::GetSteamID();
+    sq_pushinteger(v, (sid != 0 && g_StatsClient.GetCachedProfile(sid, p)) ? p.kills : 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SkyhookStats_GetDeaths(HSQUIRRELVM v)
+{
+    PlayerStatsProfile_t p;
+    const uint64_t sid = SteamPlatform::GetSteamID();
+    sq_pushinteger(v, (sid != 0 && g_StatsClient.GetCachedProfile(sid, p)) ? p.deaths : 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SkyhookStats_GetWins(HSQUIRRELVM v)
+{
+    PlayerStatsProfile_t p;
+    const uint64_t sid = SteamPlatform::GetSteamID();
+    sq_pushinteger(v, (sid != 0 && g_StatsClient.GetCachedProfile(sid, p)) ? p.wins : 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SkyhookStats_GetDamage(HSQUIRRELVM v)
+{
+    PlayerStatsProfile_t p;
+    const uint64_t sid = SteamPlatform::GetSteamID();
+    sq_pushinteger(v, (sid != 0 && g_StatsClient.GetCachedProfile(sid, p)) ? p.damage : 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SkyhookStats_GetMatches(HSQUIRRELVM v)
+{
+    PlayerStatsProfile_t p;
+    const uint64_t sid = SteamPlatform::GetSteamID();
+    sq_pushinteger(v, (sid != 0 && g_StatsClient.GetCachedProfile(sid, p)) ? p.matches : 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SkyhookStats_GetLoadoutJson(HSQUIRRELVM v)
+{
+    const uint64_t sid = SteamPlatform::GetSteamID();
+    PlayerStatsProfile_t p;
+    std::string out;
+    if (sid != 0 && g_StatsClient.GetCachedProfile(sid, p) && !p.loadoutJson.empty())
+        out = p.loadoutJson;
+    else if (sid != 0)
+        out = g_StatsClient.LoadLocalLoadout(sid);
+    sq_pushstring(v, out.c_str(), static_cast<SQInteger>(out.size()));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SkyhookStats_SaveLoadoutJson(HSQUIRRELVM v)
+{
+    const SQChar* json = "";
+    sq_getstring(v, 2, &json);
+    const uint64_t sid = SteamPlatform::GetSteamID();
+    if (sid == 0 || !json || !json[0])
+    {
+        sq_pushbool(v, false);
+        SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+    }
+    g_StatsClient.SavePlayerLoadoutAsync(sid, json);
+    sq_pushbool(v, true);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ClientScript_SkyhookStats_RecordLastMatchJson(HSQUIRRELVM v)
+{
+    const SQChar* jsonBody = nullptr;
+    sq_getstring(v, 2, &jsonBody);
+    if (VALID_CHARSTAR(jsonBody))
+    {
+        g_StatsClient.SetLastMatchSummaryFromJson(jsonBody);
+    }
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ClientScript_SkyhookStats_GetLocalSteamID(HSQUIRRELVM v)
+{
+    const uint64_t sid = SteamPlatform::GetSteamID();
+    const std::string out = sid != 0 ? std::to_string(sid) : std::string();
+    sq_pushstring(v, out.c_str(), static_cast<SQInteger>(out.size()));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
 //---------------------------------------------------------------------------------
 // Purpose: registers script functions in CLIENT context
 // Input  : *s - 
@@ -1254,6 +1709,8 @@ void Script_RegisterCoreClientFunctions(CSquirrelVM* s)
     DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, DebugDrawCapsule, "Draw a debug overlay capsule", "void", "vector start, vector end, float radius, vector color, float alpha, bool drawThroughWorld, float duration", false);
 
     DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, GetServerID, "Gets the ID of the most recent server", "string", "", false);
+    DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, SkyhookStats_RecordLastMatchJson, "Records the local player's last-match summary JSON on the client for PostGameMenu", "void", "string jsonBody", false);
+    DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, SkyhookStats_GetLocalSteamID, "Gets the local player's 17-digit SteamID64", "string", "", false);
 }
 
 //---------------------------------------------------------------------------------
@@ -1315,6 +1772,55 @@ void Script_RegisterUIFunctions(CSquirrelVM* s)
     DEFINE_UI_SCRIPTFUNC_NAMED(s, ConnectToSteamID, "Joins a Steam host or GameServer directly by SteamID64 over Steam SDR", "void", "string steamId", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, ConnectToListedServer, "Joins listed server by index", "void", "int index", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, ConnectToHiddenServer, "Joins a Steam server directly by SteamID64 or listing ID", "void", "string targetId", false);
+
+    // Steam Account-Synced Favorites & Server History
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, IsServerFavorite, "Returns whether the listed server at index is in the user's Steam account favorites", "bool", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SetServerFavorite, "Adds or removes the listed server at index in the user's Steam account favorites", "bool", "int index, bool favorite", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, IsServerInHistory, "Returns whether the listed server at index is in the user's Steam account play history", "bool", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetServerLastPlayed, "Gets the Unix timestamp when the user last played on the listed server at index", "int", "int index", false);
+
+    // Steam Pre-Game Party / Squad System
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_Create, "Creates a Steam pre-game party lobby", "bool", "int maxMembers, bool friendsOnly", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_Leave, "Leaves the active Steam pre-game party lobby", "void", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_IsInParty, "Returns whether the local client is currently in a Steam party", "bool", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_IsLeader, "Returns whether the local client is the Steam party leader (or solo)", "bool", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberCount, "Gets the number of members in the active Steam party", "int", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberName, "Gets the persona name of the Steam party member at index", "string", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberSteamID, "Gets the SteamID64 of the Steam party member at index", "string", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberLegend, "Gets the selected Legend ref of the Steam party member at index", "string", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberReady, "Gets whether the Steam party member at index is ready", "bool", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberLevel, "Gets the D1 account level of the Steam party member at index", "int", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_GetMemberIsLeader, "Returns whether the Steam party member at index is party leader", "bool", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_SetLocalState, "Broadcasts local player Legend, skin, and ready state to the Steam party", "void", "string legend, string skin, bool ready", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_SetPlaylist, "Sets the party target playlist and map (leader only)", "void", "string playlist, string map", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_GetPlaylist, "Gets the party leader's selected playlist", "string", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_SendChat, "Sends a text chat message to the active Steam party lobby", "bool", "string message", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_InviteFriend, "Invites the cached Skyhook friend at index into the Steam party", "bool", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SteamParty_OpenInviteDialog, "Opens the Steam Friends invite overlay for the pre-game party", "bool", "", false);
+
+    // Quick Match with Lowest-Ping Listen-Host Election
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, QuickMatch_Start, "Starts Steam Quick Match for playlist/map with lowest-ping listen-host election", "bool", "string playlist, string defaultMap", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, QuickMatch_Cancel, "Cancels active Steam Quick Match search or queue", "void", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, QuickMatch_IsActive, "Returns whether Steam Quick Match is currently searching or queuing", "bool", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, QuickMatch_GetStatus, "Gets the current human-readable Steam Quick Match status text", "string", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, QuickMatch_GetStage, "Gets the current Quick Match stage ('idle', 'searching', 'queuing', 'electing', 'hosting', 'connecting')", "string", "", false);
+
+    // Extended Steam Friends Party Helpers
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetSkyhookFriendInParty, "Returns true if the cached Steam friend at index is in a Skyhook pre-game party", "bool", "int index", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, GetSkyhookFriendCanJoinParty, "Returns true if the cached Steam friend at index has an open party slot", "bool", "int index", false);
+
+    // Cloudflare D1 Stats & Loadout Persistence
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_Refresh, "Asynchronously refreshes the local player's D1 career stats & loadout", "void", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_IsLoaded, "Returns whether the local player's D1 stats profile has loaded", "bool", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_GetLevel, "Gets the local player's D1 career account level", "int", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_GetXP, "Gets the local player's D1 career XP", "int", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_GetKills, "Gets the local player's D1 career kills", "int", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_GetDeaths, "Gets the local player's D1 career deaths", "int", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_GetWins, "Gets the local player's D1 career wins", "int", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_GetDamage, "Gets the local player's D1 career damage", "int", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_GetMatches, "Gets the local player's D1 career matches played", "int", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_GetLoadoutJson, "Gets the local player's persisted cosmetic loadout JSON", "string", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_SaveLoadoutJson, "Saves the local player's cosmetic loadout JSON locally and to D1 when authorized", "bool", "string json", false);
 
     // NOTE: plugin functions must always come after SDK functions!
     for (auto& callback : !PluginSystem()->GetRegisterUIScriptFuncsCallbacks())

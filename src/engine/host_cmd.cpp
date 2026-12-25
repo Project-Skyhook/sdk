@@ -10,6 +10,159 @@
 
 static void DoNothing(){};
 
+#ifndef DEDICATED
+//=============================================================================
+// Expand the engine's global UIMG (UI Image Atlas) pool from 30 -> 128 slots.
+//
+// In r5apex.exe (sub_1402f4010), the UIMG pool header at RVA 0x270F4CF0 has a
+// fixed capacity of 0x1E (30) entries of 0x48 bytes at RVA 0x270F5060. Exceeding
+// 30 loaded UIMG atlases overflows the pool allocator and corrupts minimaps and
+// loadscreens. Because image hash-table entries store a uint8_t atlasIndex (0..255),
+// relocating the pool array into a nearby VirtualAlloc buffer within +2GB of
+// r5apex.exe's image base cleanly raises the cap to 128 atlases.
+//=============================================================================
+static void* s_pExpandedUimgPool = nullptr;
+
+static void Rui_ExpandUimgPool()
+{
+	if (s_pExpandedUimgPool)
+		return;
+
+	constexpr uint32_t kOldCap      = 0x1E;   // 30 vanilla UIMG slots
+	constexpr uint32_t kNewCap      = 128;    // 128 slots (< 255 uint8_t atlasIndex max)
+	constexpr uint32_t kElemSize    = 0x48;
+	constexpr uint32_t kPoolHdrRva  = 0x270F4CF0;
+	constexpr uint32_t kOldArrayRva = 0x270F5060;
+	constexpr uint32_t kLeaDispRva  = 0x2F3B21; // lea rax, [rip+disp32] in sub_1402f39c0 (nextIP = 0x2F3B25)
+
+	struct UimgPoolHeader_t
+	{
+		void*    allocFn;
+		void*    freeFn;
+		uint32_t freeHead;
+		uint32_t freeTail;
+		uint32_t elemSize;
+		uint32_t capacity;
+		void*    basePtr;
+		uint32_t allocated;
+	};
+
+	const uintptr_t base = g_GameDll.GetModuleBase();
+	const uintptr_t oldArrayAddr = base + kOldArrayRva;
+	UimgPoolHeader_t* const hdr = reinterpret_cast<UimgPoolHeader_t*>(base + kPoolHdrRva);
+
+	if (hdr->elemSize != kElemSize || hdr->capacity != kOldCap ||
+		reinterpret_cast<uintptr_t>(hdr->basePtr) != oldArrayAddr || hdr->allocated != 0)
+	{
+		Warning(eDLL_T::ENGINE, "Rui_ExpandUimgPool: unexpected pool state (elem=0x%X cap=%u alloc=%u), skipping.\n",
+			hdr->elemSize, hdr->capacity, hdr->allocated);
+		return;
+	}
+
+	// Verify the 1 RIP-relative lea in sub_1402f39c0
+	int32_t* const pLeaDisp = reinterpret_cast<int32_t*>(base + kLeaDispRva);
+	const uintptr_t leaNextIp = base + kLeaDispRva + 4;
+	if (leaNextIp + static_cast<intptr_t>(*pLeaDisp) != oldArrayAddr)
+	{
+		Warning(eDLL_T::ENGINE, "Rui_ExpandUimgPool: sub_1402f39c0 LEA mismatch, skipping.\n");
+		return;
+	}
+
+	// All 19 ImageBase-relative disp32 sites referencing g_1670f5060 (+ field offset)
+	struct RvaSite_t { uint32_t codeRva; uint32_t fieldOff; };
+	static constexpr RvaSite_t kRvaSites[] = {
+		{ 0x2F54AE, 0x18 }, { 0x2F54C3, 0x0E }, { 0x2F54D8, 0x20 },
+		{ 0x2F5F71, 0x18 }, { 0x2F5F8C, 0x0E }, { 0x2F5F96, 0x20 },
+		{ 0x2F61B2, 0x0E }, { 0x2F61C0, 0x18 }, { 0x2F61CC, 0x20 },
+		{ 0x2F68E1, 0x00 }, { 0x2F6905, 0x00 }, { 0x2F8198, 0x10 },
+		{ 0x2F939D, 0x18 }, { 0x2F93C8, 0x0E }, { 0x2F93DB, 0x20 },
+		{ 0x2F97C8, 0x10 }, { 0x2F9BA1, 0x10 }, { 0x2F9FEF, 0x00 },
+		{ 0x2FAABB, 0x00 },
+	};
+
+	for (const auto& s : kRvaSites)
+	{
+		const uint32_t cur = *reinterpret_cast<const uint32_t*>(base + s.codeRva);
+		if (cur != kOldArrayRva + s.fieldOff)
+		{
+			Warning(eDLL_T::ENGINE, "Rui_ExpandUimgPool: RVA mismatch at 0x%X (got 0x%X, expected 0x%X), skipping.\n",
+				s.codeRva, cur, kOldArrayRva + s.fieldOff);
+			return;
+		}
+	}
+
+	// Allocate 128-entry buffer within positive signed 32-bit RVA of r5apex.exe
+	const size_t allocBytes = static_cast<size_t>(kNewCap) * kElemSize;
+	uintptr_t probe = (base + static_cast<uintptr_t>(g_GameDll.GetModuleSize()) + 0xFFFFULL) & ~0xFFFFULL;
+	const uintptr_t maxProbe = base + 0x7FF00000ULL;
+	void* newPool = nullptr;
+	while (probe < maxProbe)
+	{
+		newPool = VirtualAlloc(reinterpret_cast<void*>(probe), allocBytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+		if (newPool)
+			break;
+		probe += 0x10000ULL;
+	}
+	if (!newPool)
+	{
+		Warning(eDLL_T::ENGINE, "Rui_ExpandUimgPool: failed to allocate %zu bytes within +2GB of module base.\n", allocBytes);
+		return;
+	}
+
+	const intptr_t newRvaSigned = reinterpret_cast<uintptr_t>(newPool) - base;
+	const intptr_t newLeaDisp   = reinterpret_cast<uintptr_t>(newPool) - leaNextIp;
+	if (newRvaSigned <= 0 || newRvaSigned > 0x7FF00000 || newLeaDisp < INT32_MIN || newLeaDisp > INT32_MAX)
+	{
+		VirtualFree(newPool, 0, MEM_RELEASE);
+		Warning(eDLL_T::ENGINE, "Rui_ExpandUimgPool: allocated buffer out of 32-bit displacement range.\n");
+		return;
+	}
+	const uint32_t newArrayRva = static_cast<uint32_t>(newRvaSigned);
+
+	// Initialize free-list links across all 128 slots
+	memset(newPool, 0, allocBytes);
+	uint8_t* const poolBytes = static_cast<uint8_t*>(newPool);
+	for (uint32_t i = 0; i < kNewCap; ++i)
+	{
+		*reinterpret_cast<uint32_t*>(poolBytes + static_cast<size_t>(i) * kElemSize) = i + 1;
+	}
+
+	// Patch all 20 code references in .text
+	auto PatchDword = [](uintptr_t addr, uint32_t val) {
+		DWORD oldProt = 0;
+		VirtualProtect(reinterpret_cast<void*>(addr), sizeof(uint32_t), PAGE_EXECUTE_READWRITE, &oldProt);
+		*reinterpret_cast<uint32_t*>(addr) = val;
+		VirtualProtect(reinterpret_cast<void*>(addr), sizeof(uint32_t), oldProt, &oldProt);
+		FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(addr), sizeof(uint32_t));
+	};
+
+	PatchDword(base + kLeaDispRva, static_cast<uint32_t>(static_cast<int32_t>(newLeaDisp)));
+	for (const auto& s : kRvaSites)
+	{
+		PatchDword(base + s.codeRva, newArrayRva + s.fieldOff);
+	}
+
+	// Point pool header to expanded 128-slot buffer
+	hdr->freeHead  = 0;
+	hdr->freeTail  = kNewCap - 1;
+	hdr->elemSize  = kElemSize;
+	hdr->capacity  = kNewCap;
+	hdr->basePtr   = newPool;
+	hdr->allocated = 0;
+
+	s_pExpandedUimgPool = newPool;
+	Msg(eDLL_T::ENGINE, "Expanded UIMG atlas pool: %u -> %u slots (base=%p, rva=0x%08X, patched %zu refs)\n",
+		kOldCap, kNewCap, newPool, newArrayRva, V_ARRAYSIZE(kRvaSites) + 1);
+}
+
+static uint64_t Hk_Rui_InitPools()
+{
+	const uint64_t ret = v_Rui_InitPools();
+	Rui_ExpandUimgPool();
+	return ret;
+}
+#endif // !DEDICATED
+
 static const char* const s_paksToLoad[] =
 {
 	// Used to store assets that must be loaded after common_early.rpak, but
@@ -138,6 +291,10 @@ static bool DFS_InitializeFeatureFlagDefinitions(const char* pszFeatureFlags)
 ///////////////////////////////////////////////////////////////////////////////
 void VHostCmd::Detour(const bool bAttach) const
 {
+#ifndef DEDICATED
+	if (v_Rui_InitPools)
+		DetourSetup(&v_Rui_InitPools, &Hk_Rui_InitPools, bAttach);
+#endif // !DEDICATED
 	DetourSetup(&v_Host_SetupUIMaterials, &Host_SetupUIMaterials, bAttach);
 	DetourSetup(&v_Host_Shutdown, &Host_Shutdown, bAttach);
 	DetourSetup(&v_Host_Status_PrintClient, &Host_Status_PrintClient, bAttach);

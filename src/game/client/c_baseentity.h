@@ -92,6 +92,9 @@ protected:
 static_assert(sizeof(C_BaseEntity) == 0xA00);
 
 inline HSCRIPT(*v_C_BaseEntity__GetScriptInstance)(C_BaseEntity* thisp);
+inline int64_t(*v_C_BaseAnimating__StartScriptAnimWindow)(void* pEntity, int pendingIndex);
+
+int64_t C_BaseAnimating_StartScriptAnimWindow(void* pEntity, int pendingIndex);
 
 ///////////////////////////////////////////////////////////////////////////////
 class VC_BaseEntity : public IDetour
@@ -99,14 +102,20 @@ class VC_BaseEntity : public IDetour
 	virtual void GetAdr(void) const
 	{
 		LogFunAdr("C_BaseEntity::GetScriptInstance", v_C_BaseEntity__GetScriptInstance);
+		LogFunAdr("C_BaseAnimating::StartScriptAnimWindow", v_C_BaseAnimating__StartScriptAnimWindow);
 	}
 	virtual void GetFun(void) const
 	{
 		Module_FindPattern(g_GameDll, "48 89 5C 24 ?? 56 48 83 EC ?? 80 B9 ?? ?? ?? ?? ?? 48 8B F1 75").GetPtr(v_C_BaseEntity__GetScriptInstance);
+		Module_FindPattern(g_GameDll, "40 53 57 41 54 41 57 48 83 EC 58 44 8B 99 18 12 00 00 45 33 C9 4C 63 E2 48 8B F9 4E 8B BC E1 20 12 00 00").GetPtr(v_C_BaseAnimating__StartScriptAnimWindow);
 	}
 	virtual void GetVar(void) const {}
 	virtual void GetCon(void) const {}
-	virtual void Detour(const bool bAttach) const {};
+	virtual void Detour(const bool bAttach) const
+	{
+		if (v_C_BaseAnimating__StartScriptAnimWindow)
+			DetourSetup(&v_C_BaseAnimating__StartScriptAnimWindow, &C_BaseAnimating_StartScriptAnimWindow, bAttach);
+	}
 };
 ///////////////////////////////////////////////////////////////////////////////
 

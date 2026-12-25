@@ -147,7 +147,7 @@ inline int CBaseHandle::GetEntryIndex() const
 	// retains the prior (bug-submarining) behavior.
 	if ( !IsValid() )
 		return NUM_ENT_ENTRIES-1;
-	return m_Index;
+	return m_Index & ENT_ENTRY_MASK;
 }
 
 inline int CBaseHandle::GetSerialNumber() const

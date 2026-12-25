@@ -29,8 +29,20 @@ ConVar bot_autofill("bot_autofill", "0", FCVAR_RELEASE, "Target total player cou
 ConVar bot_backfill_kick("bot_backfill_kick", "1", FCVAR_RELEASE, "Automatically kick a bot to free a slot when a real player connects to a full server.");
 ConVar bot_name_prefix("bot_name_prefix", "", FCVAR_RELEASE, "Optional prefix prepended to generated bot names (e.g. 'Bot_').");
 ConVar bot_allow_combat("bot_allow_combat", "1", FCVAR_RELEASE, "Allow bots to acquire targets and fire weapons.");
-ConVar bot_debug_draw("bot_debug_draw", "0", FCVAR_RELEASE, "Draw 3D NavMesh paths, aim lines, and Utility AI state for bots.");
+ConVar bot_debug_draw("bot_debug_draw", "0", FCVAR_RELEASE, "Draw 3D NavMesh paths/aim lines (1=overlay, 2=overlay+console diagnostics).");
 static ConVar bot_think_budget("bot_think_budget", "6", FCVAR_RELEASE, "Max bots running expensive NavMesh/LOS scans per server tick.", true, 1.0f, true, 60.0f);
+
+// AutoPlayer Brain, Difficulty, Squad, & Toggle ConVars
+ConVar autoplayer_difficulty_min("autoplayer_difficulty_min", "0.001", FCVAR_RELEASE, "Minimum effective difficulty for AutoPlayer bots (0..1).", true, 0.0f, true, 1.0f);
+ConVar autoplayer_difficulty_max("autoplayer_difficulty_max", "1.0", FCVAR_RELEASE, "Maximum effective difficulty for AutoPlayer bots (0..1).", true, 0.0f, true, 1.0f);
+ConVar autoplayer_difficulty_offset("autoplayer_difficulty_offset", "0.0", FCVAR_RELEASE, "Global offset applied to AutoPlayer difficulty (-1..1).", true, -1.0f, true, 1.0f);
+ConVar autoplayer_max_distance_from_leader("autoplayer_max_distance_from_leader", "4724.41", FCVAR_RELEASE, "Max distance (units, ~120m) a bot drifts from its squad leader before regrouping.");
+ConVar autoplayer_safe_revival_dist("autoplayer_safe_revival_dist", "100.0", FCVAR_RELEASE, "Safe enemy distance in meters before attempting a teammate revive.");
+ConVar autoplayer_human_revive_urgent("autoplayer_human_revive_urgent", "1", FCVAR_RELEASE, "Prioritize reviving downed human squadmates over normal combat/looting.");
+ConVar autoplayer_pings("autoplayer_pings", "1", FCVAR_RELEASE, "Allow AutoPlayer bots to send tactical enemy/downed pings.");
+ConVar autoplayer_suppress_autocombat("autoplayer_suppress_autocombat", "0", FCVAR_RELEASE, "Suppress autonomous AutoPlayer combat when set to 1.");
+ConVar autoplayer_suppress_autohealing("autoplayer_suppress_autohealing", "0", FCVAR_RELEASE, "Suppress autonomous AutoPlayer healing when set to 1.");
+ConVar autoplayer_disable_abilities("autoplayer_disable_abilities", "0", FCVAR_RELEASE, "Disable AutoPlayer tactical/ultimate ability usage when set to 1.");
 
 namespace
 {
@@ -78,7 +90,8 @@ namespace
 namespace SkyhookBots
 {
 	CBotManager::CBotManager()
-		: m_thinkCursor(0)
+		: m_infiniteAmmo(false)
+		, m_thinkCursor(0)
 		, m_thinkBudgetRemaining(6)
 		, m_lastTickCount(-1)
 		, m_nameCursor(0)
@@ -92,8 +105,12 @@ namespace SkyhookBots
 		m_navigator.Reset();
 		for (int i = 0; i < kMaxBotSlots; ++i)
 			m_states[i] = BotState_t{};
+		for (int i = 0; i < kMaxHazardZones; ++i)
+			m_hazardZones[i] = BotHazardZone_t{};
 
 		m_ring = BotRingState_t{};
+		m_arena = BotArenaBounds_t{};
+		m_infiniteAmmo = false;
 		m_thinkCursor = 0;
 		m_lastTickCount = -1;
 		m_levelStartTime = gpGlobals ? gpGlobals->curTime : 0.0f;
@@ -375,12 +392,17 @@ namespace SkyhookBots
 		// 1. Skydiving always takes top priority
 		if (pBot->IsSkydiving())
 		{
+			state.landedTime = -1.0f;
 			if (state.scriptOrder.goalType == BOT_GOAL_SKYDIVE && curTime < state.scriptOrder.expireTime)
 			{
 				outGoalPos = state.scriptOrder.targetPos;
 				outHasGoalPos = true;
 			}
 			return BOT_GOAL_SKYDIVE;
+		}
+		else if (state.landedTime < 0.0f)
+		{
+			state.landedTime = curTime;
 		}
 
 		// Score competing utility actions
@@ -414,13 +436,18 @@ namespace SkyhookBots
 				scriptScore = (pBot->GetHealth() < 55) ? 92.0f : 72.0f;
 				break;
 			case BOT_GOAL_REVIVE:
-				scriptScore = state.hasTargetLOS ? 40.0f : 86.0f;
+			{
+				const float safeReviveUnits = (std::max)(200.0f, autoplayer_safe_revival_dist.GetFloat() * 39.3701f);
+				const float threatDist = pTarget ? (pTarget->GetAbsOrigin() - origin).Length() : 99999.0f;
+				const bool safeToRevive = (!state.hasTargetLOS) || (threatDist >= safeReviveUnits);
+				scriptScore = safeToRevive ? (autoplayer_human_revive_urgent.GetBool() ? 93.0f : 86.0f) : 38.0f;
 				break;
+			}
 			case BOT_GOAL_RING_ROTATE:
 				scriptScore = 82.0f;
 				break;
 			case BOT_GOAL_LOOT:
-				scriptScore = CBotCombat::HasAnyLoadedWeapon(pBot) ? 58.0f : 88.0f;
+				scriptScore = CBotCombat::HasAnyLoadedWeapon(pBot, m_infiniteAmmo) ? 58.0f : 88.0f;
 				break;
 			case BOT_GOAL_OBJECTIVE:
 				scriptScore = 66.0f;
@@ -435,7 +462,18 @@ namespace SkyhookBots
 			consider(state.scriptOrder.goalType, scriptScore, state.scriptOrder.targetPos, true);
 		}
 
-		// 3. Built-in C++ Ring safety awareness (even if script hasn't pushed a rotate order yet)
+		// 3. Built-in C++ Ring / TDM Arena boundary safety awareness
+		if (m_arena.valid && m_arena.radius > 100.0f)
+		{
+			const float adx = origin.x - m_arena.center.x;
+			const float ady = origin.y - m_arena.center.y;
+			const float distFromArena = sqrtf(adx * adx + ady * ady);
+			if (distFromArena > m_arena.radius * 0.88f)
+			{
+				consider(BOT_GOAL_RING_ROTATE, 96.0f, m_arena.center, true);
+			}
+		}
+
 		if (m_ring.valid && m_ring.currentRadius > 100.0f)
 		{
 			const float dx = origin.x - m_ring.center.x;
@@ -458,11 +496,45 @@ namespace SkyhookBots
 			}
 		}
 
+		// 3b. Active Bombardment / Airstrike Path Exclusion Zones (evade incoming ults)
+		for (int h = 0; h < kMaxHazardZones; ++h)
+		{
+			const BotHazardZone_t& hz = m_hazardZones[h];
+			if (!hz.active || curTime >= hz.expireTime || hz.radius <= 10.0f)
+				continue;
+
+			const float hdx = origin.x - hz.center.x;
+			const float hdy = origin.y - hz.center.y;
+			const float hDist = sqrtf(hdx * hdx + hdy * hdy);
+			if (hDist < hz.radius + 128.0f)
+			{
+				float ex = hdx;
+				float ey = hdy;
+				if (hDist < 1.0f)
+				{
+					const float ang = state.rngSeed * 6.2831853f;
+					ex = cosf(ang);
+					ey = sinf(ang);
+				}
+				else
+				{
+					ex /= hDist;
+					ey /= hDist;
+				}
+				const Vector3D evadePos(
+					hz.center.x + ex * (hz.radius + 320.0f),
+					hz.center.y + ey * (hz.radius + 320.0f),
+					origin.z);
+				consider(BOT_GOAL_RING_ROTATE, 91.0f, evadePos, true);
+				break;
+			}
+		}
+
 		// 4. Combat utility
-		if (bot_allow_combat.GetBool() && pTarget && !pBot->IsDowned())
+		if (bot_allow_combat.GetBool() && !autoplayer_suppress_autocombat.GetBool() && pTarget && !pBot->IsDowned())
 		{
 			const float dist = (pTarget->GetAbsOrigin() - origin).Length();
-			const bool armed = CBotCombat::HasAnyLoadedWeapon(pBot);
+			const bool armed = CBotCombat::HasAnyLoadedWeapon(pBot, m_infiniteAmmo);
 			float combatScore = 0.0f;
 
 			if (state.hasTargetLOS)
@@ -511,19 +583,39 @@ namespace SkyhookBots
 		if (pLeader)
 		{
 			const float leaderDist = (pLeader->GetAbsOrigin() - origin).Length();
-			if (leaderDist > 520.0f && leaderDist < 6500.0f)
+			const float maxLeaderDist = (std::max)(900.0f, autoplayer_max_distance_from_leader.GetFloat());
+			if (leaderDist > maxLeaderDist)
+			{
+				// Too far from squad leader: drop roam/loot and regroup strongly
+				consider(BOT_GOAL_FOLLOW_LEADER, 84.0f, pLeader->GetAbsOrigin(), true);
+			}
+			else if (leaderDist > 560.0f)
 			{
 				consider(BOT_GOAL_FOLLOW_LEADER, 42.0f, pLeader->GetAbsOrigin(), true);
 			}
 		}
 
-		// 6. Default Roam / Patrol
+		// 6. Default Roam / Patrol (with graceful fallback on maps lacking a .nm NavMesh)
 		if (!state.hasRoamTarget || curTime >= state.nextRoamPickTime || (state.roamTarget - origin).Length() < 120.0f)
 		{
 			Vector3D newPt{};
 			if (m_navigator.FindRandomReachablePoint(origin, 450.0f, 1800.0f, newPt))
 			{
+				if (m_arena.valid && m_arena.radius > 100.0f)
+				{
+					const float adx = newPt.x - m_arena.center.x;
+					const float ady = newPt.y - m_arena.center.y;
+					if (sqrtf(adx * adx + ady * ady) > m_arena.radius * 0.85f)
+						newPt = m_arena.center;
+				}
 				state.roamTarget = newPt;
+				state.hasRoamTarget = true;
+			}
+			else if (m_arena.valid && m_arena.radius > 100.0f)
+			{
+				const float ang = (static_cast<float>(rand()) / static_cast<float>(RAND_MAX)) * 6.2831853f;
+				const float r = (static_cast<float>(rand()) / static_cast<float>(RAND_MAX)) * (m_arena.radius * 0.65f);
+				state.roamTarget = Vector3D(m_arena.center.x + cosf(ang) * r, m_arena.center.y + sinf(ang) * r, origin.z);
 				state.hasRoamTarget = true;
 			}
 			else if (m_ring.valid && m_ring.currentRadius > 100.0f)
@@ -531,7 +623,15 @@ namespace SkyhookBots
 				state.roamTarget = m_ring.center;
 				state.hasRoamTarget = true;
 			}
-			state.nextRoamPickTime = curTime + 8.0f + state.rngSeed * 5.0f;
+			else
+			{
+				// Map without NavMesh or active ring: pick a local patrol offset so bots never stand frozen
+				const float ang = (static_cast<float>(rand()) / static_cast<float>(RAND_MAX)) * 6.2831853f;
+				const float dist = 350.0f + (static_cast<float>(rand()) / static_cast<float>(RAND_MAX)) * 650.0f;
+				state.roamTarget = Vector3D(origin.x + cosf(ang) * dist, origin.y + sinf(ang) * dist, origin.z);
+				state.hasRoamTarget = true;
+			}
+			state.nextRoamPickTime = curTime + (m_arena.valid ? 4.5f : 8.0f) + state.rngSeed * 3.5f;
 		}
 		if (state.hasRoamTarget)
 		{
@@ -602,7 +702,10 @@ namespace SkyhookBots
 			return;
 		}
 
-		const float effectiveDiff = Clamp(bot_difficulty.GetFloat() + state.personalityOffset, 0.0f, 1.0f);
+		const float diffMin = Clamp(autoplayer_difficulty_min.GetFloat(), 0.0f, 1.0f);
+		const float diffMax = Clamp(autoplayer_difficulty_max.GetFloat(), diffMin, 1.0f);
+		const float rawDiff = bot_difficulty.GetFloat() + autoplayer_difficulty_offset.GetFloat() + state.personalityOffset;
+		const float effectiveDiff = Clamp(rawDiff, diffMin, diffMax);
 		const BotDifficultyProfile_t diff = BuildDifficultyProfile(effectiveDiff);
 
 		bool canSpendBudget = false;
@@ -615,9 +718,10 @@ namespace SkyhookBots
 
 		// Perception: find best enemy target
 		CPlayer* pTarget = nullptr;
-		if (bot_allow_combat.GetBool() && !pPlayer->IsDowned() && !pPlayer->IsSkydiving())
+		if (bot_allow_combat.GetBool() && !autoplayer_suppress_autocombat.GetBool() &&
+			!pPlayer->IsDowned() && !pPlayer->IsSkydiving())
 		{
-			pTarget = CBotCombat::UpdateTargetSelection(pPlayer, state, canSpendBudget, curTime);
+			pTarget = CBotCombat::UpdateTargetSelection(pPlayer, state, canSpendBudget, curTime, m_arena.valid);
 		}
 
 		// Downed bots crawl toward nearest living teammate and hold knockdown shield (ADS)
@@ -661,19 +765,74 @@ namespace SkyhookBots
 			}
 			else if (goal == BOT_GOAL_COMBAT && pTarget)
 			{
-				if (state.hasTargetLOS)
+				// Check active cover maneuver when cracked or reloading under fire
+				if (state.seekingCover && curTime < state.coverUntilTime)
 				{
-					// Active firefight: aim, strafe, shoot, reload, ADS
-					CBotCombat::UpdateCombatInputs(pPlayer, pTarget, state, diff, curTime, dt,
-						desiredAngles, forwardMove, sideMove, buttons, weaponSelect);
+					QAngle moveLook{};
+					const bool inCover = m_navigator.UpdateLocomotion(pPlayer, state, state.coverPos, 64.0f, true,
+						canSpendBudget, curTime, dt, forwardMove, sideMove, buttons, moveLook);
+
+					if (state.hasTargetLOS)
+					{
+						float dummyFwd = 0.0f, dummySide = 0.0f;
+						CBotCombat::UpdateCombatInputs(pPlayer, pTarget, state, diff, curTime, dt,
+							desiredAngles, dummyFwd, dummySide, buttons, weaponSelect, m_infiniteAmmo);
+					}
+					else
+					{
+						desiredAngles = VectorToAngles((state.lastKnownTargetPos + Vector3D(0.0f, 0.0f, 44.0f)) - CBotCombat::GetEyePosition(pPlayer));
+					}
+
+					if (inCover)
+					{
+						forwardMove = 0.0f;
+						sideMove = 0.0f;
+						buttons |= BOT_IN_DUCK;
+						CWeaponX* pAct = CBotCombat::GetActiveWeapon(pPlayer);
+						if (pAct && CBotCombat::IsFirearmWeapon(pAct, pPlayer) && !pAct->IsInReload() && pAct->GetAmmoInClip() > 6 && pPlayer->GetShieldHealth() > 0)
+							state.seekingCover = false;
+					}
 				}
 				else
 				{
-					// Pursue enemy along NavMesh toward last known position while keeping crosshair ready
-					QAngle moveLook{};
-					m_navigator.UpdateLocomotion(pPlayer, state, state.lastKnownTargetPos, 90.0f, true,
-						canSpendBudget, curTime, dt, forwardMove, sideMove, buttons, moveLook);
-					desiredAngles = VectorToAngles((state.lastKnownTargetPos + Vector3D(0.0f, 0.0f, 48.0f)) - CBotCombat::GetEyePosition(pPlayer));
+					state.seekingCover = false;
+					if (state.hasTargetLOS)
+					{
+						// Active firefight: retail polar aim, hit-gate, evasive maneuvers, shoot, reload, ADS
+						CBotCombat::UpdateCombatInputs(pPlayer, pTarget, state, diff, curTime, dt,
+							desiredAngles, forwardMove, sideMove, buttons, weaponSelect, m_infiniteAmmo);
+					}
+					else if (!CBotCombat::UpdateSuppressiveFire(pPlayer, pTarget, state, diff, curTime, dt,
+						desiredAngles, forwardMove, sideMove, buttons, m_infiniteAmmo))
+					{
+						// Pursue enemy along NavMesh toward last known position while keeping crosshair & gun ready
+						QAngle moveLook{};
+						m_navigator.UpdateLocomotion(pPlayer, state, state.lastKnownTargetPos, 90.0f, true,
+							canSpendBudget, curTime, dt, forwardMove, sideMove, buttons, moveLook);
+						desiredAngles = VectorToAngles((state.lastKnownTargetPos + Vector3D(0.0f, 0.0f, 48.0f)) - CBotCombat::GetEyePosition(pPlayer));
+
+						// Reload or draw primary weapon while closing distance without LOS
+						CWeaponX* pAct = CBotCombat::GetActiveWeapon(pPlayer);
+						if (!CBotCombat::IsFirearmWeapon(pAct, pPlayer) && curTime >= state.weaponSwapCooldownUntil)
+						{
+							for (int s = 0; s < 2; ++s)
+							{
+								CWeaponX* pPrim = CBotCombat::GetPrimaryWeapon(pPlayer, s);
+								if (CBotCombat::IsFirearmWeapon(pPrim, pPlayer))
+								{
+									weaponSelect = static_cast<WeaponInventorySlot_t>(s);
+									state.weaponSwapCooldownUntil = curTime + 0.7f;
+									break;
+								}
+							}
+						}
+						else if (pAct && CBotCombat::IsFirearmWeapon(pAct, pPlayer) && pAct->GetAmmoInClip() <= 0 &&
+							!pAct->IsInReload() && curTime >= state.reloadCooldownUntil)
+						{
+							buttons |= BOT_IN_RELOAD;
+							state.reloadCooldownUntil = curTime + 1.2f;
+						}
+					}
 				}
 			}
 			else if (goal == BOT_GOAL_HEAL)
@@ -727,12 +886,36 @@ namespace SkyhookBots
 					}
 				}
 
+				// Keep primary firearm drawn & topped off while patrolling in Arena/TDM modes
+				if (m_arena.valid && curTime >= state.weaponSwapCooldownUntil)
+				{
+					CWeaponX* pAct = CBotCombat::GetActiveWeapon(pPlayer);
+					if (!CBotCombat::IsFirearmWeapon(pAct, pPlayer))
+					{
+						for (int s = 0; s < 2; ++s)
+						{
+							CWeaponX* pPrim = CBotCombat::GetPrimaryWeapon(pPlayer, s);
+							if (CBotCombat::IsFirearmWeapon(pPrim, pPlayer))
+							{
+								weaponSelect = static_cast<WeaponInventorySlot_t>(s);
+								state.weaponSwapCooldownUntil = curTime + 0.8f;
+								break;
+							}
+						}
+					}
+					else if (pAct && pAct->GetAmmoInClip() <= 0 && !pAct->IsInReload() && curTime >= state.reloadCooldownUntil)
+					{
+						buttons |= BOT_IN_RELOAD;
+						state.reloadCooldownUntil = curTime + 1.2f;
+					}
+				}
+
 				// While rotating/looting, still shoot back if an enemy steps directly into LOS
-				if (pTarget && state.hasTargetLOS && CBotCombat::HasAnyLoadedWeapon(pPlayer))
+				if (pTarget && state.hasTargetLOS && CBotCombat::HasAnyLoadedWeapon(pPlayer, m_infiniteAmmo))
 				{
 					float dummyFwd = 0.0f, dummySide = 0.0f;
 					CBotCombat::UpdateCombatInputs(pPlayer, pTarget, state, diff, curTime, dt,
-						desiredAngles, dummyFwd, dummySide, buttons, weaponSelect);
+						desiredAngles, dummyFwd, dummySide, buttons, weaponSelect, m_infiniteAmmo);
 				}
 			}
 		}
@@ -751,19 +934,30 @@ namespace SkyhookBots
 		if (curTime < state.pendingWeaponUntil && state.pendingWeaponSlot != WEAPON_INVENTORY_SLOT_INVALID)
 			weaponSelect = state.pendingWeaponSlot;
 
+		// Clear sprint whenever firing so weapons don't stall in sprint-out delay
+		if (buttons & BOT_IN_ATTACK)
+			buttons &= ~BOT_IN_SPEED;
+
 		// Smooth angular turn toward desired view angles (tickrate-independent degrees/sec)
-		const float maxStep = diff.aimTurnSpeedDeg * dt;
+		const float aimSpeedOverride = autoplayer_aimspeed.GetFloat();
+		const float turnSpeed = (aimSpeedOverride > 0.0f) ? aimSpeedOverride : diff.aimTurnSpeedDeg;
+		const float maxStep = turnSpeed * dt;
 		state.viewAngles.x = ApproachAngle(state.viewAngles.x, Clamp(desiredAngles.x, -85.0f, 85.0f), maxStep);
 		state.viewAngles.y = ApproachAngle(state.viewAngles.y, desiredAngles.y, maxStep);
 		state.viewAngles.z = 0.0f;
 
 		// Populate synthetic CUserCmd
 		cmd.viewangles = state.viewAngles;
+		cmd.viewState.cameraPos = CBotCombat::GetEyePosition(pPlayer);
+		cmd.viewState.cameraAngles = state.viewAngles;
+		cmd.randomseed = state.commandNumber;
 		cmd.forwardmove = Clamp(forwardMove, -1.0f, 1.0f);
 		cmd.sidemove = Clamp(sideMove, -1.0f, 1.0f);
 		cmd.upmove = 0.0f;
 		cmd.buttons = buttons;
 		cmd.weaponSelect = weaponSelect;
+		if (weaponSelect != WEAPON_INVENTORY_SLOT_INVALID)
+			cmd.weaponSelectType = 0; // mainHand (required by engine weapon-select handler)
 
 		const float flOldFrameTime = gpGlobals->frameTime;
 		const float flOldCurTime = gpGlobals->curTime;
@@ -779,8 +973,33 @@ namespace SkyhookBots
 
 		MoveHelperServer()->SetHost(nullptr);
 
-		if (bot_debug_draw.GetBool())
+		const int dbgLevel = bot_debug_draw.GetInt();
+		if (dbgLevel > 0)
+		{
 			DrawDebugOverlay(pPlayer, state, pTarget);
+
+			// Detailed console diagnostics only when bot_debug_draw >= 2
+			if (dbgLevel >= 2)
+			{
+				static float s_nextDiagPrint[kMaxBotSlots] = {};
+				const int slot = pPlayer->GetEdict();
+				if (slot > 0 && slot < kMaxBotSlots && curTime >= s_nextDiagPrint[slot])
+				{
+					s_nextDiagPrint[slot] = curTime + 2.0f;
+					CWeaponX* pAct = CBotCombat::GetActiveWeapon(pPlayer);
+					CWeaponX* pP0 = CBotCombat::GetPrimaryWeapon(pPlayer, 0);
+					Msg(eDLL_T::SERVER,
+						"[BotDbg #%d] goal=%s tgt=%d los=%d hit=%d cov=%d act='%s'(%d/%d rel=%d) p0='%s' btns=0x%X sel=%d\n",
+						slot, GoalTypeToString(state.currentGoal), state.targetEdict,
+						state.hasTargetLOS ? 1 : 0, state.aim.shouldHit ? 1 : 0, state.seekingCover ? 1 : 0,
+						CBotCombat::GetWeaponNameSafe(pPlayer, pAct),
+						pAct ? pAct->GetAmmoInClip() : -1, pAct ? pAct->GetAmmoInStockpile() : -1,
+						pAct ? (pAct->IsInReload() ? 1 : 0) : -1,
+						CBotCombat::GetWeaponNameSafe(pPlayer, pP0),
+						cmd.buttons, static_cast<int>(cmd.weaponSelect));
+				}
+			}
+		}
 	}
 
 	void CBotManager::DrawDebugOverlay(CPlayer* pBot, const BotState_t& state, CPlayer* pTarget) const
@@ -817,6 +1036,18 @@ namespace SkyhookBots
 		return st ? static_cast<int>(st->currentGoal) : static_cast<int>(BOT_GOAL_NONE);
 	}
 
+	int CBotManager::GetTargetEntIndex(const CPlayer* pPlayer) const
+	{
+		const BotState_t* st = GetState(pPlayer);
+		return st ? st->targetEdict : -1;
+	}
+
+	bool CBotManager::HasTargetLOS(const CPlayer* pPlayer) const
+	{
+		const BotState_t* st = GetState(pPlayer);
+		return st ? (st->targetEdict > 0 && st->hasTargetLOS) : false;
+	}
+
 	void CBotManager::SetScriptOrder(const CPlayer* pPlayer, BotGoalType_e goalType, const Vector3D& targetPos,
 		float durationSec, int extraButtons, bool hasLookTarget, const Vector3D& lookTarget)
 	{
@@ -842,15 +1073,14 @@ namespace SkyhookBots
 		st->scriptOrder = BotScriptOrder_t{};
 	}
 
-	void CBotManager::NotifyDamaged(const CPlayer* pBot, const CPlayer* pAttacker, float /*damage*/)
+	void CBotManager::NotifyDamaged(const CPlayer* pBot, const CPlayer* pAttacker, float damage)
 	{
 		const float curTime = gpGlobals ? gpGlobals->curTime : 0.0f;
 		BotState_t* st = GetOrCreateState(pBot, curTime);
 		if (!st || !pAttacker || pAttacker == pBot)
 			return;
 
-		st->lastAttackerEdict = pAttacker->GetEdict();
-		st->lastDamagedTime = curTime;
+		CBotCombat::RecordDamageFrom(*st, pAttacker, damage, curTime);
 		st->lastKnownTargetPos = pAttacker->GetAbsOrigin();
 		st->nextTargetScanTime = curTime; // React immediately on next tick
 	}
@@ -887,6 +1117,54 @@ namespace SkyhookBots
 		m_ring.nextRadius = nextRadius;
 		m_ring.closing = closing;
 		m_ring.lastUpdateTime = gpGlobals ? gpGlobals->curTime : 0.0f;
+	}
+
+	void CBotManager::SetInfiniteAmmo(bool enabled)
+	{
+		m_infiniteAmmo = enabled;
+	}
+
+	void CBotManager::SetArenaBounds(bool enabled, const Vector3D& center, float radius)
+	{
+		m_arena.valid = enabled && (radius > 50.0f);
+		m_arena.center = center;
+		m_arena.radius = radius;
+	}
+
+	void CBotManager::AddPathExclusionZone(const Vector3D& center, float radius, float durationSec)
+	{
+		const float curTime = gpGlobals ? gpGlobals->curTime : 0.0f;
+		int slot = -1;
+		for (int i = 0; i < kMaxHazardZones; ++i)
+		{
+			if (!m_hazardZones[i].active || curTime >= m_hazardZones[i].expireTime)
+			{
+				slot = i;
+				break;
+			}
+		}
+		if (slot < 0)
+			slot = 0;
+
+		m_hazardZones[slot].active = true;
+		m_hazardZones[slot].center = center;
+		m_hazardZones[slot].radius = (std::max)(64.0f, radius);
+		m_hazardZones[slot].expireTime = curTime + (std::max)(1.0f, durationSec);
+	}
+
+	void CBotManager::RemovePathExclusionZone(const Vector3D& center, float radius)
+	{
+		for (int i = 0; i < kMaxHazardZones; ++i)
+		{
+			if (!m_hazardZones[i].active)
+				continue;
+			const float dx = m_hazardZones[i].center.x - center.x;
+			const float dy = m_hazardZones[i].center.y - center.y;
+			if ((dx * dx + dy * dy) <= (128.0f * 128.0f) && fabsf(m_hazardZones[i].radius - radius) <= 256.0f)
+			{
+				m_hazardZones[i].active = false;
+			}
+		}
 	}
 }
 

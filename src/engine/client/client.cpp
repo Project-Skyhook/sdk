@@ -18,6 +18,8 @@
 #include "tier2/cryptutils.h"
 #include "steamsdk/steamplatform.h"
 #include "networksystem/hostmanager.h"
+#include "networksystem/statsclient.h"
+#include "tier0/frametask.h"
 #include "game/server/recipientfilter.h"
 #include "game/server/util_server.h"
 #include "tier1/fmtstr.h"
@@ -276,6 +278,35 @@ void CClient::VActivatePlayer(CClient* pClient)
 	{
 		Msg(eDLL_T::SERVER, "Activated player #%d; channel %s(%s) ('%llu')\n",
 			pClient->GetUserID(), pNetChan->GetName(), pNetChan->GetAddress(), pClient->GetNucleusID());
+	}
+
+	// Async global ban check + D1 career stats / loadout pre-fetch for human players
+	const uint64_t steamId = pClient->GetNucleusID();
+	if (!pClient->IsFakeClient() && steamId >= 76561197960265728ULL)
+	{
+		const int userId = pClient->GetUserID();
+		g_StatsClient.FetchPlayerProfileAsync(steamId, [steamId, userId](const PlayerStatsProfile_t& prof)
+		{
+			if (!prof.banned)
+				return;
+
+			g_TaskQueue.Dispatch([steamId, userId, reason = prof.banReason]()
+			{
+				if (!g_pServer)
+					return;
+				for (int i = 0; i < g_pServer->GetMaxClients(); ++i)
+				{
+					CClient* pTarget = g_pServer->GetClient(i);
+					if (pTarget && pTarget->IsConnected() && !pTarget->IsFakeClient() &&
+						pTarget->GetUserID() == userId && pTarget->GetNucleusID() == steamId)
+					{
+						pTarget->Disconnect(Reputation_t::REP_MARK_BAD, "Globally banned: %s",
+							reason.empty() ? "Account banned" : reason.c_str());
+						break;
+					}
+				}
+			}, 0);
+		});
 	}
 #endif // !CLIENT_DLL
 }

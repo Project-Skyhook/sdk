@@ -3,6 +3,7 @@ $SCRIPT_VERSION 202003300
 
 bool isACheater
 bool showGameSummary
+bool showRankedSummary
 bool trainingCompleted
 
 int initializedVersion
@@ -14,6 +15,8 @@ int tutorialActionCount[100]
 int lastGameRank
 int lastGamePlayers
 int lastGameSquads
+int lastGameTime
+int lastGameTypeFlags
 int lastAbandonTime
 
 //#########################
@@ -597,6 +600,8 @@ $STRUCT_START trackedSquadStats
 $STRUCT_END
 
 trackedSquadStats lastGameSquadStats[4]
+
+eCharacterFlavor characterForXP
 
 bool respawnKillInfected
 

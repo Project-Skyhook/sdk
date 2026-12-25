@@ -63,6 +63,71 @@ namespace SteamPlatform
 		int tickRate = 0;
 	};
 
+	struct PartyMember_t
+	{
+		uint64_t steamId = 0;
+		std::string personaName;
+		std::string legend;
+		std::string skin;
+		bool ready = false;
+		bool isLeader = false;
+		bool inMatch = false;
+		int level = 1;
+		int kills = 0;
+		int wins = 0;
+		std::string pingLocation;
+	};
+
+	struct PartyChatMessage_t
+	{
+		uint64_t senderSteamId = 0;
+		std::string senderName;
+		std::string message;
+		uint32_t timestamp = 0;
+	};
+
+	struct PartyState_t
+	{
+		bool inParty = false;
+		uint64_t lobbyId = 0;
+		uint64_t leaderSteamId = 0;
+		bool isLeader = false;
+		std::string partyId;
+		std::string playlist;
+		std::string map;
+		std::string state;       // "idle", "searching", "launching"
+		int maxMembers = 3;
+		bool friendsOnly = true;
+		std::vector<PartyMember_t> members;
+		std::vector<PartyChatMessage_t> chat;
+	};
+
+	struct QuickMatchState_t
+	{
+		bool active = false;
+		std::string stage;       // "idle", "searching", "queuing", "electing", "hosting", "connecting"
+		std::string statusText;
+		std::string playlist;
+		std::string map;
+		uint64_t queueLobbyId = 0;
+		int queuedPlayers = 0;
+		int waitSecondsLeft = 0;
+		uint64_t electedHostSteamId = 0;
+		bool weAreElectedHost = false;
+	};
+
+	struct FavoriteServer_t
+	{
+		bool isFavorite = false;
+		bool isHistory = false;
+		bool isSteamId = false;
+		uint64_t steamId = 0;
+		std::string address;
+		uint16_t port = 0;
+		uint16_t queryPort = 0;
+		uint32_t lastPlayedTimestamp = 0;
+	};
+
 	struct Callbacks_t
 	{
 		std::function<void(const std::string& newName)> onPersonaNameChanged;
@@ -70,6 +135,11 @@ namespace SteamPlatform
 		std::function<void(const std::string& msg)> onTransportLog;
 		std::function<void(uint64_t steamId, const std::string& reason)> onAuthInvalidated;
 		std::function<void(const ServerListing_t& server)> onLobbyJoinRequested;
+		std::function<void(const PartyState_t& party)> onPartyUpdated;
+		std::function<void(const ServerListing_t& server, const std::string& partyId)> onPartyMatchTarget;
+		std::function<void(const PartyChatMessage_t& msg)> onPartyChatMessage;
+		std::function<void(const std::string& playlist, const std::string& map)> onQuickMatchHostElected;
+		std::function<void(const ServerListing_t& server)> onQuickMatchConnectTarget;
 	};
 
 	struct TransportStats_t
@@ -88,7 +158,12 @@ namespace SteamPlatform
 		int personaState = 0;      // EPersonaState (1=Online, 2=Busy, 3=Away, 4=Snooze, etc.)
 		bool inSkyhook = false;
 		bool inServer = false;     // true when playing on a match server (not mp_lobby)
-		bool canJoin = false;      // true when lobbyId, hostSteamId, or address:port is available
+		bool canJoin = false;      // true when match server or joinable party lobby is available
+		bool inParty = false;      // true when friend is in a Skyhook pre-game Party Lobby
+		bool canJoinParty = false; // true when friend's party lobby has open slots
+		uint64_t partyLobbyId = 0;
+		int partySize = 0;
+		int partyMax = 3;
 		uint64_t lobbyId = 0;
 		std::string serverId;
 		std::string serverName;
@@ -106,6 +181,10 @@ namespace SteamPlatform
 	{
 		bool inServer = false;
 		uint64_t lobbyId = 0;
+		uint64_t partyLobbyId = 0;
+		int partySize = 1;
+		int partyMax = 3;
+		std::string partyGroupId;
 		std::string serverId;
 		std::string serverName;
 		std::string map;
@@ -154,6 +233,34 @@ namespace SteamPlatform
 	void LeaveHostedLobby();
 	uint64_t GetHostedLobbyID();
 	bool OpenLobbyInviteDialog();
+
+	// Pre-Game Party / Squad System (ISteamMatchmaking 3-slot Party Lobby).
+	bool CreateParty(int maxMembers = 3, bool friendsOnly = true);
+	bool JoinPartyLobby(uint64_t lobbyId);
+	void LeaveParty();
+	bool InviteFriendToParty(uint64_t friendSteamId);
+	bool OpenPartyInviteDialog();
+	void SetPartyMemberState(const std::string& legend, const std::string& skin, bool ready, int level, int kills, int wins, bool inMatch = false);
+	void SetPartyPlaylist(const std::string& playlist, const std::string& map);
+	void SetPartyStateString(const std::string& state);
+	void SetPartyPrivacy(bool friendsOnly);
+	void SetPartyTargetMatch(const ServerListing_t& target);
+	bool SendPartyChat(const std::string& message);
+	PartyState_t GetPartyState();
+
+	// Quick Match / Auto-Queue with Lowest-Ping Listen-Host Election.
+	bool StartQuickMatch(const std::string& playlist, const std::string& defaultMap, bool canHost = true, int waitSeconds = 8);
+	void CancelQuickMatch();
+	void NotifyQuickMatchHostReady(const ServerListing_t& hostedListing);
+	QuickMatchState_t GetQuickMatchState();
+
+	// Account-Synced Favorites & Server History (ISteamMatchmaking).
+	bool SetServerFavorite(const ServerListing_t& server, bool favorite);
+	bool RecordServerHistory(const ServerListing_t& server);
+	std::vector<FavoriteServer_t> GetAccountFavoritesAndHistory();
+	bool IsServerFavorite(const ServerListing_t& server);
+	bool IsServerInHistory(const ServerListing_t& server);
+	uint32_t GetServerLastPlayed(const ServerListing_t& server);
 
 	// Dedicated server Steam Master Server advertisement (ISteamGameServer).
 	void UpdateGameServerListing(const HostAdvertise_t& info);

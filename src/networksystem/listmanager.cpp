@@ -26,6 +26,32 @@ static ConVar cl_onlineAuthEnable("cl_onlineAuthEnable", "1", FCVAR_RELEASE, "En
 static ConVar cl_onlineAuthToken("cl_onlineAuthToken", "", FCVAR_USERINFO | FCVAR_DONTRECORD | FCVAR_SERVER_CANNOT_QUERY | FCVAR_PLATFORM_SYSTEM, "The client's Steam authentication ticket (part 1)");
 static ConVar cl_onlineAuthTokenSignature1("cl_onlineAuthTokenSignature1", "", FCVAR_USERINFO | FCVAR_DONTRECORD | FCVAR_SERVER_CANNOT_QUERY | FCVAR_PLATFORM_SYSTEM, "The client's Steam authentication ticket (part 2)", false, 0.f, false, 0.f, "Primary");
 static ConVar cl_onlineAuthTokenSignature2("cl_onlineAuthTokenSignature2", "", FCVAR_USERINFO | FCVAR_DONTRECORD | FCVAR_SERVER_CANNOT_QUERY | FCVAR_PLATFORM_SYSTEM, "The client's Steam authentication ticket (part 3)", false, 0.f, false, 0.f, "Secondary");
+static ConVar cl_party_id("cl_party_id", "", FCVAR_USERINFO | FCVAR_DONTRECORD | FCVAR_RELEASE, "Active Steam Party Lobby ID so servers place squadmates on the same team");
+
+static SteamPlatform::ServerListing_t ToSteamListing(const NetGameServer_t& s)
+{
+    SteamPlatform::ServerListing_t out;
+    out.serverId = s.serverId;
+    out.name = s.name;
+    out.description = s.description;
+    out.map = s.map;
+    out.playlist = s.playlist;
+    out.version = s.versionId;
+    out.transport = s.transport;
+    out.steamId = s.steamId;
+    out.address = s.address;
+    out.port = s.port;
+    out.netKey = s.netKey;
+    out.checksum = s.checksum;
+    out.numPlayers = s.numPlayers;
+    out.maxPlayers = s.maxPlayers;
+    out.ping = s.ping;
+    out.pingLocation = s.pingLocation;
+    out.region = s.region;
+    out.tickRate = s.tickRate;
+    out.hidden = s.hidden;
+    return out;
+}
 
 static NetGameServer_t ConvertSteamListing(const SteamPlatform::ServerListing_t& s)
 {
@@ -276,6 +302,23 @@ static void ConnectToResolvedSteamListing(const CServerListManager* self, const 
         ServerList_SetSteamSessionTicketCVars(targetSteamId);
     }
 
+    // Record into Steam account-synced Server History and pull party members if we are leader.
+    if (IsSteamInitialized())
+    {
+        const SteamPlatform::ServerListing_t steamEntry = ToSteamListing(server);
+        SteamPlatform::RecordServerHistory(steamEntry);
+
+        const SteamPlatform::PartyState_t party = SteamPlatform::GetPartyState();
+        if (party.inParty)
+        {
+            cl_party_id.SetValue(party.partyId.c_str());
+            if (party.isLeader && party.members.size() > 1)
+            {
+                SteamPlatform::SetPartyTargetMatch(steamEntry);
+            }
+        }
+    }
+
     Msg(eDLL_T::CLIENT, "Connecting to '%s' via %s ([%s]:%i)...\n",
         server.name.c_str(),
         useSteamTransport ? "Steam SDR" : "Direct UDP",
@@ -341,9 +384,17 @@ void CServerListManager::ConnectToServerById(string svId) const
 
 void CServerListManager::ConnectToFriend(const SteamPlatform::FriendInfo_t& friendInfo) const
 {
+    // If friend is in mp_lobby with a joinable Steam Party, join their pre-game squad!
+    if (!friendInfo.inServer && friendInfo.canJoinParty && friendInfo.partyLobbyId != 0)
+    {
+        ImGui::InsertNotification({ ImGuiToastType::Info, 3000, "Joining %s's party...", friendInfo.personaName.c_str() });
+        SteamPlatform::JoinPartyLobby(friendInfo.partyLobbyId);
+        return;
+    }
+
     if (!friendInfo.inServer || !friendInfo.canJoin)
     {
-        ImGui::InsertNotification({ ImGuiToastType::Warning, 3500, "%s is not currently in a joinable server.", friendInfo.personaName.c_str() });
+        ImGui::InsertNotification({ ImGuiToastType::Warning, 3500, "%s is not currently in a joinable server or party.", friendInfo.personaName.c_str() });
         return;
     }
 

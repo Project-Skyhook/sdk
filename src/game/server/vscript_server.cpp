@@ -33,6 +33,7 @@
 #include "util_server.h"
 #include "detour_impl.h"
 #include "bots/bot_manager.h"
+#include "networksystem/statsclient.h"
 
 /*
 =====================
@@ -856,6 +857,446 @@ static SQRESULT ServerScript_SkyhookBot_KickAllBots(HSQUIRRELVM v)
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
+static SQRESULT ServerScript_SkyhookBot_SetInfiniteAmmo(HSQUIRRELVM v)
+{
+    SQBool enabled = false;
+    sq_getbool(v, 2, &enabled);
+    g_BotManager.SetInfiniteAmmo(enabled != 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_SetArenaBounds(HSQUIRRELVM v)
+{
+    SQBool enabled = false;
+    const SQVector3D* center = nullptr;
+    SQFloat radius = 0.0f;
+
+    sq_getbool(v, 2, &enabled);
+    sq_getvector(v, 3, &center);
+    sq_getfloat(v, 4, &radius);
+
+    if (center)
+        g_BotManager.SetArenaBounds(enabled != 0, Vector3D(center->x, center->y, center->z), radius);
+    else
+        g_BotManager.SetArenaBounds(false, Vector3D(0.0f, 0.0f, 0.0f), 0.0f);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_GetTargetEntIndex(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    sq_getinteger(v, 2, &entIndex);
+
+    CPlayer* pPlayer = UTIL_PlayerByIndex(static_cast<int>(entIndex));
+    sq_pushinteger(v, pPlayer ? g_BotManager.GetTargetEntIndex(pPlayer) : -1);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_HasTargetLOS(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    sq_getinteger(v, 2, &entIndex);
+
+    CPlayer* pPlayer = UTIL_PlayerByIndex(static_cast<int>(entIndex));
+    sq_pushbool(v, pPlayer ? g_BotManager.HasTargetLOS(pPlayer) : false);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_AddExclusionZone(HSQUIRRELVM v)
+{
+    const SQVector3D* center = nullptr;
+    SQFloat radius = 512.0f;
+    SQFloat duration = 12.0f;
+
+    sq_getvector(v, 2, &center);
+    sq_getfloat(v, 3, &radius);
+    sq_getfloat(v, 4, &duration);
+
+    if (center)
+        g_BotManager.AddPathExclusionZone(Vector3D(center->x, center->y, center->z), radius, duration);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_RemoveExclusionZone(HSQUIRRELVM v)
+{
+    const SQVector3D* center = nullptr;
+    SQFloat radius = 512.0f;
+
+    sq_getvector(v, 2, &center);
+    sq_getfloat(v, 3, &radius);
+
+    if (center)
+        g_BotManager.RemovePathExclusionZone(Vector3D(center->x, center->y, center->z), radius);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: Cloudflare D1 Stats, Persistence & Steam Party Server natives
+//-----------------------------------------------------------------------------
+static uint64_t SkyhookServer_GetClientSteamID(SQInteger entIndex)
+{
+    if (g_pServer && entIndex >= 1 && entIndex <= g_pServer->GetMaxClients())
+    {
+        CClient* pClient = g_pServer->GetClient(static_cast<int>(entIndex) - 1);
+        if (pClient && pClient->IsConnected() && !pClient->IsFakeClient())
+            return pClient->GetNucleusID();
+    }
+    return 0;
+}
+
+static SQRESULT ServerScript_SkyhookStats_GetPlayerSteamID(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    sq_getinteger(v, 2, &entIndex);
+
+    const uint64_t sid = SkyhookServer_GetClientSteamID(entIndex);
+    const std::string out = sid != 0 ? std::to_string(sid) : std::string();
+    sq_pushstring(v, out.c_str(), static_cast<SQInteger>(out.size()));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookStats_SubmitMatchJson(HSQUIRRELVM v)
+{
+    const SQChar* jsonBody = nullptr;
+    sq_getstring(v, 2, &jsonBody);
+    if (VALID_CHARSTAR(jsonBody))
+    {
+        g_StatsClient.SubmitMatchReportJsonAsync(jsonBody);
+    }
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookStats_RecordLastMatchJson(HSQUIRRELVM v)
+{
+    const SQChar* jsonBody = nullptr;
+    sq_getstring(v, 2, &jsonBody);
+    if (VALID_CHARSTAR(jsonBody))
+    {
+        g_StatsClient.SetLastMatchSummaryFromJson(jsonBody);
+    }
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookStats_HasLastMatch(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    sq_getinteger(v, 2, &entIndex);
+    const uint64_t sid = SkyhookServer_GetClientSteamID(entIndex);
+    LastMatchSummary_t s;
+    sq_pushbool(v, sid != 0 && g_StatsClient.GetLastMatchSummary(sid, s) && s.hasSummary);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookStats_IsLastMatchUnseen(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    sq_getinteger(v, 2, &entIndex);
+    const uint64_t sid = SkyhookServer_GetClientSteamID(entIndex);
+    LastMatchSummary_t s;
+    sq_pushbool(v, sid != 0 && g_StatsClient.GetLastMatchSummary(sid, s) && s.hasSummary && s.unseen);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookStats_MarkLastMatchViewed(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    sq_getinteger(v, 2, &entIndex);
+    const uint64_t sid = SkyhookServer_GetClientSteamID(entIndex);
+    if (sid != 0)
+        g_StatsClient.MarkLastMatchViewed(sid);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookStats_GetLastMatchInt(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    const SQChar* field = "";
+    sq_getinteger(v, 2, &entIndex);
+    sq_getstring(v, 3, &field);
+
+    int val = 0;
+    const uint64_t sid = SkyhookServer_GetClientSteamID(entIndex);
+    LastMatchSummary_t s;
+    if (sid != 0 && VALID_CHARSTAR(field) && g_StatsClient.GetLastMatchSummary(sid, s))
+    {
+        if (V_stricmp(field, "timestamp") == 0) val = static_cast<int>(s.timestamp);
+        else if (V_stricmp(field, "placement") == 0) val = s.placement;
+        else if (V_stricmp(field, "totalSquads") == 0) val = s.totalSquads;
+        else if (V_stricmp(field, "totalPlayers") == 0) val = s.totalPlayers;
+        else if (V_stricmp(field, "won") == 0) val = s.won ? 1 : 0;
+        else if (V_stricmp(field, "kills") == 0) val = s.kills;
+        else if (V_stricmp(field, "deaths") == 0) val = s.deaths;
+        else if (V_stricmp(field, "assists") == 0) val = s.assists;
+        else if (V_stricmp(field, "knockdowns") == 0) val = s.knockdowns;
+        else if (V_stricmp(field, "damage") == 0) val = s.damage;
+        else if (V_stricmp(field, "revives") == 0) val = s.revives;
+        else if (V_stricmp(field, "respawns") == 0) val = s.respawns;
+        else if (V_stricmp(field, "survivalSec") == 0) val = s.survivalSec;
+        else if (V_stricmp(field, "xpEarned") == 0) val = s.xpEarned;
+        else if (V_stricmp(field, "previousXP") == 0) val = s.previousXP;
+        else if (V_stricmp(field, "newXP") == 0) val = s.newXP;
+        else if (V_stricmp(field, "squadCount") == 0) val = static_cast<int>(s.squad.size());
+        else if (V_strnicmp(field, "xp_match_", 9) == 0)
+        {
+            const int idx = atoi(field + 9);
+            if (idx >= 0 && idx < 20) val = s.xpMatch[idx];
+        }
+        else if (V_strnicmp(field, "xp_count_", 9) == 0)
+        {
+            const int idx = atoi(field + 9);
+            if (idx >= 0 && idx < 20) val = s.xpCount[idx];
+        }
+        else if (V_strnicmp(field, "squad_", 6) == 0)
+        {
+            const int idx = field[6] - '0';
+            if (idx >= 0 && static_cast<size_t>(idx) < s.squad.size() && field[7] == '_')
+            {
+                const char* sub = field + 8;
+                const auto& m = s.squad[static_cast<size_t>(idx)];
+                if (V_stricmp(sub, "kills") == 0) val = m.kills;
+                else if (V_stricmp(sub, "damage") == 0) val = m.damage;
+                else if (V_stricmp(sub, "survival") == 0) val = m.survivalSec;
+                else if (V_stricmp(sub, "revives") == 0) val = m.revives;
+                else if (V_stricmp(sub, "respawns") == 0) val = m.respawns;
+            }
+        }
+    }
+
+    sq_pushinteger(v, val);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookStats_GetLastMatchString(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    const SQChar* field = "";
+    sq_getinteger(v, 2, &entIndex);
+    sq_getstring(v, 3, &field);
+
+    std::string val;
+    const uint64_t sid = SkyhookServer_GetClientSteamID(entIndex);
+    LastMatchSummary_t s;
+    if (sid != 0 && VALID_CHARSTAR(field) && g_StatsClient.GetLastMatchSummary(sid, s))
+    {
+        if (V_stricmp(field, "characterGuid") == 0) val = s.characterGuid;
+        else if (V_stricmp(field, "legendRef") == 0) val = s.legendRef;
+        else if (V_stricmp(field, "map") == 0) val = s.map;
+        else if (V_stricmp(field, "playlist") == 0) val = s.playlist;
+        else if (V_stricmp(field, "matchId") == 0) val = s.matchId;
+        else if (V_strnicmp(field, "squad_", 6) == 0)
+        {
+            const int idx = field[6] - '0';
+            if (idx >= 0 && static_cast<size_t>(idx) < s.squad.size() && field[7] == '_')
+            {
+                const char* sub = field + 8;
+                const auto& m = s.squad[static_cast<size_t>(idx)];
+                if (V_stricmp(sub, "name") == 0) val = m.name;
+                else if (V_stricmp(sub, "character") == 0) val = m.characterGuid;
+                else if (V_stricmp(sub, "uid") == 0) val = m.platformUid;
+            }
+        }
+    }
+
+    sq_pushstring(v, val.c_str(), static_cast<SQInteger>(val.size()));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookStats_GetPlayerInt(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    const SQChar* statName = "";
+    sq_getinteger(v, 2, &entIndex);
+    sq_getstring(v, 3, &statName);
+
+    int val = 0;
+    const uint64_t sid = SkyhookServer_GetClientSteamID(entIndex);
+    if (sid != 0 && VALID_CHARSTAR(statName))
+    {
+        PlayerStatsProfile_t prof;
+        if (g_StatsClient.GetCachedProfile(sid, prof))
+        {
+            if (V_stricmp(statName, "level") == 0) val = prof.level;
+            else if (V_stricmp(statName, "xp") == 0) val = prof.xp;
+            else if (V_stricmp(statName, "kills") == 0) val = prof.kills;
+            else if (V_stricmp(statName, "deaths") == 0) val = prof.deaths;
+            else if (V_stricmp(statName, "assists") == 0) val = prof.assists;
+            else if (V_stricmp(statName, "knockdowns") == 0) val = prof.knockdowns;
+            else if (V_stricmp(statName, "damage") == 0) val = prof.damage;
+            else if (V_stricmp(statName, "wins") == 0) val = prof.wins;
+            else if (V_stricmp(statName, "top3") == 0) val = prof.top3;
+            else if (V_stricmp(statName, "matches") == 0) val = prof.matches;
+            else if (V_stricmp(statName, "headshots") == 0) val = prof.headshots;
+            else if (V_stricmp(statName, "revives") == 0) val = prof.revives;
+            else if (V_stricmp(statName, "respawns") == 0) val = prof.respawns;
+        }
+    }
+
+    sq_pushinteger(v, val);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookStats_GetPlayerLegendInt(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    const SQChar* legendRef = "";
+    const SQChar* statName = "";
+    sq_getinteger(v, 2, &entIndex);
+    sq_getstring(v, 3, &legendRef);
+    sq_getstring(v, 4, &statName);
+
+    int val = 0;
+    const uint64_t sid = SkyhookServer_GetClientSteamID(entIndex);
+    if (sid != 0 && VALID_CHARSTAR(legendRef) && VALID_CHARSTAR(statName))
+    {
+        PlayerStatsProfile_t prof;
+        if (g_StatsClient.GetCachedProfile(sid, prof))
+        {
+            for (const auto& le : prof.legends)
+            {
+                if (V_stricmp(le.legend.c_str(), legendRef) == 0)
+                {
+                    if (V_stricmp(statName, "kills") == 0) val = le.kills;
+                    else if (V_stricmp(statName, "deaths") == 0) val = le.deaths;
+                    else if (V_stricmp(statName, "assists") == 0) val = le.assists;
+                    else if (V_stricmp(statName, "knockdowns") == 0) val = le.knockdowns;
+                    else if (V_stricmp(statName, "damage") == 0) val = le.damage;
+                    else if (V_stricmp(statName, "wins") == 0) val = le.wins;
+                    else if (V_stricmp(statName, "matches") == 0) val = le.matches;
+                    else if (V_stricmp(statName, "revives") == 0) val = le.revives;
+                    break;
+                }
+            }
+        }
+    }
+
+    sq_pushinteger(v, val);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookStats_GetPlayerWeaponInt(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    const SQChar* weaponRef = "";
+    const SQChar* statName = "";
+    sq_getinteger(v, 2, &entIndex);
+    sq_getstring(v, 3, &weaponRef);
+    sq_getstring(v, 4, &statName);
+
+    int val = 0;
+    const uint64_t sid = SkyhookServer_GetClientSteamID(entIndex);
+    if (sid != 0 && VALID_CHARSTAR(weaponRef) && VALID_CHARSTAR(statName))
+    {
+        PlayerStatsProfile_t prof;
+        if (g_StatsClient.GetCachedProfile(sid, prof))
+        {
+            for (const auto& we : prof.weapons)
+            {
+                if (V_stricmp(we.weapon.c_str(), weaponRef) == 0)
+                {
+                    if (V_stricmp(statName, "kills") == 0) val = we.kills;
+                    else if (V_stricmp(statName, "damage") == 0) val = we.damage;
+                    else if (V_stricmp(statName, "headshots") == 0) val = we.headshots;
+                    break;
+                }
+            }
+        }
+    }
+
+    sq_pushinteger(v, val);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookStats_GetPlayerLoadoutSlot(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    const SQChar* slotKey = "";
+    sq_getinteger(v, 2, &entIndex);
+    sq_getstring(v, 3, &slotKey);
+
+    std::string out;
+    const uint64_t sid = SkyhookServer_GetClientSteamID(entIndex);
+    if (sid != 0 && VALID_CHARSTAR(slotKey))
+        out = g_StatsClient.GetPlayerLoadoutSlot(sid, slotKey);
+
+    sq_pushstring(v, out.c_str(), static_cast<SQInteger>(out.size()));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookStats_SetPlayerLoadoutSlot(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    const SQChar* slotKey = "";
+    const SQChar* itemGuid = "";
+    sq_getinteger(v, 2, &entIndex);
+    sq_getstring(v, 3, &slotKey);
+    sq_getstring(v, 4, &itemGuid);
+
+    const uint64_t sid = SkyhookServer_GetClientSteamID(entIndex);
+    if (sid != 0 && VALID_CHARSTAR(slotKey) && VALID_CHARSTAR(itemGuid))
+        g_StatsClient.SetPlayerLoadoutSlotAsync(sid, slotKey, itemGuid);
+
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookStats_GetPlayerLoadout(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    sq_getinteger(v, 2, &entIndex);
+
+    std::string out;
+    if (g_pServer && entIndex >= 1 && entIndex <= g_pServer->GetMaxClients())
+    {
+        CClient* pClient = g_pServer->GetClient(static_cast<int>(entIndex) - 1);
+        if (pClient && pClient->IsConnected() && !pClient->IsFakeClient())
+        {
+            PlayerStatsProfile_t prof;
+            if (g_StatsClient.GetCachedProfile(pClient->GetNucleusID(), prof))
+                out = prof.loadoutJson;
+        }
+    }
+
+    sq_pushstring(v, out.c_str(), static_cast<SQInteger>(out.size()));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookStats_SavePlayerLoadout(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    const SQChar* loadoutJson = "";
+    sq_getinteger(v, 2, &entIndex);
+    sq_getstring(v, 3, &loadoutJson);
+
+    if (g_pServer && entIndex >= 1 && entIndex <= g_pServer->GetMaxClients() && VALID_CHARSTAR(loadoutJson))
+    {
+        CClient* pClient = g_pServer->GetClient(static_cast<int>(entIndex) - 1);
+        if (pClient && pClient->IsConnected() && !pClient->IsFakeClient())
+        {
+            g_StatsClient.SavePlayerLoadoutAsync(pClient->GetNucleusID(), loadoutJson);
+        }
+    }
+
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookParty_GetPlayerPartyID(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    sq_getinteger(v, 2, &entIndex);
+
+    const char* partyId = "";
+    if (g_pServer && entIndex >= 1 && entIndex <= g_pServer->GetMaxClients())
+    {
+        CClient* pClient = g_pServer->GetClient(static_cast<int>(entIndex) - 1);
+        if (pClient && pClient->IsConnected() && !pClient->IsFakeClient())
+        {
+            partyId = pClient->GetUserInfoString("cl_party_id", "");
+        }
+    }
+
+    sq_pushstring(v, partyId ? partyId : "", -1);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
 //---------------------------------------------------------------------------------
 // Purpose: registers script functions in SERVER context
 // Input  : *s - 
@@ -913,6 +1354,30 @@ void Script_RegisterCoreServerFunctions(CSquirrelVM* s)
     DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_SetRingState, "Updates current and next Survival deathfield ring state for all bots", "void", "vector center, float currentRadius, vector nextCenter, float nextRadius, bool closing", false);
     DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_SpawnBots, "Spawns N Skyhook AI bots (team=0 for auto-balance)", "int", "int count, int team", false);
     DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_KickAllBots, "Kicks all AI bots from the server", "void", "", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_SetInfiniteAmmo, "Informs bots whether survival_infinite_ammo is active in the current mode", "void", "bool enabled", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_SetArenaBounds, "Sets an active TDM/Arena bubble boundary for bots to stay inside", "void", "bool enabled, vector center, float radius", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_GetTargetEntIndex, "Returns the current combat target entity index for a bot (-1 if none)", "int", "int entIndex", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_HasTargetLOS, "Returns whether a bot currently has direct line-of-sight to its target", "bool", "int entIndex", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_AddExclusionZone, "Registers a temporary bombardment/hazard path exclusion zone for bots", "void", "vector center, float radius, float duration", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_RemoveExclusionZone, "Removes a bombardment/hazard path exclusion zone for bots", "void", "vector center, float radius", false);
+
+    // Skyhook Cloudflare D1 Stats, Persistence & Steam Party Squad Grouping
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookStats_GetPlayerSteamID, "Gets the 17-digit SteamID64 for player entIndex from CClient::GetNucleusID()", "string", "int entIndex", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookStats_SubmitMatchJson, "Submits an end-of-match JSON stats report to the Skyhook Cloudflare D1 Worker", "void", "string jsonBody", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookStats_RecordLastMatchJson, "Records a player's last-match summary JSON into local memory & disk for PostGameMenu", "void", "string jsonBody", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookStats_HasLastMatch, "Returns whether a saved last-match summary exists for player entIndex", "bool", "int entIndex", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookStats_IsLastMatchUnseen, "Returns whether the saved last-match summary has not been viewed yet", "bool", "int entIndex", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookStats_MarkLastMatchViewed, "Marks the saved last-match summary as viewed for player entIndex", "void", "int entIndex", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookStats_GetLastMatchInt, "Gets an integer field from the saved last-match summary for player entIndex", "int", "int entIndex, string field", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookStats_GetLastMatchString, "Gets a string field from the saved last-match summary for player entIndex", "string", "int entIndex, string field", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookStats_GetPlayerInt, "Gets a cached D1 career stat integer ('level','xp','kills','deaths','wins','damage','matches','top3','headshots','revives','respawns') for player entIndex", "int", "int entIndex, string statName", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookStats_GetPlayerLegendInt, "Gets a cached D1 per-legend career stat integer for player entIndex", "int", "int entIndex, string legendRef, string statName", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookStats_GetPlayerWeaponInt, "Gets a cached D1 per-weapon career stat integer ('kills','damage','headshots') for player entIndex", "int", "int entIndex, string weaponRef, string statName", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookStats_GetPlayerLoadoutSlot, "Gets the persisted D1/local item GUID for a single loadout slot key", "string", "int entIndex, string slotKey", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookStats_SetPlayerLoadoutSlot, "Persists a single loadout slot (slotKey -> itemGuid) to local disk and Cloudflare D1", "void", "int entIndex, string slotKey, string itemGuid", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookStats_GetPlayerLoadout, "Gets the cached D1 loadout JSON for player entIndex", "string", "int entIndex", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookStats_SavePlayerLoadout, "Persists a player's loadout JSON to D1 and local cache", "void", "int entIndex, string loadoutJson", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookParty_GetPlayerPartyID, "Gets the Steam pre-game Party ID (cl_party_id) sent by connecting player entIndex so squadmates are placed on the same team", "string", "int entIndex", false);
 }
 
 //---------------------------------------------------------------------------------
