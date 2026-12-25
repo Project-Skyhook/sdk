@@ -87,6 +87,7 @@ public:
 
 	inline const char* GetServerName(void) const { return m_szServerName; }
 	inline const char* GetClientName(void) const { return m_szClientName; }
+	inline const char* GetUserInfoString(const char* key, const char* defVal = "") const { return m_ConVars ? m_ConVars->GetString(key, defVal) : defVal; }
 
 	inline ServerDataBlockSender* GetDataBlockSender() { return &m_DataBlockSender; }
 

@@ -22,6 +22,7 @@ inline void(*v_Host_Init)();
 #ifndef DEDICATED
 inline void(*v_Host_Init_DuringVideo)(bool* bDedicated);
 inline void(*v_Host_Init_PostVideo)(bool* bDedicated);
+inline uint64_t(*v_Rui_InitPools)();
 #endif // !DEDICATED
 inline void(*v_Host_SetupUIMaterials)();
 inline void(*v_Host_Shutdown)();
@@ -44,6 +45,7 @@ class VHostCmd : public IDetour
 #ifndef DEDICATED
 		LogFunAdr("Host_Init_DuringVideo", v_Host_Init_DuringVideo);
 		LogFunAdr("Host_Init_PostVideo", v_Host_Init_PostVideo);
+		LogFunAdr("Rui_InitPools", v_Rui_InitPools);
 #endif // !DEDICATED
 		LogFunAdr("Host_SetupUIMaterials", v_Host_SetupUIMaterials);
 		LogFunAdr("Host_Shutdown", v_Host_Shutdown);
@@ -62,6 +64,16 @@ class VHostCmd : public IDetour
 #ifndef DEDICATED
 		Module_FindPattern(g_GameDll, "48 89 5C 24 ?? 48 89 74 24 ?? 48 89 7C 24 ?? 55 41 54 41 55 41 56 41 57 48 8D AC 24 ?? ?? ?? ?? B8 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 2B E0 48 8B D9").GetPtr(v_Host_Init_DuringVideo);
 		Module_FindPattern(g_GameDll, "48 8B C4 41 56 48 81 EC ?? ?? ?? ?? 45 33 F6").GetPtr(v_Host_Init_PostVideo);
+		{
+			// sub_1402f4010: RUI font/image-atlas pool initializer (called from CEngineAPI::Connect)
+			const uintptr_t ruiInitAddr = g_GameDll.GetModuleBase() + 0x2F4010;
+			const uint8_t* p = reinterpret_cast<const uint8_t*>(ruiInitAddr);
+			if (p[0] == 0x48 && p[1] == 0x89 && p[2] == 0x5C && p[3] == 0x24 && p[4] == 0x08 &&
+				p[5] == 0x48 && p[6] == 0x89 && p[7] == 0x6C && p[8] == 0x24 && p[9] == 0x10)
+			{
+				v_Rui_InitPools = reinterpret_cast<uint64_t(*)()>(ruiInitAddr);
+			}
+		}
 #endif // !DEDICATED
 		Module_FindPattern(g_GameDll, "48 89 5C 24 ?? 48 89 6C 24 ?? 48 89 74 24 ?? 57 41 56 41 57 48 83 EC ?? 48 8B 05 ?? ?? ?? ?? 48 8D 3D").GetPtr(v_Host_SetupUIMaterials);
 		Module_FindPattern(g_GameDll, "48 8B C4 ?? 41 54 41 55 48 81 EC 70 04 ?? ?? F2 0F 10 05 ?? ?? ?? 0B").GetPtr(v_Host_NewGame);

@@ -4,6 +4,7 @@
 #include "windows/resource.h"
 #include "networksystem/serverlisting.h"
 #include "networksystem/pylon.h"
+#include "networksystem/statsclient.h"
 #include "steamsdk/steamplatform.h"
 #include "thirdparty/imgui/misc/imgui_utility.h"
 
@@ -25,6 +26,8 @@ public:
 
     void DrawBrowserPanel(void);
     void DrawFriendsPanel(void);
+    void DrawPartyPanel(void);
+    void DrawStatsPanel(void);
     void RefreshServerList(void);
     void RefreshFriendsList(void);
 
@@ -68,8 +71,17 @@ private:
     ImGuiTextFilter m_serverBrowserTextFilter;
     string m_serverListMessage;
     string m_selectedServerId;
-    int    m_activeTab;  // 0=Browse, 1=Friends, 2=Host Match, 3=Match Settings (when live)
-    int    m_modeFilter; // 0=All, 1=BR, 2=TDM, 3=Arenas, 4=Firing Range, 5=Friends
+    int    m_activeTab;  // 0=Browse, 1=Friends, 2=Party, 3=Stats, 4=Host Match, 5=Match Settings (when live)
+    int    m_modeFilter; // 0=All, 1=BR, 2=TDM, 3=Arenas, 4=Range, 5=Friends, 6=Favorites, 7=History
+    int    m_quickMatchPlaylistIdx;
+
+    ////////////////////
+    //  Party & Stats //
+    ////////////////////
+    char   m_partyChatInputBuf[256];
+    bool   m_partyLocalReady;
+    int    m_statsLeaderboardMetric; // 0=Kills, 1=Wins, 2=Damage, 3=XP
+    bool   m_statsLeaderboardFetched;
 
     ////////////////////
     //  Steam Friends //

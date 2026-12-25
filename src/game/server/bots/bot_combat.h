@@ -1,6 +1,7 @@
 //=============================================================================//
 //
-// Purpose: Target perception, human-like aiming, recoil/lead, and duel movement
+// Purpose: AutoPlayer Target Tracker, Polar Aim-Offset Controller, Hit-Gate,
+//          Suppressive Fire, Weapon Brackets, and Apex Evasive Maneuvers
 //
 //=============================================================================//
 #ifndef SKYHOOK_BOT_COMBAT_H
@@ -12,8 +13,46 @@
 class CPlayer;
 class CWeaponX;
 
+// AutoPlayer Combat & Aim ConVars
+extern ConVar autoplayer_aim_offset_distance;
+extern ConVar autoplayer_aim_outer_dist_factor;
+extern ConVar autoplayer_aim_approach_factor;
+extern ConVar autoplayer_aim_backoff_factor;
+extern ConVar autoplayer_aim_far_factor;
+extern ConVar autoplayer_aim_lateral_offset;
+extern ConVar autoplayer_aim_new_angle_time;
+extern ConVar autoplayer_aim_overhead_bounce_strength;
+extern ConVar autoplayer_aim_overhead_bounce_width;
+extern ConVar autoplayer_aimspeed;
+extern ConVar autoplayer_bot_target_acquisition_time;
+extern ConVar autoplayer_bot_target_acquisition_accuracy;
+extern ConVar autoplayer_bot_target_acquired_stationary_accuracy;
+extern ConVar autoplayer_bot_target_acquired_moving_accuracy;
+extern ConVar autoplayer_bot_target_acquired_reacquisition_accuracy;
+extern ConVar autoplayer_suppressive_fire_mode;
+extern ConVar autoplayer_suppressive_fire_time_threshold;
+extern ConVar autoplayer_suppressive_fire_timeout;
+extern ConVar autoplayer_target_chase_duration;
+extern ConVar autoplayer_min_strafe_press_time;
+extern ConVar autoplayer_max_strafe_press_time;
+extern ConVar autoplayer_use_cover_system;
+extern ConVar autoplayer_ignore_downed_players;
+extern ConVar autoplayer_no_bot_combat_length;
+extern ConVar autoplayer_bot_on_bot_difficulty;
+
 namespace SkyhookBots
 {
+	struct WeaponCombatRange_t
+	{
+		float minDist;
+		float optimalDist;
+		float maxDist;
+		float projectileSpeed;
+		bool  semiAuto;
+		bool  prefersADS;
+		bool  overheatNoClip;
+	};
+
 	class CBotCombat
 	{
 	public:
@@ -23,16 +62,31 @@ namespace SkyhookBots
 
 		static CWeaponX* GetActiveWeapon(const CPlayer* pPlayer);
 		static CWeaponX* GetPrimaryWeapon(const CPlayer* pPlayer, int slotIndex);
-		static bool HasAnyLoadedWeapon(const CPlayer* pPlayer);
+		static const char* GetWeaponNameSafe(const CPlayer* pPlayer, const CWeaponX* pWeapon);
+		static bool IsFirearmWeapon(const CWeaponX* pWeapon, const CPlayer* pOwner = nullptr);
+		static bool HasAnyLoadedWeapon(const CPlayer* pPlayer, bool infiniteAmmo = false);
+		static WeaponCombatRange_t ClassifyWeapon(const char* weaponName);
 
-		// Scans for best enemy target; updates state.targetEdict, hasTargetLOS, lastKnownTargetPos
-		static CPlayer* UpdateTargetSelection(CPlayer* pBot, BotState_t& state, bool canScanThisTick, float curTime);
+		// Multi-target tracker with threat memory, attacker priority, and pacing rules
+		static CPlayer* UpdateTargetSelection(CPlayer* pBot, BotState_t& state, bool canScanThisTick, float curTime, bool arenaMode = false);
 
-		// Generates aim angles, combat strafing/crouching, firing/ADS/reload/weapon-swap inputs
+		// Computes effective hit/miss gate + 2D polar aim offset + Apex evasive maneuvers + trigger discipline
 		static void UpdateCombatInputs(CPlayer* pBot, CPlayer* pTarget, BotState_t& state,
 			const BotDifficultyProfile_t& diff, float curTime, float dt,
 			QAngle& outDesiredAngles, float& outForward, float& outSide, int& outButtons,
-			WeaponInventorySlot_t& outWeaponSlot);
+			WeaponInventorySlot_t& outWeaponSlot, bool infiniteAmmo = false);
+
+		// Suppressive fire against a target that recently ducked behind cover
+		static bool UpdateSuppressiveFire(CPlayer* pBot, CPlayer* pTarget, BotState_t& state,
+			const BotDifficultyProfile_t& diff, float curTime, float dt,
+			QAngle& outDesiredAngles, float& outForward, float& outSide, int& outButtons,
+			bool infiniteAmmo = false);
+
+		// Probes perpendicular cover points that break LOS from threatPos
+		static bool FindNearbyCoverPoint(const CPlayer* pBot, const Vector3D& threatPos, Vector3D& outCoverPos);
+
+		// Record damage from an attacker in the bot's target tracker
+		static void RecordDamageFrom(BotState_t& state, const CPlayer* pAttacker, float damage, float curTime);
 	};
 }
 

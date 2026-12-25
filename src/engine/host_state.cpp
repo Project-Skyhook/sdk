@@ -37,6 +37,7 @@
 #ifndef CLIENT_DLL
 #include "engine/server/server.h"
 #include "rtech/liveapi/liveapi.h"
+#include "vscript/vscript.h"
 #endif // !CLIENT_DLL
 #include "rtech/playlists/playlists.h"
 #ifndef DEDICATED
@@ -258,6 +259,37 @@ void CHostState::FrameUpdate(CHostState* pHostState, double flCurrentTime, float
 					adv.tickRate = static_cast<int>(std::lround(1.0f / g_pCommonHostState->interval_per_tick));
 
 				SteamPlatform::UpdateHostedLobby(adv);
+
+				// If we were elected as the lowest-ping listen host by Quick Match (or are a Party Leader
+				// launching a match), broadcast our live Steam SDR server listing to waiting players!
+				const uint64_t hostSteamId = SteamPlatform::GetSteamID();
+				if (hostSteamId != 0)
+				{
+					SteamPlatform::ServerListing_t readyListing;
+					const uint64_t hostedLid = SteamPlatform::GetHostedLobbyID();
+					readyListing.serverId = hostedLid != 0
+						? ("steam_lobby:" + std::to_string(hostedLid))
+						: ("steam_gs:" + std::to_string(hostSteamId));
+					readyListing.name = adv.name;
+					readyListing.description = adv.description;
+					readyListing.map = adv.map;
+					readyListing.playlist = adv.playlist;
+					readyListing.version = adv.version;
+					readyListing.transport = adv.transport;
+					readyListing.steamId = std::to_string(hostSteamId);
+					readyListing.address = adv.ip;
+					readyListing.port = adv.port;
+					readyListing.netKey = adv.netKey;
+					readyListing.checksum = adv.checksum;
+					readyListing.numPlayers = adv.numPlayers;
+					readyListing.maxPlayers = adv.maxPlayers;
+
+					const SteamPlatform::QuickMatchState_t qm = SteamPlatform::GetQuickMatchState();
+					if (qm.active && qm.weAreElectedHost)
+					{
+						SteamPlatform::NotifyQuickMatchHostReady(readyListing);
+					}
+				}
 			}
 			else if (SteamPlatform::GetHostedLobbyID() != 0)
 			{
@@ -440,6 +472,10 @@ void CHostState::FrameUpdate(CHostState* pHostState, double flCurrentTime, float
 			case HostStates_t::HS_GAME_SHUTDOWN:
 			{
 				Msg(eDLL_T::ENGINE, "%s: Shutdown host game\n", __FUNCTION__);
+#ifndef CLIENT_DLL
+				if (g_pServer && g_pServer->IsActive() && Script_GetScriptHandle(SQCONTEXT::SERVER))
+					Script_Execute("if (\"SkyhookPersistence_OnServerShutdown\" in getroottable()) SkyhookPersistence_OnServerShutdown()", SQCONTEXT::SERVER);
+#endif // !CLIENT_DLL
 				CHostState__State_GameShutDown(g_pHostState);
 				break;
 			}
@@ -490,6 +526,10 @@ void CHostState::Init(void)
 	{
 		if (m_iNextState == HostStates_t::HS_GAME_SHUTDOWN)
 		{
+#ifndef CLIENT_DLL
+			if (g_pServer && g_pServer->IsActive() && Script_GetScriptHandle(SQCONTEXT::SERVER))
+				Script_Execute("if (\"SkyhookPersistence_OnServerShutdown\" in getroottable()) SkyhookPersistence_OnServerShutdown()", SQCONTEXT::SERVER);
+#endif // !CLIENT_DLL
 			CHostState__State_GameShutDown(this);
 		}
 		else

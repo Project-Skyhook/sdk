@@ -168,7 +168,20 @@ private:
 	char m_OnNPCPickup[40];
 	char m_OnCacheInteraction[40];
 	char padding_or_data[8];
+
+	friend void VerifyCWeaponXOffsets();
 };
+
+inline void VerifyCWeaponXOffsets()
+{
+	static_assert(offsetof(CWeaponX, m_weaponOwner) == 0x11F0);
+	static_assert(offsetof(CWeaponX, m_lastPrimaryAttack) == 0x11F4);
+	static_assert(offsetof(CWeaponX, m_nextReadyTime) == 0x11F8);
+	static_assert(offsetof(CWeaponX, m_nextPrimaryAttackTime) == 0x11FC);
+	static_assert(offsetof(CWeaponX, m_ammoInClip) == 0x1224);
+	static_assert(offsetof(CWeaponX, m_ammoInStockpile) == 0x1228);
+	static_assert(offsetof(CWeaponX, m_bInReload) == 0x123A);
+}
 
 static_assert(sizeof(CWeaponX) == 0x2A80);
 
