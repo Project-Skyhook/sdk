@@ -258,6 +258,93 @@ void CHostState::FrameUpdate(CHostState* pHostState, double flCurrentTime, float
 		}
 	}
 #endif // DEDICATED
+#ifndef DEDICATED
+	// Periodic Steam Rich Presence update so friends see who is playing Skyhook
+	// and which server they are hosting or joined to.
+	{
+		static double s_flLastRichPresenceUpdate = 0.0;
+		if (IsSteamInitialized() && (flCurrentTime - s_flLastRichPresenceUpdate >= 2.0))
+		{
+			s_flLastRichPresenceUpdate = flCurrentTime;
+			SteamPlatform::RichPresenceState_t rp;
+
+			bool handledAsHost = false;
+#ifndef CLIENT_DLL
+			const bool isHostingMatch = g_pServer && g_pServer->IsActive()
+				&& g_pHostState && g_pHostState->m_levelName[0]
+				&& V_stricmp(g_pHostState->m_levelName, "mp_lobby") != 0;
+
+			if (isHostingMatch)
+			{
+				handledAsHost = true;
+				const int vis = pylon_host_visibility.GetInt();
+				rp.inServer = true;
+				rp.serverName = (hostname && hostname->GetString()[0]) ? hostname->GetString() : "Skyhook Match";
+				rp.map = g_pHostState->m_levelName;
+				rp.playlist = v_Playlists_GetCurrent() ? v_Playlists_GetCurrent() : "";
+
+				if (vis > 0)
+				{
+					const uint64_t lobbyId = SteamPlatform::GetHostedLobbyID();
+					const uint64_t mySteamId = SteamPlatform::GetSteamID();
+					rp.lobbyId = lobbyId;
+					rp.hostSteamId = mySteamId ? std::to_string(mySteamId) : std::string();
+					rp.serverId = lobbyId != 0
+						? ("steam_lobby:" + std::to_string(lobbyId))
+						: (mySteamId != 0 ? ("steam_gs:" + rp.hostSteamId) : std::string());
+					rp.transport = sv_steam_transport.GetBool() ? "steam" : "udp";
+					rp.address = hostip ? hostip->GetString() : "";
+					rp.port = hostport ? hostport->GetInt() : 37015;
+					rp.netKey = g_pNetKey ? g_pNetKey->GetBase64NetKey() : "";
+				}
+			}
+#endif // !CLIENT_DLL
+
+			if (!handledAsHost)
+			{
+				const bool inRemoteMatch = g_pClientState && g_pClientState->IsActive()
+					&& !g_pClientState->m_bInMpLobbyMenu
+					&& g_pClientState->m_szLevelBaseName[0]
+					&& V_stricmp(g_pClientState->m_szLevelBaseName, "mp_lobby") != 0;
+
+				if (inRemoteMatch)
+				{
+					rp.inServer = true;
+					NetGameServer_t joined;
+					if (g_ServerListManager.GetJoinedServerPresence(joined))
+					{
+						rp.serverId = joined.serverId;
+						rp.serverName = joined.name;
+						rp.hostSteamId = joined.steamId;
+						rp.address = joined.address;
+						rp.port = joined.port;
+						rp.netKey = joined.netKey;
+						rp.transport = joined.transport;
+						if (joined.serverId.rfind("steam_lobby:", 0) == 0)
+							rp.lobbyId = std::strtoull(joined.serverId.c_str() + 12, nullptr, 10);
+					}
+
+					rp.map = g_pClientState->m_szLevelBaseName;
+					const char* curPlaylist = v_Playlists_GetCurrent();
+					if (curPlaylist && curPlaylist[0])
+						rp.playlist = curPlaylist;
+					else if (!joined.playlist.empty())
+						rp.playlist = joined.playlist;
+
+					if (rp.serverName.empty())
+						rp.serverName = rp.map;
+				}
+				else
+				{
+					rp.inServer = false;
+					g_ServerListManager.ClearJoinedServerPresence();
+				}
+			}
+
+			SteamPlatform::UpdateClientRichPresence(rp);
+		}
+	}
+#endif // !DEDICATED
 #ifndef CLIENT_DLL
 	RCONServer()->RunFrame();
 #endif // !CLIENT_DLL

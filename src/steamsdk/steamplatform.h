@@ -75,6 +75,42 @@ namespace SteamPlatform
 		uint64_t sendFailures = 0;
 	};
 
+	struct FriendInfo_t
+	{
+		uint64_t steamId = 0;
+		std::string personaName;
+		int personaState = 0;      // EPersonaState (1=Online, 2=Busy, 3=Away, 4=Snooze, etc.)
+		bool inSkyhook = false;
+		bool inServer = false;     // true when playing on a match server (not mp_lobby)
+		bool canJoin = false;      // true when lobbyId, hostSteamId, or address:port is available
+		uint64_t lobbyId = 0;
+		std::string serverId;
+		std::string serverName;
+		std::string map;
+		std::string playlist;
+		std::string hostSteamId;
+		std::string address;
+		int port = 0;
+		std::string netKey;
+		std::string transport;     // "steam" or "udp"
+		std::string statusText;
+	};
+
+	struct RichPresenceState_t
+	{
+		bool inServer = false;
+		uint64_t lobbyId = 0;
+		std::string serverId;
+		std::string serverName;
+		std::string map;
+		std::string playlist;
+		std::string hostSteamId;
+		std::string address;
+		int port = 0;
+		std::string netKey;
+		std::string transport;
+	};
+
 	// Returns true if Steamworks support was compiled into this binary.
 	bool IsCompiledIn();
 
@@ -164,4 +200,10 @@ namespace SteamPlatform
 
 	bool SetRichPresence(const char* key, const char* value);
 	void ClearRichPresence();
+
+	// High-level Skyhook Rich Presence + Steam Friends discovery.
+	void UpdateClientRichPresence(const RichPresenceState_t& state);
+	void RequestFriendsRichPresence();
+	std::vector<FriendInfo_t> GetSkyhookFriends();
+	bool JoinLobbyById(uint64_t lobbyId);
 }

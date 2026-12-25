@@ -45,7 +45,57 @@ static std::string MapSteamLanguageToLocale(const std::string& steamLang)
 //-----------------------------------------------------------------------------
 void SetClientPersonaName(const char* const pszName)
 {
-	const char* pszSafeName = (pszName && pszName[0]) ? pszName : "unnamed";
+	char sanitized[ORIGIN_MAX_USERNAME_LENGTH];
+	size_t outLen = 0;
+
+	if (pszName && pszName[0])
+	{
+		const size_t maxBytes = sizeof(sanitized) - 1;
+		for (size_t i = 0; pszName[i] != '\0' && outLen < maxBytes; )
+		{
+			const unsigned char c = static_cast<unsigned char>(pszName[i]);
+			if (c < 0x20 || c == 0x7F)
+			{
+				++i;
+				continue;
+			}
+
+			size_t seqLen = 1;
+			if ((c & 0x80) == 0x00)      seqLen = 1;
+			else if ((c & 0xE0) == 0xC0) seqLen = 2;
+			else if ((c & 0xF0) == 0xE0) seqLen = 3;
+			else if ((c & 0xF8) == 0xF0) seqLen = 4;
+			else { ++i; continue; } // stray continuation or invalid lead byte
+
+			bool validSeq = true;
+			for (size_t k = 1; k < seqLen; ++k)
+			{
+				const unsigned char cont = static_cast<unsigned char>(pszName[i + k]);
+				if (cont == '\0' || (cont & 0xC0) != 0x80)
+				{
+					validSeq = false;
+					break;
+				}
+			}
+
+			if (!validSeq)
+			{
+				++i;
+				continue;
+			}
+
+			// Never slice a multi-byte UTF-8 sequence across the buffer limit.
+			if (outLen + seqLen > maxBytes)
+				break;
+
+			memcpy(sanitized + outLen, pszName + i, seqLen);
+			outLen += seqLen;
+			i += seqLen;
+		}
+	}
+
+	sanitized[outLen] = '\0';
+	const char* pszSafeName = (outLen > 0) ? sanitized : "unnamed";
 
 	if (g_originState)
 	{

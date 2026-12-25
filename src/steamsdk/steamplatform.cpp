@@ -809,6 +809,49 @@ namespace SteamPlatform
 			s_BrowserQuery.internetDone = true;
 			s_BrowserQuery.lanDone = true;
 
+			// 0. Include Friends-Only Steam Lobbies (RequestLobbyList only returns Public lobbies)
+			if (ISteamFriends* pFriends = SteamFriends(); pFriends && SteamMatchmaking())
+			{
+				const uint32 myAppId = GetAppID();
+				const int friendCount = pFriends->GetFriendCount(k_EFriendFlagImmediate);
+				for (int i = 0; i < friendCount; ++i)
+				{
+					const CSteamID friendId = pFriends->GetFriendByIndex(i, k_EFriendFlagImmediate);
+					if (!friendId.IsValid())
+						continue;
+
+					FriendGameInfo_t gameInfo{};
+					if (!pFriends->GetFriendGamePlayed(friendId, &gameInfo))
+						continue;
+
+					if (myAppId != 0 && gameInfo.m_gameID.AppID() != myAppId)
+						continue;
+
+					pFriends->RequestFriendRichPresence(friendId);
+
+					if (gameInfo.m_steamIDLobby.IsValid())
+					{
+						ServerListing_t listing;
+						if (ReadLobbyListing(gameInfo.m_steamIDLobby, listing))
+						{
+							if (s_BrowserQuery.sdkVersion.empty() || listing.version.empty() ||
+								listing.version == s_BrowserQuery.sdkVersion)
+							{
+								const std::string key = "lobby:" + std::to_string(gameInfo.m_steamIDLobby.ConvertToUint64());
+								if (s_BrowserQuery.seenKeys.insert(key).second)
+								{
+									s_BrowserQuery.results.push_back(std::move(listing));
+								}
+							}
+						}
+						else
+						{
+							SteamMatchmaking()->RequestLobbyData(gameInfo.m_steamIDLobby);
+						}
+					}
+				}
+			}
+
 			// 1. Query Steam Lobbies (Listen Servers)
 			if (ISteamMatchmaking* pMM = SteamMatchmaking(); pMM && s_pCallbackHandler)
 			{
@@ -912,6 +955,12 @@ namespace SteamPlatform
 			pNetUtils->InitRelayNetworkAccess();
 		}
 
+		// Advertise Skyhook presence immediately and warm friends' Rich Presence cache.
+		RichPresenceState_t initialRp;
+		initialRp.inServer = false;
+		UpdateClientRichPresence(initialRp);
+		RequestFriendsRichPresence();
+
 		return true;
 #endif
 	}
@@ -926,6 +975,7 @@ namespace SteamPlatform
 			return;
 
 		LeaveHostedLobby();
+		ClearRichPresence();
 
 		{
 			std::lock_guard<std::mutex> lock(s_BrowserQuery.mutex);
@@ -1788,13 +1838,259 @@ namespace SteamPlatform
 #endif
 	}
 
+	namespace
+	{
+		std::unordered_map<std::string, std::string> s_CachedRichPresence;
+		std::mutex s_RichPresenceMutex;
+	}
+
 	void ClearRichPresence()
+	{
+#ifdef USE_STEAMWORKS
+		{
+			std::lock_guard<std::mutex> lock(s_RichPresenceMutex);
+			s_CachedRichPresence.clear();
+		}
+		if (!IsInitialized() || !SteamFriends())
+			return;
+
+		SteamFriends()->ClearRichPresence();
+#endif
+	}
+
+	void UpdateClientRichPresence(const RichPresenceState_t& state)
+	{
+#ifndef USE_STEAMWORKS
+		(void)state;
+#else
+		if (!IsInitialized() || !SteamFriends())
+			return;
+
+		std::lock_guard<std::mutex> lock(s_RichPresenceMutex);
+
+		auto setRpIfChanged = [](const char* key, const std::string& val)
+		{
+			auto it = s_CachedRichPresence.find(key);
+			if (it != s_CachedRichPresence.end() && it->second == val)
+				return;
+			SteamFriends()->SetRichPresence(key, val.empty() ? nullptr : val.c_str());
+			s_CachedRichPresence[key] = val;
+		};
+
+		setRpIfChanged("skyhook", "1");
+
+		if (state.inServer)
+		{
+			std::string status = "Playing Skyhook";
+			if (!state.playlist.empty() && !state.map.empty())
+				status = "Playing " + state.playlist + " on " + state.map;
+			else if (!state.map.empty())
+				status = "Playing on " + state.map;
+			else if (!state.serverName.empty())
+				status = "In " + state.serverName;
+
+			setRpIfChanged("status", status);
+			setRpIfChanged("sh_in_server", "1");
+			setRpIfChanged("sh_server_id", state.serverId);
+			setRpIfChanged("sh_server_name", state.serverName);
+			setRpIfChanged("sh_map", state.map);
+			setRpIfChanged("sh_playlist", state.playlist);
+			setRpIfChanged("sh_host_steamid", state.hostSteamId);
+			setRpIfChanged("sh_address", state.address);
+			setRpIfChanged("sh_port", state.port > 0 ? std::to_string(state.port) : std::string());
+			setRpIfChanged("sh_netkey", state.netKey);
+			setRpIfChanged("sh_transport", state.transport);
+			setRpIfChanged("sh_lobby_id", state.lobbyId != 0 ? std::to_string(state.lobbyId) : std::string());
+		}
+		else
+		{
+			setRpIfChanged("status", "In Lobby");
+			setRpIfChanged("sh_in_server", "0");
+			setRpIfChanged("sh_server_id", "");
+			setRpIfChanged("sh_server_name", "");
+			setRpIfChanged("sh_map", "");
+			setRpIfChanged("sh_playlist", "");
+			setRpIfChanged("sh_host_steamid", "");
+			setRpIfChanged("sh_address", "");
+			setRpIfChanged("sh_port", "");
+			setRpIfChanged("sh_netkey", "");
+			setRpIfChanged("sh_transport", "");
+			setRpIfChanged("sh_lobby_id", "");
+		}
+#endif
+	}
+
+	void RequestFriendsRichPresence()
 	{
 #ifdef USE_STEAMWORKS
 		if (!IsInitialized() || !SteamFriends())
 			return;
 
-		SteamFriends()->ClearRichPresence();
+		ISteamFriends* pFriends = SteamFriends();
+		ISteamMatchmaking* pMM = SteamMatchmaking();
+		const uint32 myAppId = GetAppID();
+		const int count = pFriends->GetFriendCount(k_EFriendFlagImmediate);
+
+		for (int i = 0; i < count; ++i)
+		{
+			const CSteamID friendId = pFriends->GetFriendByIndex(i, k_EFriendFlagImmediate);
+			if (!friendId.IsValid())
+				continue;
+
+			FriendGameInfo_t gameInfo{};
+			if (!pFriends->GetFriendGamePlayed(friendId, &gameInfo))
+				continue;
+
+			if (myAppId != 0 && gameInfo.m_gameID.AppID() != myAppId)
+				continue;
+
+			pFriends->RequestFriendRichPresence(friendId);
+			if (pMM && gameInfo.m_steamIDLobby.IsValid())
+			{
+				pMM->RequestLobbyData(gameInfo.m_steamIDLobby);
+			}
+		}
+#endif
+	}
+
+	std::vector<FriendInfo_t> GetSkyhookFriends()
+	{
+		std::vector<FriendInfo_t> out;
+#ifdef USE_STEAMWORKS
+		if (!IsInitialized() || !SteamFriends())
+			return out;
+
+		ISteamFriends* pFriends = SteamFriends();
+		const uint32 myAppId = GetAppID();
+		const int count = pFriends->GetFriendCount(k_EFriendFlagImmediate);
+
+		auto getRp = [pFriends](CSteamID id, const char* key) -> std::string
+		{
+			const char* v = pFriends->GetFriendRichPresence(id, key);
+			return (v && v[0]) ? std::string(v) : std::string();
+		};
+
+		for (int i = 0; i < count; ++i)
+		{
+			const CSteamID friendId = pFriends->GetFriendByIndex(i, k_EFriendFlagImmediate);
+			if (!friendId.IsValid())
+				continue;
+
+			FriendGameInfo_t gameInfo{};
+			if (!pFriends->GetFriendGamePlayed(friendId, &gameInfo))
+				continue;
+
+			if (myAppId != 0 && gameInfo.m_gameID.AppID() != myAppId)
+				continue;
+
+			const std::string rpSkyhook = getRp(friendId, "skyhook");
+			ServerListing_t lobbyListing;
+			const bool hasSkyhookLobby = gameInfo.m_steamIDLobby.IsValid() &&
+				ReadLobbyListing(gameInfo.m_steamIDLobby, lobbyListing);
+
+			// Only include friends confirmed running Skyhook (via Rich Presence or a Skyhook lobby).
+			if (rpSkyhook != "1" && !hasSkyhookLobby)
+				continue;
+
+			FriendInfo_t info;
+			info.steamId = friendId.ConvertToUint64();
+			const char* pName = pFriends->GetFriendPersonaName(friendId);
+			info.personaName = (pName && pName[0]) ? std::string(pName) : std::to_string(info.steamId);
+			info.personaState = static_cast<int>(pFriends->GetFriendPersonaState(friendId));
+			info.inSkyhook = true;
+
+			if (gameInfo.m_steamIDLobby.IsValid())
+				info.lobbyId = gameInfo.m_steamIDLobby.ConvertToUint64();
+
+			info.inServer = (getRp(friendId, "sh_in_server") == "1");
+			info.serverId = getRp(friendId, "sh_server_id");
+			info.serverName = getRp(friendId, "sh_server_name");
+			info.map = getRp(friendId, "sh_map");
+			info.playlist = getRp(friendId, "sh_playlist");
+			info.hostSteamId = getRp(friendId, "sh_host_steamid");
+			info.address = getRp(friendId, "sh_address");
+			const std::string portStr = getRp(friendId, "sh_port");
+			info.port = portStr.empty() ? 0 : std::atoi(portStr.c_str());
+			info.netKey = getRp(friendId, "sh_netkey");
+			info.transport = getRp(friendId, "sh_transport");
+
+			const std::string rpLobby = getRp(friendId, "sh_lobby_id");
+			if (info.lobbyId == 0 && !rpLobby.empty())
+				info.lobbyId = std::strtoull(rpLobby.c_str(), nullptr, 10);
+
+			// Enrich from Steam Lobby metadata if available (works immediately for Friends-only lobbies).
+			if (hasSkyhookLobby)
+			{
+				info.inServer = true;
+				if (info.serverId.empty()) info.serverId = lobbyListing.serverId;
+				if (info.serverName.empty()) info.serverName = lobbyListing.name;
+				if (info.map.empty()) info.map = lobbyListing.map;
+				if (info.playlist.empty()) info.playlist = lobbyListing.playlist;
+				if (info.hostSteamId.empty()) info.hostSteamId = lobbyListing.steamId;
+				if (info.address.empty()) info.address = lobbyListing.address;
+				if (info.port == 0) info.port = lobbyListing.port;
+				if (info.netKey.empty()) info.netKey = lobbyListing.netKey;
+				if (info.transport.empty()) info.transport = lobbyListing.transport;
+			}
+
+			if (info.transport.empty() && !info.hostSteamId.empty())
+				info.transport = "steam";
+
+			info.canJoin = info.inServer && (info.lobbyId != 0 || !info.hostSteamId.empty() || (!info.address.empty() && info.port > 0));
+
+			if (info.inServer)
+			{
+				if (!info.playlist.empty() && !info.map.empty())
+					info.statusText = info.playlist + " · " + info.map;
+				else if (!info.map.empty())
+					info.statusText = info.map;
+				else if (!info.serverName.empty())
+					info.statusText = info.serverName;
+				else
+					info.statusText = "In Match";
+			}
+			else
+			{
+				const std::string rpStatus = getRp(friendId, "status");
+				info.statusText = rpStatus.empty() ? "In Lobby" : rpStatus;
+			}
+
+			out.push_back(std::move(info));
+		}
+
+		std::sort(out.begin(), out.end(), [](const FriendInfo_t& a, const FriendInfo_t& b)
+		{
+			const int rankA = a.inServer ? (a.canJoin ? 0 : 1) : 2;
+			const int rankB = b.inServer ? (b.canJoin ? 0 : 1) : 2;
+			if (rankA != rankB)
+				return rankA < rankB;
+			return _stricmp(a.personaName.c_str(), b.personaName.c_str()) < 0;
+		});
+#endif
+		return out;
+	}
+
+	bool JoinLobbyById(uint64_t lobbyId)
+	{
+#ifndef USE_STEAMWORKS
+		(void)lobbyId;
+		return false;
+#else
+		if (!IsInitialized() || !SteamMatchmaking() || lobbyId == 0)
+			return false;
+
+		const CSteamID sid(lobbyId);
+		ServerListing_t listing;
+		if (ReadLobbyListing(sid, listing))
+		{
+			if (s_Callbacks.onLobbyJoinRequested)
+				s_Callbacks.onLobbyJoinRequested(listing);
+			return true;
+		}
+
+		s_PendingJoinLobbyId = lobbyId;
+		SteamMatchmaking()->RequestLobbyData(sid);
+		return true;
 #endif
 	}
 }
