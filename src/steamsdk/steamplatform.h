@@ -35,7 +35,10 @@ namespace SteamPlatform
 		uint32_t checksum = 0;
 		int numPlayers = 0;
 		int maxPlayers = 0;
-		int ping = 0;
+		int ping = -1;
+		std::string pingLocation;
+		std::string region;
+		int tickRate = 0;
 		bool hidden = false;
 		bool isDedicated = false;
 	};
@@ -55,6 +58,9 @@ namespace SteamPlatform
 		int numPlayers = 0;
 		int maxPlayers = 60;
 		int visibility = 2;      // 0 = Offline, 1 = Hidden/Friends, 2 = Public
+		std::string pingLocation;
+		std::string region;
+		int tickRate = 0;
 	};
 
 	struct Callbacks_t
@@ -185,6 +191,11 @@ namespace SteamPlatform
 	// Human-readable Steam Datagram Relay availability status.
 	std::string GetRelayNetworkStatusString(bool useGameServer);
 	TransportStats_t GetTransportStats();
+
+	// Steam SDR ping location, auto-detected region tag, and zero-packet RTT estimation.
+	std::string GetLocalPingLocationString();
+	std::string GetLocalRegionTag();
+	int EstimatePingFromLocationString(const std::string& remotePingLocation);
 
 	// Virtual IPv6 address encoding/decoding helpers.
 	void EncodeSteamVirtualIPv6(uint64_t steamId, uint8_t outAddr16[16]);

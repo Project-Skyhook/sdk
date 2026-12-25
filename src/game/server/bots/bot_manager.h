@@ -1,0 +1,79 @@
+//=============================================================================//
+//
+// Purpose: Skyhook Bot Manager — Utility AI brain, lifecycle, autofill, & API
+//
+//=============================================================================//
+#ifndef SKYHOOK_BOT_MANAGER_H
+#define SKYHOOK_BOT_MANAGER_H
+#pragma once
+
+#include "bot_defs.h"
+#include "bot_navigator.h"
+
+class CPlayer;
+
+extern ConVar bot_ai_enable;
+extern ConVar bot_difficulty;
+extern ConVar bot_autofill;
+extern ConVar bot_backfill_kick;
+extern ConVar bot_name_prefix;
+extern ConVar bot_allow_combat;
+extern ConVar bot_debug_draw;
+
+namespace SkyhookBots
+{
+	class CBotManager
+	{
+	public:
+		CBotManager();
+
+		// Server lifecycle hooks
+		void OnLevelInit();
+		void OnServerFrame();
+
+		// Per-tick CUserCmd synthesis for a single bot (called from Physics_RunBotSimulation)
+		void RunBotCommand(CPlayer* pPlayer);
+
+		// Spawning & backfill management
+		int  SpawnBots(int count, int forcedTeam, bool fromConsoleThread);
+		void KickAllBots();
+		bool KickOneBotForHuman();
+
+		// Squirrel bridge API
+		int  GetBotGoal(const CPlayer* pPlayer) const;
+		void SetScriptOrder(const CPlayer* pPlayer, BotGoalType_e goalType, const Vector3D& targetPos,
+			float durationSec, int extraButtons, bool hasLookTarget = false, const Vector3D& lookTarget = Vector3D(0, 0, 0));
+		void ClearScriptOrder(const CPlayer* pPlayer);
+		void NotifyDamaged(const CPlayer* pBot, const CPlayer* pAttacker, float damage);
+		void PressButton(const CPlayer* pPlayer, int buttonMask, float durationSec);
+		void SelectWeaponSlot(const CPlayer* pPlayer, WeaponInventorySlot_t slot, float durationSec = 0.25f);
+		void SetRingState(const Vector3D& center, float currentRadius, const Vector3D& nextCenter, float nextRadius, bool closing);
+
+	private:
+		BotState_t* GetOrCreateState(const CPlayer* pPlayer, float curTime);
+		const BotState_t* GetState(const CPlayer* pPlayer) const;
+
+		BotGoalType_e EvaluateUtilityGoal(CPlayer* pBot, BotState_t& state, CPlayer* pTarget,
+			float curTime, Vector3D& outGoalPos, bool& outHasGoalPos);
+
+		void DrawDebugOverlay(CPlayer* pBot, const BotState_t& state, CPlayer* pTarget) const;
+		int  PickNextBotTeam() const;
+		void GenerateBotName(char* outBuf, size_t bufSize);
+
+	private:
+		CBotNavigator m_navigator;
+		BotState_t    m_states[kMaxBotSlots];
+		BotRingState_t m_ring;
+
+		int   m_thinkCursor;
+		int   m_thinkBudgetRemaining;
+		int   m_lastTickCount;
+		int   m_nameCursor;
+		float m_nextAutofillTime;
+		float m_levelStartTime;
+	};
+}
+
+extern SkyhookBots::CBotManager g_BotManager;
+
+#endif // SKYHOOK_BOT_MANAGER_H

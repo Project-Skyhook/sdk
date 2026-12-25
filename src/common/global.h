@@ -94,6 +94,10 @@ extern ConVar* sv_clockcorrection_msecs;
 
 extern ConVar* sv_updaterate_sp;
 extern ConVar* sv_updaterate_mp;
+extern ConVar* sv_minupdaterate;
+extern ConVar* sv_maxupdaterate;
+extern ConVar* sv_usercmd_max_queued;
+extern ConVar* sv_maxUserCmdsPerPlayerPerFrame;
 
 extern ConVar* sv_showhitboxes;
 extern ConVar* sv_stats;
@@ -124,6 +128,9 @@ extern ConVar* bhit_enable;
 //-------------------------------------------------------------------------
 // CLIENT                                                                 |
 #ifndef DEDICATED
+extern ConVar* cl_updaterate_mp;
+extern ConVar* cl_cmdrate;
+
 extern ConVar* cl_threaded_bone_setup;
 extern ConVar* cl_failremoteconnections;
 

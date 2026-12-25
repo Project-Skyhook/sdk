@@ -81,26 +81,50 @@ private:
     struct ConAutoCompleteSuggest_s
     {
         ConAutoCompleteSuggest_s(const string& inText, const int inFlags)
+            : text(inText)
+            , name(inText)
+            , flags(inFlags)
+            , isCommand(inFlags == COMMAND_COMPLETION_MARKER)
+            , isPrefixMatch(true)
         {
-            text = inText;
-            flags = inFlags;
         }
         ConAutoCompleteSuggest_s(const char* inText, const size_t len, const int inFlags)
+            : text(inText, len)
+            , name(inText, len)
+            , flags(inFlags)
+            , isCommand(inFlags == COMMAND_COMPLETION_MARKER)
+            , isPrefixMatch(true)
         {
-            text.assign(inText, len);
-            flags = inFlags;
+        }
+        ConAutoCompleteSuggest_s(const string& inText, const string& inName, const string& inValue,
+            const string& inHelp, const int inFlags, const bool inIsCommand, const bool inIsPrefixMatch)
+            : text(inText)
+            , name(inName)
+            , value(inValue)
+            , help(inHelp)
+            , flags(inFlags)
+            , isCommand(inIsCommand)
+            , isPrefixMatch(inIsPrefixMatch)
+        {
         }
         bool operator==(const string& a) const
         {
-            return text.compare(a) == 0;
+            return name.compare(a) == 0;
         }
         bool operator<(const ConAutoCompleteSuggest_s& a) const
         {
-            return text < a.text;
+            if (isPrefixMatch != a.isPrefixMatch)
+                return isPrefixMatch > a.isPrefixMatch;
+            return name < a.name;
         }
 
         string text;
+        string name;
+        string value;
+        string help;
         int flags;
+        bool isCommand;
+        bool isPrefixMatch;
     };
 
 private:

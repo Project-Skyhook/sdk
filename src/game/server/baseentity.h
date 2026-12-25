@@ -132,6 +132,12 @@ public:
 	inline const EHANDLE& GetOwnerEntityHandle(void) const { return m_hOwnerEntity; }
 
 	inline int		GetFlags(void) const { return m_fFlags; }
+	inline int		GetHealth(void) const { return m_iHealth; }
+	inline int		GetMaxHealth(void) const { return m_iMaxHealth; }
+	inline int		GetShieldHealth(void) const { return m_shieldHealth; }
+	inline int		GetShieldHealthMax(void) const { return m_shieldHealthMax; }
+	inline int		GetTeamNumber(void) const { return m_iTeamNum; }
+	inline bool		IsAlive(void) const { return m_lifeState == 0 && m_iHealth > 0; }
 
 	const HSCRIPT GetScriptInstance();
 

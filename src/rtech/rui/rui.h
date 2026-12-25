@@ -74,10 +74,10 @@ struct RuiFuncs_s
 	void (*SetNoRender)(RuiInstance_s* const rui);
 	void (*SetNoRenderAndAssert)(RuiInstance_s* const rui, const char* const errorMsg);
 
-	float (*GetTransformSize)(RuiInstance_s* const rui);
-	void (*GetTextSize)(RuiInstance_s* const rui);
+	__m128* (*GetTransformSize)(RuiInstance_s* const rui);
+	__m128 (*GetTextSize)(RuiInstance_s* const rui, const int renderJobByteOffset);
 
-	void* unk1;
+	__m128 (*ComputeBounds)(RuiInstance_s* const rui, const int startIdx, const int endIdx, const int shiftStartIdx);
 
 	void (*ExecuteTransform)(RuiInstance_s* const rui, const int index);
 	void (*ExecuteTransformAndResize)(RuiInstance_s* const rui, const int index);
@@ -88,32 +88,49 @@ struct RuiFuncs_s
 	const char* (*ToUpper)(RuiInstance_s* const rui, char* const text);
 	const char* (*FormatNumber)(RuiInstance_s* const rui, const char* fmt, const float number);
 
-	void* unk2;
-	void* unk3;
-	void* unk4;
-	void* unk5;
-	void* unk6;
-	void* unk7;
+	__m128 (*SrgbToLinear)(const __m128* const srgb);
+	float (*SinTurns)(const float turns);
+	float (*RandFloat)(RuiInstance_s* const rui);
+	__m128 (*ProjectWorldToScreen)(RuiInstance_s* const rui, const void* const mat4x3, const __m128* const worldPos);
+	__m128 (*GetOverscanOffset)(RuiInstance_s* const rui);
+	__m128 (*GetNestedRuiElementSize)(RuiInstance_s* const rui, const int renderJobByteOffset);
 
 	// Returns -1 on failure.
 	u32 (*FindAsset)(RuiInstance_s* const rui, const char* const assetName);
 
-	void* unk8;
-	void* unk9;
-	void* unk10;
-	void* unk11;
-	void* unk12;
-	void* unk13;
+	const char* (*GetIconGlyph)(RuiInstance_s* const rui, const u32 codepoint);
+	float (*SampleTrackFloat)(RuiInstance_s* const rui, const int trackIndex, const float t);
+	__m128 (*SampleTrackFloat2)(RuiInstance_s* const rui, const int trackIndex, const float t);
+	__m128 (*SampleTrackFloat3)(RuiInstance_s* const rui, const int trackIndex, const float t);
+	__m128 (*SampleTrackFloat4)(RuiInstance_s* const rui, const int trackIndex, const float t);
+	__m128 (*GetNestedRuiSize)(RuiInstance_s* const rui, const u32 nestedHandle);
 
-	u32(*StringToHash)(RuiInstance_s* const rui, const char* const assetName);
-	void* (*GetActiveColorBlindPaletteColor)(RuiInstance_s* const rui, const int a2, const int a3);
+	u32 (*StringToHash)(const char* const str);
+	__m128 (*GetActiveColorBlindPaletteColor)(RuiInstance_s* const rui, const int a2, const int a3);
 	
-	void* unk14;
+	float (*GetUIScale)(RuiInstance_s* const rui);
 };
 
 struct RuiGlobalState_s
 {
-
+	float localFromWorld[12];       // +0x00
+	float camOrgLocal[3];           // +0x30
+	float localPlayerPos[3];        // +0x3C
+	float screenWidth;              // +0x48
+	float screenHeight;             // +0x4C
+	float viewProjMtx[16];          // +0x50
+	u64 wallTime;                   // +0x90
+	float gameTime;                 // +0x98
+	float uiTime;                   // +0x9C
+	u8 unk_A0[0x0C];                // +0xA0
+	i32 playerStateFlags_AC;        // +0xAC
+	u8 unk_B0[0x0C];                // +0xB0
+	float globalAdsFrac;            // +0xBC
+	u8 unk_C0[0x08];                // +0xC0
+	float friendlyTeamColor[3];     // +0xC8
+	float enemyTeamColor[3];        // +0xD4
+	float partyTeamColor[3];        // +0xE0
+	float announcementChangeTime;   // +0xEC
 };
 
 struct RuiHeader_s

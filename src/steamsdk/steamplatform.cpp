@@ -157,6 +157,18 @@ namespace SteamPlatform
 			}
 		}
 
+		static void ConfigureHighTickNetworking(ISteamNetworkingUtils* pNetUtils)
+		{
+			if (!pNetUtils)
+				return;
+
+			// Raise Valve SDR default 256 KB/s cap so 60-120 Hz snapshots never choke over relay.
+			pNetUtils->SetGlobalConfigValueInt32(k_ESteamNetworkingConfig_SendRateMin, 256 * 1024);
+			pNetUtils->SetGlobalConfigValueInt32(k_ESteamNetworkingConfig_SendRateMax, 2 * 1024 * 1024);
+			pNetUtils->SetGlobalConfigValueInt32(k_ESteamNetworkingConfig_SendBufferSize, 2 * 1024 * 1024);
+			pNetUtils->SetGlobalConfigValueInt32(k_ESteamNetworkingConfig_RecvBufferSize, 2 * 1024 * 1024);
+		}
+
 		static void LogClientTransport(const std::string& msg)
 		{
 			if (s_Callbacks.onTransportLog)
@@ -173,9 +185,42 @@ namespace SteamPlatform
 			}
 		}
 
+		static std::string PopCodeToRegionTag(const std::string& pop)
+		{
+			if (pop.empty()) return std::string();
+			// North America
+			if (pop == "iad" || pop == "ewr" || pop == "jfk" || pop == "atl" || pop == "mia" || pop == "bos" || pop == "yyz") return "NA-EAST";
+			if (pop == "ord" || pop == "dfw" || pop == "iah" || pop == "den" || pop == "slc") return "NA-CENT";
+			if (pop == "sea" || pop == "lax" || pop == "sjc" || pop == "phx" || pop == "yvr") return "NA-WEST";
+			// Europe
+			if (pop == "lhr" || pop == "ams" || pop == "par" || pop == "cdg" || pop == "mad" || pop == "dub") return "EU-WEST";
+			if (pop == "fra" || pop == "vie" || pop == "waw" || pop == "lux" || pop == "prg" || pop == "zrh") return "EU-CENT";
+			if (pop == "sto" || pop == "hel" || pop == "osl" || pop == "cph") return "EU-NORTH";
+			// Asia / Oceania / South America / Middle East / Africa
+			if (pop == "tyo" || pop == "seo" || pop == "icn" || pop == "hkg" || pop == "tpe" || pop == "sgp") return "AP-EAST";
+			if (pop == "bom" || pop == "maa" || pop == "del" || pop == "dxb") return "AP-SOUTH";
+			if (pop == "syd" || pop == "mel" || pop == "akl") return "OCE";
+			if (pop == "gru" || pop == "scl" || pop == "lim" || pop == "eze" || pop == "bog") return "SA-EAST";
+			if (pop == "jnb" || pop == "cpt") return "AF-SOUTH";
+			std::string up = pop;
+			for (char& c : up) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+			return up;
+		}
+
+		static std::string RegionFromPingLocationString(const std::string& pingLoc)
+		{
+			// Valve ping location string format begins with closest POP, e.g. "iad=12+1,ord=28+2/..."
+			if (pingLoc.empty()) return std::string();
+			size_t eq = pingLoc.find('=');
+			if (eq == std::string::npos || eq < 2 || eq > 4) return std::string();
+			std::string pop = pingLoc.substr(0, eq);
+			for (char& c : pop) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+			return PopCodeToRegionTag(pop);
+		}
+
 		static std::string BuildGameTags(const HostAdvertise_t& info)
 		{
-			// Format: skyhook,v:<ver>,p:<playlist>,c:<checksum>,t:<transport>,k:<netKey>
+			// Format: skyhook,v:<ver>,p:<playlist>,c:<checksum>,t:<transport>,r:<region>,h:<tick>,k:<netKey>
 			// Fits well within Steam's 128-byte k_cbMaxGameServerTags limit.
 			std::string tags = "skyhook";
 			if (!info.version.empty())
@@ -184,6 +229,10 @@ namespace SteamPlatform
 				tags += ",p:" + info.playlist;
 			tags += ",c:" + std::to_string(info.checksum);
 			tags += ",t:" + (info.transport.empty() ? std::string("steam") : info.transport);
+			if (!info.region.empty())
+				tags += ",r:" + info.region;
+			if (info.tickRate > 0)
+				tags += ",h:" + std::to_string(info.tickRate);
 			if (!info.netKey.empty())
 				tags += ",k:" + info.netKey;
 
@@ -220,6 +269,8 @@ namespace SteamPlatform
 					case 'p': out.playlist = val; break;
 					case 'c': out.checksum = static_cast<uint32_t>(std::strtoul(val.c_str(), nullptr, 10)); break;
 					case 't': out.transport = val; break;
+					case 'r': out.region = val; break;
+					case 'h': out.tickRate = std::atoi(val.c_str()); break;
 					case 'k': out.netKey = val; break;
 					default: break;
 					}
@@ -265,6 +316,12 @@ namespace SteamPlatform
 			out.checksum = static_cast<uint32_t>(std::strtoul(getKey("checksum").c_str(), nullptr, 10));
 			out.numPlayers = std::atoi(getKey("players").c_str());
 			out.maxPlayers = std::atoi(getKey("maxPlayers").c_str());
+			out.pingLocation = getKey("pingLoc");
+			out.region = getKey("region");
+			if (out.region.empty() && !out.pingLocation.empty())
+				out.region = RegionFromPingLocationString(out.pingLocation);
+			out.tickRate = std::atoi(getKey("tickRate").c_str());
+			out.ping = EstimatePingFromLocationString(out.pingLocation);
 			out.hidden = (getKey("hidden") == "1");
 			out.isDedicated = false;
 
@@ -313,6 +370,14 @@ namespace SteamPlatform
 			setIfChanged("ip", info.ip);
 			setIfChanged("port", std::to_string(info.port));
 			setIfChanged("hidden", info.visibility == 1 ? "1" : "0");
+			const std::string pingLoc = info.pingLocation.empty() ? GetLocalPingLocationString() : info.pingLocation;
+			const std::string region = info.region.empty() ? (!pingLoc.empty() ? RegionFromPingLocationString(pingLoc) : GetLocalRegionTag()) : info.region;
+			if (!pingLoc.empty())
+				setIfChanged("pingLoc", pingLoc);
+			if (!region.empty())
+				setIfChanged("region", region);
+			if (info.tickRate > 0)
+				setIfChanged("tickRate", std::to_string(info.tickRate));
 
 			if (info.visibility != s_LastLobbyVisibility)
 			{
@@ -952,6 +1017,7 @@ namespace SteamPlatform
 		// connections establish immediately with zero port forwarding.
 		if (ISteamNetworkingUtils* pNetUtils = SteamNetworkingUtils())
 		{
+			ConfigureHighTickNetworking(pNetUtils);
 			pNetUtils->InitRelayNetworkAccess();
 		}
 
@@ -1106,6 +1172,7 @@ namespace SteamPlatform
 
 		if (ISteamNetworkingUtils* pNetUtils = SteamNetworkingUtils())
 		{
+			ConfigureHighTickNetworking(pNetUtils);
 			pNetUtils->InitRelayNetworkAccess();
 		}
 
@@ -1290,6 +1357,12 @@ namespace SteamPlatform
 			pGS->SetKeyValue("skyhook_ver", info.version.c_str());
 			pGS->SetKeyValue("skyhook_playlist", info.playlist.c_str());
 			pGS->SetKeyValue("skyhook_transport", info.transport.c_str());
+			if (!info.region.empty())
+				pGS->SetKeyValue("skyhook_region", info.region.c_str());
+			if (info.tickRate > 0)
+				pGS->SetKeyValue("skyhook_tickrate", std::to_string(info.tickRate).c_str());
+			if (!info.pingLocation.empty())
+				pGS->SetKeyValue("skyhook_pingloc", info.pingLocation.c_str());
 			s_LastGsTags = tags;
 		}
 
@@ -1610,6 +1683,58 @@ namespace SteamPlatform
 		stats.bytesReceived = s_uBytesReceived.load(std::memory_order_relaxed);
 		stats.sendFailures = s_uSendFailures.load(std::memory_order_relaxed);
 		return stats;
+	}
+
+	std::string GetLocalPingLocationString()
+	{
+#ifndef USE_STEAMWORKS
+		return std::string();
+#else
+		if (!s_bInitialized.load(std::memory_order_acquire) && !s_bGameServerInit.load(std::memory_order_acquire))
+			return std::string();
+
+		ISteamNetworkingUtils* pNetUtils = SteamNetworkingUtils();
+		if (!pNetUtils)
+			return std::string();
+
+		SteamNetworkPingLocation_t loc{};
+		if (pNetUtils->GetLocalPingLocation(loc) < 0.0f)
+			return std::string();
+
+		char buf[k_cchMaxSteamNetworkingPingLocationString]{};
+		pNetUtils->ConvertPingLocationToString(loc, buf, sizeof(buf));
+		return std::string(buf);
+#endif
+	}
+
+	std::string GetLocalRegionTag()
+	{
+		const std::string locStr = GetLocalPingLocationString();
+		return RegionFromPingLocationString(locStr);
+	}
+
+	int EstimatePingFromLocationString(const std::string& remotePingLocation)
+	{
+#ifndef USE_STEAMWORKS
+		(void)remotePingLocation;
+		return -1;
+#else
+		if (remotePingLocation.empty())
+			return -1;
+		if (!s_bInitialized.load(std::memory_order_acquire) && !s_bGameServerInit.load(std::memory_order_acquire))
+			return -1;
+
+		ISteamNetworkingUtils* pNetUtils = SteamNetworkingUtils();
+		if (!pNetUtils)
+			return -1;
+
+		SteamNetworkPingLocation_t remoteLoc{};
+		if (!pNetUtils->ParsePingLocationString(remotePingLocation.c_str(), remoteLoc))
+			return -1;
+
+		const int pingMs = pNetUtils->EstimatePingTimeFromLocalHost(remoteLoc);
+		return (pingMs >= 0) ? pingMs : -1;
+#endif
 	}
 
 	void EncodeSteamVirtualIPv6(uint64_t steamId, uint8_t outAddr16[16])

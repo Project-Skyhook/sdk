@@ -11,6 +11,7 @@
 #include <tier2/curlutils.h>
 #include <tier2/jsonutils.h>
 #include <networksystem/pylon.h>
+#include <steamsdk/steamplatform.h>
 #include <engine/server/server.h>
 
 //-----------------------------------------------------------------------------
@@ -42,6 +43,12 @@ static bool GetServerListingFromJSON(const rapidjson::Value& value, NetGameServe
         JSON_GetValue(value, "numPlayers",  outGameServer.numPlayers)  &&
         JSON_GetValue(value, "maxPlayers",  outGameServer.maxPlayers))
     {
+        JSON_GetValue(value, "transport",    outGameServer.transport);
+        JSON_GetValue(value, "pingLocation", outGameServer.pingLocation);
+        JSON_GetValue(value, "region",       outGameServer.region);
+        JSON_GetValue(value, "tickRate",     outGameServer.tickRate);
+        if (!outGameServer.pingLocation.empty())
+            outGameServer.ping = SteamPlatform::EstimatePingFromLocationString(outGameServer.pingLocation);
         return true;
     }
 
@@ -194,6 +201,12 @@ bool CPylon::PostServerHost(string& outMessage, string& outToken, CNetAdr& outHo
         requestJson.AddMember("transport", rapidjson::Value(netGameServer.transport.c_str(), netGameServer.transport.length(), allocator), allocator);
     if (!netGameServer.steamId.empty())
         requestJson.AddMember("steamId", rapidjson::Value(netGameServer.steamId.c_str(), netGameServer.steamId.length(), allocator), allocator);
+    if (!netGameServer.pingLocation.empty())
+        requestJson.AddMember("pingLocation", rapidjson::Value(netGameServer.pingLocation.c_str(), netGameServer.pingLocation.length(), allocator), allocator);
+    if (!netGameServer.region.empty())
+        requestJson.AddMember("region", rapidjson::Value(netGameServer.region.c_str(), netGameServer.region.length(), allocator), allocator);
+    if (netGameServer.tickRate > 0)
+        requestJson.AddMember("tickRate", netGameServer.tickRate, allocator);
 
     rapidjson::Document responseJson;
     CURLINFO status;

@@ -16,6 +16,12 @@ class CWeaponX : CBaseAnimating
 {
 public:
 	float GetZoomFOVInterpAmount(const float curTime) const;
+	inline int GetAmmoInClip(void) const { return m_ammoInClip; }
+	inline int GetAmmoInStockpile(void) const { return m_ammoInStockpile; }
+	inline bool IsInReload(void) const { return m_bInReload; }
+	inline bool IsHolstering(void) const { return m_isHolstering; }
+	inline const char* GetWeaponName(void) const { return m_weaponName; }
+	inline float GetNextPrimaryAttackTime(void) const { return m_nextPrimaryAttackTime; }
 
 private:
 	EHANDLE m_weaponOwner;

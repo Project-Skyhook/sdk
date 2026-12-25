@@ -194,6 +194,10 @@ void CHostState::FrameUpdate(CHostState* pHostState, double flCurrentTime, float
 				adv.numPlayers = g_pServer->GetNumClients();
 				adv.maxPlayers = gpGlobals ? gpGlobals->maxClients : 60;
 				adv.visibility = (isRealMap && (sv_steam_advertise.GetBool() || pylon_host_visibility.GetInt() == 2)) ? 2 : 0;
+				adv.pingLocation = SteamPlatform::GetLocalPingLocationString();
+				adv.region = SteamPlatform::GetLocalRegionTag();
+				if (g_pCommonHostState && g_pCommonHostState->interval_per_tick > 0.0001f)
+					adv.tickRate = static_cast<int>(std::lround(1.0f / g_pCommonHostState->interval_per_tick));
 
 				SteamPlatform::UpdateGameServerListing(adv);
 			}
@@ -248,6 +252,10 @@ void CHostState::FrameUpdate(CHostState* pHostState, double flCurrentTime, float
 				adv.numPlayers = g_pServer->GetNumClients();
 				adv.maxPlayers = gpGlobals ? gpGlobals->maxClients : 60;
 				adv.visibility = vis;
+				adv.pingLocation = SteamPlatform::GetLocalPingLocationString();
+				adv.region = SteamPlatform::GetLocalRegionTag();
+				if (g_pCommonHostState && g_pCommonHostState->interval_per_tick > 0.0001f)
+					adv.tickRate = static_cast<int>(std::lround(1.0f / g_pCommonHostState->interval_per_tick));
 
 				SteamPlatform::UpdateHostedLobby(adv);
 			}
@@ -259,6 +267,28 @@ void CHostState::FrameUpdate(CHostState* pHostState, double flCurrentTime, float
 	}
 #endif // DEDICATED
 #ifndef DEDICATED
+	// Keep client snapshot/interpolation and command rates automatically synced to the
+	// active server's tick interval (received via SVC_ServerInfo on remote join, or set
+	// by CServer::SpawnServer on local host/lobby).
+	if (g_pCommonHostState && g_pCommonHostState->interval_per_tick > 0.0001f)
+	{
+		static int s_LastSyncedTickRate = 0;
+		const int activeTickRate = clamp(static_cast<int>(std::lround(1.0f / g_pCommonHostState->interval_per_tick)), 20, 120);
+		if (activeTickRate != s_LastSyncedTickRate)
+		{
+			s_LastSyncedTickRate = activeTickRate;
+			if (cl_updaterate_mp && cl_updaterate_mp->GetInt() != activeTickRate)
+				cl_updaterate_mp->SetValue(activeTickRate);
+
+			const int targetCmdRate = (std::max)(60, activeTickRate);
+			if (cl_cmdrate && cl_cmdrate->GetInt() != targetCmdRate)
+				cl_cmdrate->SetValue(targetCmdRate);
+
+			if (activeTickRate > 60 && rate_cvar && rate_cvar->GetInt() < 786432)
+				rate_cvar->SetValue(786432);
+		}
+	}
+
 	// Periodic Steam Rich Presence update so friends see who is playing Skyhook
 	// and which server they are hosting or joined to.
 	{

@@ -26,7 +26,10 @@ static const char* const s_paksToLoad[] =
 	// Used to load custom and ported UI. The UI scripts create every menu when
 	// they start, which is long before the paks of a level are loaded, so this
 	// has to be loaded here and stays loaded until the game closes.
-	"ui_sdk.rpak"
+	"ui_sdk.rpak",
+
+	// Unified Skyhook custom UI pak + companion ui_skyhook.dll (Server Browser, Dev Menu, etc.).
+	"ui_skyhook.rpak"
 #endif // !DEDICATED
 };
 
