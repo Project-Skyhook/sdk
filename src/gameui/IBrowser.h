@@ -4,6 +4,7 @@
 #include "windows/resource.h"
 #include "networksystem/serverlisting.h"
 #include "networksystem/pylon.h"
+#include "steamsdk/steamplatform.h"
 #include "thirdparty/imgui/misc/imgui_utility.h"
 
 #include "imgui_surface.h"
@@ -23,7 +24,9 @@ public:
     virtual bool DrawSurface(void);
 
     void DrawBrowserPanel(void);
+    void DrawFriendsPanel(void);
     void RefreshServerList(void);
+    void RefreshFriendsList(void);
 
     void HiddenServersModal(void);
 
@@ -65,8 +68,15 @@ private:
     ImGuiTextFilter m_serverBrowserTextFilter;
     string m_serverListMessage;
     string m_selectedServerId;
-    int    m_activeTab;  // 0=Browse, 1=Host Match, 2=Match Settings (when live)
-    int    m_modeFilter; // 0=All, 1=BR, 2=TDM, 3=Arenas, 4=Firing Range
+    int    m_activeTab;  // 0=Browse, 1=Friends, 2=Host Match, 3=Match Settings (when live)
+    int    m_modeFilter; // 0=All, 1=BR, 2=TDM, 3=Arenas, 4=Firing Range, 5=Friends
+
+    ////////////////////
+    //  Steam Friends //
+    ////////////////////
+    std::vector<SteamPlatform::FriendInfo_t> m_cachedFriends;
+    ImGuiTextFilter m_friendsTextFilter;
+    int    m_friendsFilter; // 0=All, 1=In Match, 2=In Lobby
 
     ////////////////////
     //   Host Server  //

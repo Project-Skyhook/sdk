@@ -52,7 +52,31 @@ static NetGameServer_t ConvertSteamListing(const SteamPlatform::ServerListing_t&
 // Purpose: 
 //-----------------------------------------------------------------------------
 CServerListManager::CServerListManager(void)
+    : m_bHasJoinedServer(false)
 {
+}
+
+void CServerListManager::SetJoinedServerPresence(const NetGameServer_t& server) const
+{
+    AUTO_LOCK(m_Mutex);
+    m_JoinedServer = server;
+    m_bHasJoinedServer = true;
+}
+
+void CServerListManager::ClearJoinedServerPresence(void) const
+{
+    AUTO_LOCK(m_Mutex);
+    m_bHasJoinedServer = false;
+    m_JoinedServer = {};
+}
+
+bool CServerListManager::GetJoinedServerPresence(NetGameServer_t& outServer) const
+{
+    AUTO_LOCK(m_Mutex);
+    if (!m_bHasJoinedServer)
+        return false;
+    outServer = m_JoinedServer;
+    return true;
 }
 
 //-----------------------------------------------------------------------------
@@ -254,6 +278,7 @@ static void ConnectToResolvedSteamListing(const CServerListManager* self, const 
         targetAddr.c_str(),
         targetPort);
 
+    self->SetJoinedServerPresence(server);
     self->ConnectToServer(targetAddr, targetPort, server.netKey);
 }
 
@@ -307,6 +332,79 @@ void CServerListManager::ConnectToServerById(string svId) const
     else
     {
         ConnectToResolvedSteamListing(this, found);
+    }
+}
+
+void CServerListManager::ConnectToFriend(const SteamPlatform::FriendInfo_t& friendInfo) const
+{
+    if (!friendInfo.inServer || !friendInfo.canJoin)
+    {
+        ImGui::InsertNotification({ ImGuiToastType::Warning, 3500, "%s is not currently in a joinable server.", friendInfo.personaName.c_str() });
+        return;
+    }
+
+    ImGui::InsertNotification({ ImGuiToastType::Info, 3000, "Joining %s...", friendInfo.personaName.c_str() });
+
+    // 1. Prefer matching server from the active server list (has complete metadata & netKey).
+    NetGameServer_t resolved;
+    bool foundInList = false;
+    {
+        AUTO_LOCK(m_Mutex);
+        const std::string friendLobbyServerId = friendInfo.lobbyId != 0
+            ? ("steam_lobby:" + std::to_string(friendInfo.lobbyId))
+            : std::string();
+
+        for (const auto& s : m_vServerList)
+        {
+            const bool matchId = !friendInfo.serverId.empty() && s.serverId == friendInfo.serverId;
+            const bool matchLobby = !friendLobbyServerId.empty() && s.serverId == friendLobbyServerId;
+            const bool matchHost = !friendInfo.hostSteamId.empty() && s.steamId == friendInfo.hostSteamId;
+            const bool matchAddr = !friendInfo.address.empty() && friendInfo.port > 0 &&
+                s.address == friendInfo.address && s.port == friendInfo.port;
+
+            if (matchId || matchLobby || matchHost || matchAddr)
+            {
+                resolved = s;
+                foundInList = true;
+                break;
+            }
+        }
+    }
+
+    // 2. Otherwise build directly from the friend's Steam Rich Presence / Lobby metadata.
+    if (!foundInList)
+    {
+        if (friendInfo.hostSteamId.empty() && friendInfo.address.empty() && friendInfo.lobbyId != 0)
+        {
+            SteamPlatform::JoinLobbyById(friendInfo.lobbyId);
+            return;
+        }
+
+        resolved.serverId = !friendInfo.serverId.empty()
+            ? friendInfo.serverId
+            : (friendInfo.lobbyId != 0
+                ? ("steam_lobby:" + std::to_string(friendInfo.lobbyId))
+                : ("steam_gs:" + friendInfo.hostSteamId));
+        resolved.name = !friendInfo.serverName.empty() ? friendInfo.serverName : (friendInfo.personaName + "'s Match");
+        resolved.map = friendInfo.map;
+        resolved.playlist = friendInfo.playlist;
+        resolved.steamId = friendInfo.hostSteamId;
+        resolved.address = friendInfo.address;
+        resolved.port = friendInfo.port;
+        resolved.netKey = friendInfo.netKey;
+        resolved.transport = !friendInfo.transport.empty() ? friendInfo.transport : (!friendInfo.hostSteamId.empty() ? "steam" : "udp");
+    }
+
+    if (!ThreadInMainThread())
+    {
+        g_TaskQueue.Dispatch([this, resolved = std::move(resolved)]()
+            {
+                ConnectToResolvedSteamListing(this, resolved);
+            }, 0);
+    }
+    else
+    {
+        ConnectToResolvedSteamListing(this, resolved);
     }
 }
 
