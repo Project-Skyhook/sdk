@@ -307,8 +307,27 @@ bool CServer::SpawnServer(CServer* pServer, const char* pszMapName, const char* 
 	if (sv_usercmd_max_queued)
 		sv_usercmd_max_queued->SetValue((std::max)(40, targetTickRate));
 
-	if (targetTickRate > 60 && rate_cvar && rate_cvar->GetInt() < 786432)
-		rate_cvar->SetValue(786432);
+	// Scale DataBlock snapshot transfer rates, splitpacket throughput, and channel bandwidth
+	// with server tickrate. Stock rates (128 KB/s fast, 64 KB/s slow) take 1.3-2.4s to deliver
+	// a ~150 KB BR full snapshot, which exceeds sv_max_snapshots_multiplayer (160 ticks = 1.33s)
+	// at 120 Hz and traps clients in an infinite FULL SNAPSHOT / OUT OF SNAPSHOTS loop.
+	const int minDataBlockFast = (targetTickRate >= 100) ? 786432 : (targetTickRate >= 50 ? 524288 : 262144);
+	const int minDataBlockSlow = (targetTickRate >= 100) ? 393216 : (targetTickRate >= 50 ? 262144 : 131072);
+	if (net_datablock_fastRate && net_datablock_fastRate->GetInt() < minDataBlockFast)
+		net_datablock_fastRate->SetValue(minDataBlockFast);
+	if (net_datablock_slowRate && net_datablock_slowRate->GetInt() < minDataBlockSlow)
+		net_datablock_slowRate->SetValue(minDataBlockSlow);
+
+	if (net_chokeloop && !isLobby)
+		net_chokeloop->SetValue(0);
+
+	const int minSplitRate = (targetTickRate >= 100) ? 8 : (targetTickRate >= 50 ? 6 : 3);
+	if (net_splitrate && net_splitrate->GetInt() < minSplitRate)
+		net_splitrate->SetValue(minSplitRate);
+
+	const int minChanRate = (targetTickRate >= 100) ? 1048576 : (targetTickRate >= 50 ? 524288 : 0);
+	if (minChanRate > 0 && rate_cvar && rate_cvar->GetInt() < minChanRate)
+		rate_cvar->SetValue(minChanRate);
 
 #ifndef DEDICATED
 	if (cl_updaterate_mp)

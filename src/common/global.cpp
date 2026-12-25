@@ -190,6 +190,8 @@ ConVar* fs_showAllReads                    = nullptr;
 //-----------------------------------------------------------------------------
 // NETCHANNEL                                                                 |
 ConVar* net_usesocketsforloopback;
+ConVar* net_chokeloop                    = nullptr;
+ConVar* net_splitrate                    = nullptr;
 ConVar* net_showfragments;
 
 ConVar* net_data_block_enabled             = nullptr;
@@ -332,6 +334,8 @@ void ConVar_InitShipped(void)
 	net_datablock_fastRate           = g_pCVar->FindVar("net_datablock_fastRate");
 
 	net_usesocketsforloopback        = g_pCVar->FindVar("net_usesocketsforloopback");
+	net_chokeloop                    = g_pCVar->FindVar("net_chokeloop");
+	net_splitrate                    = g_pCVar->FindVar("net_splitrate");
 	net_showfragments                = g_pCVar->FindVar("net_showfragments");
 
 	net_showmsg = g_pCVar->FindVar("net_showmsg");

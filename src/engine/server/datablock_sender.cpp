@@ -100,6 +100,12 @@ int ServerDataBlockSender::GetTransmissionRateGuts(const ServerDataBlockSender* 
 		return net_datablock_fastRate->GetInt();
 	}
 
+	// Loopback is in-process memory transfer; never choke full snapshots down to
+	// 64-128 KB/s where high tickrates (60-120 Hz) roll past sv_max_snapshots_multiplayer
+	// before the initial snapshot completes and trap the local host in a full-update loop.
+	if (chan->GetRemoteAddress().IsLoopback())
+		return (std::max)(1048576, net_datablock_fastRate->GetInt());
+
 	if (sender->m_slowMode)
 		return net_datablock_slowRate->GetInt();
 
