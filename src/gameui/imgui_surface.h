@@ -17,6 +17,7 @@ public:
 
 	virtual void Animate();
 	virtual void RunFrame() = 0;
+	virtual void RunIdleTick() {}
 
 	virtual bool DrawSurface() = 0;
 

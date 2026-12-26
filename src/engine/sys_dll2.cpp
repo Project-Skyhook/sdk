@@ -154,7 +154,7 @@ static void GFX_FFX_Changed_f(IConVar* pConVar, const char* pOldString, float fl
     Radeon_EnableLowLatencySDK(pConVarRef->GetBool());
 }
 
-static ConVar fps_max_low_latency("fps_max_low_latency", "0", FCVAR_RELEASE, "Frame rate limiter using Low Latency SDK. -1 indicates the use of desktop refresh. 0 is disabled.", true, -1.f, true, 295.f, GFX_NVN_Changed_f);
+static ConVar fps_max_low_latency("fps_max_low_latency", "0", FCVAR_RELEASE, "Frame rate limiter using Low Latency SDK. -1 indicates the use of desktop refresh. 0 is disabled.", true, -1.f, true, 1000.f, GFX_NVN_Changed_f);
 
 static ConVar gfx_nvnUseLowLatency("gfx_nvnUseLowLatency", "1", FCVAR_RELEASE | FCVAR_ARCHIVE, "Enables NVIDIA Reflex Low Latency SDK.", GFX_NVN_Changed_f);
 static ConVar gfx_nvnUseLowLatencyBoost("gfx_nvnUseLowLatencyBoost", "0", FCVAR_RELEASE | FCVAR_ARCHIVE, "Enables NVIDIA Reflex Low Latency Boost.", GFX_NVN_Changed_f);
@@ -217,6 +217,9 @@ void CEngineAPI::RunLowLatencyFrame()
 #endif // !DEDICATED
 }
 
+static ConVar cl_opt_throttle_idle_pump("cl_opt_throttle_idle_pump", "1", FCVAR_RELEASE,
+    "Throttle Win32 PeekMessage pumping during fps_max wait spins to 1ms intervals (always pumps on rendered frames).");
+
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
@@ -224,6 +227,9 @@ bool CEngineAPI::MainLoop()
 {
 #ifndef DEDICATED
     bool bRunLowLatency = false;
+    static LARGE_INTEGER s_qpcFreq = []() { LARGE_INTEGER f{}; QueryPerformanceFrequency(&f); return f; }();
+    const LONGLONG kPumpMinIntervalQpc = (s_qpcFreq.QuadPart > 0) ? (s_qpcFreq.QuadPart / 1000) : 0; // 1ms
+    LONGLONG lastPumpQpc = 0;
 #endif // !DEDICATED
 
     // Main message pump
@@ -243,8 +249,23 @@ bool CEngineAPI::MainLoop()
         if (bRunLowLatency) {
             CEngineAPI::RunLowLatencyFrame();
             bRunLowLatency = false;
+            CEngineAPI::PumpMessages();
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            lastPumpQpc = now.QuadPart;
         }
-        CEngineAPI::PumpMessages();
+        else if (!cl_opt_throttle_idle_pump.GetBool()) {
+            CEngineAPI::PumpMessages();
+        }
+        else {
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            if (kPumpMinIntervalQpc <= 0 || (now.QuadPart - lastPumpQpc) >= kPumpMinIntervalQpc)
+            {
+                CEngineAPI::PumpMessages();
+                lastPumpQpc = now.QuadPart;
+            }
+        }
 #endif // !DEDICATED
 
         if (g_pEngine->Frame())

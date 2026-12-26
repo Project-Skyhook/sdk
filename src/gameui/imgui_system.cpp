@@ -16,6 +16,9 @@
 #include "imgui/misc/ImGuiNotify.hpp"
 #include "networksystem/hostmigration.h"
 
+static ConVar cl_opt_imgui_idle_skip("cl_opt_imgui_idle_skip", "1", FCVAR_RELEASE,
+	"Skip Dear ImGui per-frame setup, Win32 polling, and main-thread DXGI_PRESENT_TEST when no overlay or notification is active.");
+
 //-----------------------------------------------------------------------------
 // Constructors/Destructors.
 //-----------------------------------------------------------------------------
@@ -29,6 +32,8 @@ CImguiSystem::CImguiSystem()
 	, m_hasActiveSurfaceThisFrame(false)
 	, m_hasInputFocus(false)
 	, m_wantsMouseDuringLastClick(true)
+	, m_skippedIdleFrame(false)
+	, m_idleGraceFrames(2)
 	, m_hasNewFrame(false)
 	, m_repeatFrame(false)
 {
@@ -365,6 +370,43 @@ void CImguiSystem::SampleFrame()
 	Assert(ThreadInMainThread(), "CImguiSystem::SampleFrame() should only be called from the main thread!");
 	Assert(IsInitialized());
 
+	m_skippedIdleFrame = false;
+
+	// Fast zero-overhead idle path during normal gameplay when no overlay surface,
+	// host migration banner, or toast notification is visible. Avoids per-frame
+	// ImGui_ImplWin32_NewFrame (20+ Win32 syscalls), input mutex contention, and
+	// ImGui::NewFrame/Render work at 144-300 FPS.
+	if (cl_opt_imgui_idle_skip.GetBool() && !m_hasInputFocus && !g_HostMigration.IsMigrating() && ImGui::notifications.empty())
+	{
+		bool anySurfaceNeedsRender = false;
+		FOR_EACH_VEC(m_surfaceList, i)
+		{
+			CImguiSurface* const surface = m_surfaceList[i];
+			surface->RunIdleTick();
+			if (surface->IsActivated() || surface->IsVisible())
+				anySurfaceNeedsRender = true;
+		}
+
+		if (!anySurfaceNeedsRender)
+		{
+			if (m_idleGraceFrames <= 0)
+			{
+				m_hasActiveSurfaceThisFrame = false;
+				m_skippedIdleFrame = true;
+				return;
+			}
+			--m_idleGraceFrames;
+		}
+		else
+		{
+			m_idleGraceFrames = 2;
+		}
+	}
+	else
+	{
+		m_idleGraceFrames = 2;
+	}
+
 	UpdateOcclusionStatus();
 
 	if (m_isOccluded)
@@ -590,7 +632,7 @@ void CImguiSystem::SwapBuffers()
 	Assert(ThreadInMainThread(), "CImguiSystem::SwapBuffers() should only be called from the main thread!");
 	Assert(IsInitialized());
 
-	if (m_isOccluded)
+	if (m_skippedIdleFrame || m_isOccluded)
 		return;
 
 	ImDrawData* const drawData = ImGui::GetDrawData();

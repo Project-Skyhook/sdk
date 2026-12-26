@@ -79,12 +79,14 @@ namespace SkyhookBots
 		static Vector3D GetEyePosition(const CPlayer* pPlayer);
 		static Vector3D GetAimPoint(const CPlayer* pTarget, float headBias);
 		static bool HasLineOfSight(const Vector3D& fromPos, const Vector3D& toPos);
+		static bool HasClearCombatLOS(const CPlayer* pBot, const CPlayer* pTarget, bool allowTightPeek = false);
 
 		static CWeaponX* GetActiveWeapon(const CPlayer* pPlayer);
 		static CWeaponX* GetPrimaryWeapon(const CPlayer* pPlayer, int slotIndex);
 		static const char* GetWeaponNameSafe(const CPlayer* pPlayer, const CWeaponX* pWeapon);
 		static bool IsFirearmWeapon(const CWeaponX* pWeapon, const CPlayer* pOwner = nullptr);
 		static bool HasAnyLoadedWeapon(const CPlayer* pPlayer, bool infiniteAmmo = false);
+		static float GetBestWeaponMaxRange(const CPlayer* pPlayer, bool infiniteAmmo = false);
 		static WeaponCombatRange_t ClassifyWeapon(const char* weaponName);
 
 		// Multi-target tracker with threat memory, attacker priority, anti-thirst & pacing rules

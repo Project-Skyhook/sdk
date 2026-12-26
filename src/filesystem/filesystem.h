@@ -40,17 +40,25 @@ extern CFileSystem_Stdio* FileSystem();
 
 inline bool(*CBaseFileSystem__ReadFile)(IBaseFileSystem*, const char*, const char*, CUtlBuffer&, ssize_t, ptrdiff_t, FSAllocFunc_t);
 extern bool FileSystem_ReadFile(IBaseFileSystem*, const char*, const char*, CUtlBuffer&, ssize_t, ptrdiff_t, FSAllocFunc_t);
+inline bool (*v_CZipPackFile_Prepare)(void* thisp, int64_t fileLen, int64_t fileOfs) = nullptr;
+inline int64_t (*v_VPK_ReadFile)(void* pPack, void* pVpkCache, uint8_t* pHandle, uint64_t bytesToRead, void* pOutBufOrCtx, void* (*pAllocCb)(void*)) = nullptr;
 
 ///////////////////////////////////////////////////////////////////////////////
 class VFileSystem_Stdio : public IDetour
 {
 	virtual void GetAdr(void) const
 	{
+		LogFunAdr("CZipPackFile::Prepare", v_CZipPackFile_Prepare);
+		LogFunAdr("VPK_ReadFile", v_VPK_ReadFile);
 		LogVarAdr("g_pFullFileSystem", g_pFullFileSystem);
 		LogVarAdr("g_pFileSystem_Stdio", g_pFileSystem_Stdio);
 		LogFunAdr("CBaseFileSystem::ReadFile", CBaseFileSystem__ReadFile);
 	}
-	virtual void GetFun(void) const { }
+	virtual void GetFun(void) const
+	{
+		Module_FindPattern(g_GameDll, "40 55 41 54 48 8D AC 24 D8 FD FF FF 48 81 EC 28 03 00 00 4C 8B E1 48 83").GetPtr(v_CZipPackFile_Prepare);
+		Module_FindPattern(g_GameDll, "48 89 5C 24 08 4C 89 44 24 18 48 89 54 24 10 55 56 57 41 54 41 55 41 56 41 57 48 83 EC 60 48 8B B4 24 C0 00 00 00 33 C0").GetPtr(v_VPK_ReadFile);
+	}
 	virtual void GetVar(void) const
 	{
 		g_pFullFileSystem = Module_FindPattern(g_GameDll, "48 8B 0D ?? ?? ?? ?? 45 33 C0 48 83 C1 08 48 8B 01").ResolveRelativeAddressSelf(0x3, 0x7).RCast<CFileSystem_Stdio**>();
@@ -64,10 +72,7 @@ class VFileSystem_Stdio : public IDetour
 		CBaseFileSystem__ReadFile = reinterpret_cast<decltype(CBaseFileSystem__ReadFile)>(baseVtable[14]);
 	}
 	virtual void GetCon(void) const { }
-	virtual void Detour(const bool bAttach) const
-	{
-		DetourSetup(&CBaseFileSystem__ReadFile, &FileSystem_ReadFile, bAttach);
-	}
+	virtual void Detour(const bool bAttach) const;
 };
 ///////////////////////////////////////////////////////////////////////////////
 

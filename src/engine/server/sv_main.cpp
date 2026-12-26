@@ -141,6 +141,9 @@ void SV_CheckClientsForBan(const CBanSystem::BannedList_t* const pBannedVec /*= 
 {
 	Assert(ThreadInMainThread());
 
+	if (!pBannedVec && (!g_pServer || g_pServer->GetNumHumanPlayers() == 0))
+		return;
+
 	CBanSystem::BannedList_t* bannedVec = !pBannedVec 
 		? new CBanSystem::BannedList_t 
 		: nullptr;

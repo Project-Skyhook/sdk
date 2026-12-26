@@ -125,6 +125,9 @@ public:
 	const Vector3D& GetVecPrevAbsOrigin(void) const { return m_vecPrevAbsOrigin; }
 
 	inline edict_t GetEdict(void) const { return NetworkProp()->GetEdict(); }
+	inline int GetEntIndex(void) const { return m_entIndex; }
+	inline const char* GetScriptName(void) const { return m_scriptName; }
+	inline const char* GetClassnameRaw(void) const { return reinterpret_cast<const char*>(m_iClassname); }
 	inline string_t GetEntityName(void) const { return m_iName; }
 	inline const EHANDLE& GetMoveParentHandle(void) const { return m_hMoveParent; }
 	inline const EHANDLE& GetMoveChildHandle(void) const { return m_hMoveChild; }
@@ -132,6 +135,7 @@ public:
 	inline const EHANDLE& GetOwnerEntityHandle(void) const { return m_hOwnerEntity; }
 
 	inline int		GetFlags(void) const { return m_fFlags; }
+	inline int		GetMoveType(void) const { return static_cast<unsigned char>(m_MoveType); }
 	inline int		GetHealth(void) const { return m_iHealth; }
 	inline int		GetMaxHealth(void) const { return m_iMaxHealth; }
 	inline int		GetShieldHealth(void) const { return m_shieldHealth; }

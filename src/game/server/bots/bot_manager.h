@@ -10,6 +10,7 @@
 
 #include "bot_defs.h"
 #include "bot_navigator.h"
+#include "bot_rl.h"
 
 class CPlayer;
 
@@ -45,6 +46,10 @@ namespace SkyhookBots
 		bool KickOneBotForHuman();
 		void TriggerImmediateAutofill() { m_nextAutofillTime = 0.0f; }
 
+		// Navigation KPI telemetry
+		void PrintNavMetrics() const;
+		void ResetNavMetrics();
+
 		// Squirrel bridge API
 		int  GetBotGoal(const CPlayer* pPlayer) const;
 		int  GetTargetEntIndex(const CPlayer* pPlayer) const;
@@ -72,7 +77,8 @@ namespace SkyhookBots
 		const BotState_t* GetState(const CPlayer* pPlayer) const;
 
 		BotGoalType_e EvaluateUtilityGoal(CPlayer* pBot, BotState_t& state, CPlayer* pTarget,
-			float curTime, Vector3D& outGoalPos, bool& outHasGoalPos);
+			float curTime, Vector3D& outGoalPos, bool& outHasGoalPos,
+			const SkyhookRL::BotActEntry_t* pRLAct = nullptr);
 
 		void ShareThreatWithSquad(CPlayer* pSpotter, CPlayer* pEnemy, float curTime);
 		void DrawDebugOverlay(CPlayer* pBot, const BotState_t& state, CPlayer* pTarget, int dbgLevel, bool isFocusedBot) const;

@@ -12,6 +12,7 @@ public:
 	virtual void Shutdown(void);
 
 	virtual void RunFrame(void);
+	virtual void RunIdleTick(void) override { UpdateWindowAvailability(); }
 	virtual bool DrawSurface(void);
 
 	void UpdateWindowAvailability(void);

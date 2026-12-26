@@ -20,6 +20,7 @@ public:
     virtual void Shutdown(void);
 
     virtual void RunFrame(void);
+    virtual void RunIdleTick(void) override { RunTask(); }
     void RunTask(void);
 
     virtual bool DrawSurface(void);

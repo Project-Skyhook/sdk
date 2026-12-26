@@ -205,7 +205,9 @@ bool CHostMigrationManager::IsRestoringAsNewHost() const
 
 bool CHostMigrationManager::IsClientInActiveMatchForCapture() const
 {
-	return !IsMigrating() && m_bClientInActiveMatch.load(std::memory_order_acquire);
+	return !IsMigrating() &&
+		m_bClientInActiveMatch.load(std::memory_order_acquire) &&
+		m_bCaptureEligible.load(std::memory_order_acquire);
 }
 
 uint32_t CHostMigrationManager::GetMigrationSequence() const
@@ -291,6 +293,7 @@ void CHostMigrationManager::ResetMatchSessionLocked()
 {
 	m_bInMigratableMatch = false;
 	m_bIsDedicatedMatch = false;
+	m_bCaptureEligible.store(false, std::memory_order_release);
 	m_CurrentMap.clear();
 	m_CurrentPlaylist.clear();
 	m_CurrentServerName.clear();
@@ -337,6 +340,9 @@ void CHostMigrationManager::OnClientJoinedMatch(
 			joinLobbyId = matchLobbyId;
 		}
 		m_bInMigratableMatch = (!isDedicated && hostSteamId != 0 && IsRealMatchMap(m_CurrentMap));
+		const bool isLocalHost = (m_fnIsServerActive && m_fnIsServerActive()) ||
+			(hostSteamId != 0 && SteamPlatform::GetSteamID() != 0 && hostSteamId == SteamPlatform::GetSteamID());
+		m_bCaptureEligible.store(m_bInMigratableMatch && !isLocalHost, std::memory_order_release);
 	}
 
 	if (!isDedicated && joinLobbyId != 0 && IsSteamInitialized())
@@ -360,6 +366,9 @@ void CHostMigrationManager::OnClientReachedSignonFull(const std::string& map, co
 		}
 
 		m_bClientInActiveMatch.store(true, std::memory_order_release);
+		const bool isLocalHost = (m_fnIsServerActive && m_fnIsServerActive()) ||
+			(m_CurrentHostSteamId != 0 && SteamPlatform::GetSteamID() != 0 && m_CurrentHostSteamId == SteamPlatform::GetSteamID());
+		m_bCaptureEligible.store(m_bInMigratableMatch && !m_bIsDedicatedMatch && !isLocalHost, std::memory_order_release);
 
 		m_CurrentMap = map;
 		if (!playlist.empty())
@@ -408,6 +417,7 @@ void CHostMigrationManager::OnListenServerActive(
 		m_CurrentHostSteamId = SteamPlatform::GetSteamID();
 		m_bIsDedicatedMatch = false;
 		m_bInMigratableMatch = true;
+		m_bCaptureEligible.store(false, std::memory_order_release);
 
 		const HostMigrationState_e st = static_cast<HostMigrationState_e>(m_State.load(std::memory_order_acquire));
 		if ((st == HostMigrationState_e::HM_PROMOTING_HOST || st == HostMigrationState_e::HM_RESTORING) &&
@@ -992,6 +1002,8 @@ void CHostMigrationManager::PollIncomingMigrationMessages()
 					}
 					m_bIsDedicatedMatch = false;
 					m_bInMigratableMatch = IsRealMatchMap(m_CurrentMap);
+					const bool isLocalHost = (m_fnIsServerActive && m_fnIsServerActive());
+					m_bCaptureEligible.store(m_bInMigratableMatch && !isLocalHost, std::memory_order_release);
 				}
 				if (lobbyToJoin != 0)
 					SteamPlatform::JoinMatchLobby(lobbyToJoin);

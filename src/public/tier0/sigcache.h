@@ -14,7 +14,8 @@ class CSigCache
 public:
 	CSigCache()
 		: m_bInitialized(false)
-		, m_bDisabled(false) {};
+		, m_bDisabled(false)
+		, m_bDirty(false) {};
 	~CSigCache() {};
 
 	void SetDisabled(const bool bDisabled);
@@ -30,6 +31,7 @@ private:
 	SigMap_Pb m_Cache;
 	bool m_bInitialized;
 	bool m_bDisabled;
+	bool m_bDirty;
 };
 
 extern CSigCache g_SigCache;

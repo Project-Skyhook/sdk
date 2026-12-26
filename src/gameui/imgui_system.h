@@ -81,6 +81,8 @@ private:
 
 	bool m_hasInputFocus;
 	bool m_wantsMouseDuringLastClick;
+	bool m_skippedIdleFrame;
+	int  m_idleGraceFrames;
 
 	std::atomic_bool m_hasNewFrame;
 	std::atomic_bool m_repeatFrame;
