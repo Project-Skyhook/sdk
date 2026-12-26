@@ -261,6 +261,7 @@ public:
 		m_flStringCommandQuotaTimeStart = 0.0;
 		m_nStringCommandQuotaCount = NULL;
 		m_flMovementTimeForUserCmdProcessingRemaining = 0.0f;
+		m_flPlayerHullScale = 1.0f;
 		m_bInitialConVarsSet = false;
 
 		m_bIsCommsBanned = false;
@@ -288,6 +289,9 @@ public: // Inlines:
 	void InitializeMovementTimeForUserCmdProcessing(const int numUserCmdProcessTicksMax, const float tickInterval);
 	float ConsumeMovementTimeForUserCmdProcessing(const float flTimeNeeded);
 
+	void SetPlayerHullScale(float scale) { m_flPlayerHullScale = scale; }
+	float GetPlayerHullScale() const { return m_flPlayerHullScale; }
+
 	void SetClientIsCommsBanned(bool bBanned) { m_bIsCommsBanned = bBanned; }
 	bool IsClientCommsBanned() const { return m_bIsCommsBanned; }
 
@@ -310,6 +314,9 @@ private:
 
 	// How much of a movement time buffer can we process from this user?
 	float m_flMovementTimeForUserCmdProcessingRemaining;
+
+	// Server override survives class mods and is cleared on disconnect
+	float m_flPlayerHullScale;
 
 	bool m_bInitialConVarsSet; // Whether or not the initial ConVar KV's are set
 

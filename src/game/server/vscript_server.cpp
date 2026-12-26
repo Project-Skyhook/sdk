@@ -377,6 +377,31 @@ static SQRESULT ServerScript_GetSessionID(HSQUIRRELVM v)
 }
 
 //-----------------------------------------------------------------------------
+// Purpose: scale a player's model and collision bounds from the server
+//-----------------------------------------------------------------------------
+static SQRESULT ServerScript_SetHullScale(HSQUIRRELVM v)
+{
+    CPlayer* player = nullptr;
+    if (!v_sq_getentity(v, (SQEntity*)&player))
+        return SQ_ERROR;
+
+    SQFloat scale = 0.0f;
+    sq_getfloat(v, 2, &scale);
+    sq_pushbool(v, player->SetHullScale(scale));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_GetHullScale(HSQUIRRELVM v)
+{
+    CPlayer* player = nullptr;
+    if (!v_sq_getentity(v, (SQEntity*)&player))
+        return SQ_ERROR;
+
+    sq_pushfloat(v, player->GetHullScale());
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+//-----------------------------------------------------------------------------
 // Purpose: sets a class var on the server and each client
 //-----------------------------------------------------------------------------
 static SQRESULT ServerScript_ScriptSetClassVar(HSQUIRRELVM v)
@@ -1782,6 +1807,22 @@ static void Script_RegisterServerPlayerClassFuncs()
         return;
 
     initialized = true;
+
+    g_serverScriptPlayerStruct->AddFunction("SetHullScale",
+        "ScriptSetHullScale",
+        "Set absolute model, hitbox, eye and hull scale (0.1 to 4.0). Use 1.0 to clear the override. Returns false if invalid or uninitialized.",
+        "bool",
+        "float scale",
+        false,
+        ServerScript_SetHullScale);
+
+    g_serverScriptPlayerStruct->AddFunction("GetHullScale",
+        "ScriptGetHullScale",
+        "Return the current player collision hull scale.",
+        "float",
+        "",
+        false,
+        ServerScript_GetHullScale);
 
     g_serverScriptPlayerStruct->AddFunction("SetClassVar",
         "ScriptSetClassVar",

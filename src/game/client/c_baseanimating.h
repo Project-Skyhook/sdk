@@ -31,17 +31,20 @@ struct C_SequenceTransitioner
 	void* _vftable;
 	char _pad_unk[16];
 	C_SequenceTransitionerLayer m_sequenceTransitionerLayers[7];
-	char gap_50[336];
 	int m_sequenceTransitionerLayerCount;
 };
 
+static_assert(offsetof(C_SequenceTransitioner, m_sequenceTransitionerLayerCount) == 0x1A0);
+
 class C_BaseAnimating : public C_BaseEntity
 {
+	friend class C_BaseViewModel;
+
 	char gap_a00[200];
 	PredictedAnimEventData m_predictedAnimEventData;
 	char gap_b28[152];
 	C_SequenceTransitioner m_SequenceTransitioner;
-	char gap_bc0[648];
+	char gap_d68[224];
 	int m_nSkin;
 	__int16 m_skinMod;
 	char gap_e4e[2];
@@ -64,7 +67,7 @@ class C_BaseAnimating : public C_BaseEntity
 	int m_currentFrameBaseAnimating__animSequence;
 	int m_currentFrameBaseAnimating__animSequenceParity;
 	float m_currentFrameBaseAnimating__m_flPoseParameters[24];
-	char pad[112];
+	char gap_f94[876];
 };
 
 static_assert(sizeof(C_BaseAnimating) == 0x1300);

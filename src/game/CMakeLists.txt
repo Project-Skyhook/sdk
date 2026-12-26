@@ -41,6 +41,7 @@ add_sources( SOURCE_GROUP "Physics"
 )
 
 add_sources( SOURCE_GROUP "Player"
+    "shared/player_hull.h"
     "shared/player_viewoffset.h"
     "shared/player_melee.h"
 )

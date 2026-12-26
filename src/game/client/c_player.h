@@ -25,6 +25,7 @@
 #include "game/shared/r1/grapple.h"
 #include "game/shared/status_effect.h"
 #include "game/shared/player_viewoffset.h"
+#include "game/shared/player_hull.h"
 #include "game/shared/player_melee.h"
 
 class CInput;
@@ -70,7 +71,10 @@ struct JoyAngle_t
 class C_Player : public C_BaseCombatCharacter
 {
 public:
+	static void RefreshClassSettings(C_Player* player);
+	static void SetDuckedEyeOffset(PlayerMovementContext<C_Player>* movement, float fraction);
 	static void CurveLook(C_Player* player, CInput::UserInput_t* input, float a3, float a4, float a5, int a6, float inputSampleFrametime, bool runAimAssist, JoyAngle_t* a9);
+	float GetHullScale() const;
 	bool CheckMeleeWeapon();
 
 	inline bool IsZooming() const { return m_bZooming; }
@@ -109,7 +113,9 @@ private:
 	CPlayerState pl;
 	char gap_2118[132];
 	int m_ammoPoolCapacity;
-	char gap_21a0[714];
+	char gap_2230[16];
+	const unsigned char* m_pClassSettings;
+	char gap_2248[690];
 	int m_gestureSequences[8];
 	float m_gestureStartTimes[8];
 	float m_gestureBlendInDuration[8];
@@ -359,14 +365,25 @@ inline bool (*C_Player__IsInTimeShift)(C_Player* thisptr);
 
 inline void (*C_Player__CurveLook)(C_Player* player, CInput::UserInput_t* input, float a3, float a4, float a5, int a6, float inputSampleFrametime, bool runAimAssist, JoyAngle_t* joyAngle);
 
+class C_BaseViewModel;
+inline void (*C_BaseViewModel__OnNewModel)(C_BaseViewModel* viewModel);
+inline void (*C_Player__RefreshClassSettings)(C_Player* player);
+inline void (*C_GameMovement__SetDuckedEyeOffset)(PlayerMovementContext<C_Player>* movement, float fraction);
+
 ///////////////////////////////////////////////////////////////////////////////
 class V_Player : public IDetour
 {
 	virtual void GetAdr(void) const
 	{
+		LogFunAdr("C_BaseViewModel::OnNewModel", C_BaseViewModel__OnNewModel);
+		LogFunAdr("C_Player::RefreshClassSettings", C_Player__RefreshClassSettings);
+		LogFunAdr("C_GameMovement::SetDuckedEyeOffset", C_GameMovement__SetDuckedEyeOffset);
 	}
 	virtual void GetFun(void) const
 	{
+		Module_FindPattern(g_GameDll, "40 53 56 57 48 83 EC 20 48 89 6C 24 40 48 8B F9 4C 89 64 24 48 4C 89 74 24 50 E8 ?? ?? ?? ?? 8B 8F C4 1A 00 00").GetPtr(C_BaseViewModel__OnNewModel);
+		Module_FindPattern(g_GameDll, "48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B 99 40 22 00 00 48 8B F9 8B 05 ?? ?? ?? ?? 44 8B 05").GetPtr(C_Player__RefreshClassSettings);
+		Module_FindPattern(g_GameDll, "48 83 EC 28 4C 8B 41 08 0F 28 E1 8B 0D ?? ?? ?? ?? 8B 05 ?? ?? ?? ?? 48 03 C1 49 8B 90 40 22 00 00").GetPtr(C_GameMovement__SetDuckedEyeOffset);
 		Module_FindPattern(g_GameDll, "E8 ?? ?? ?? ?? 0F 2F 87").FollowNearCallSelf().GetPtr(C_Player__GetZoomFrac);
 		Module_FindPattern(g_GameDll, "E8 ?? ?? ?? ?? 83 F8 ?? 74 ?? F2 0F 10 8B").FollowNearCallSelf().GetPtr(C_Player__GetAimSpeed);
 		Module_FindPattern(g_GameDll, "E8 ?? ?? ?? ?? 3A D8 75").FollowNearCallSelf().GetPtr(C_Player__IsInTimeShift);
@@ -374,7 +391,7 @@ class V_Player : public IDetour
 
 		Module_FindPattern(g_GameDll, "48 83 EC ?? 48 8B 01 FF 90 ?? ?? ?? ?? 48 83 C0 ?? 4C 8D 40").GetPtr(C_BaseCombatCharacter__GetActiveWeapon);
 	}
-	virtual void GetVar(void) const { }
+	virtual void GetVar(void) const;
 	virtual void GetCon(void) const { }
 	virtual void Detour(const bool bAttach) const;
 };
