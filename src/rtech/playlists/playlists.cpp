@@ -28,6 +28,111 @@ static void Host_ReloadPlaylists_f()
 }
 
 static ConCommand playlist_reload("playlist_reload", Host_ReloadPlaylists_f, "Reloads the playlists file", FCVAR_RELEASE);
+static ConVar qm_min_players_override("qm_min_players_override", "0", FCVAR_RELEASE,
+	"If > 0, overrides playlist min_players for Quick Match queue starts (0 = use playlist min_players).");
+
+//-----------------------------------------------------------------------------
+// Purpose: reads min_players, max_players, and first installed map for a playlist
+//-----------------------------------------------------------------------------
+bool Playlists_GetQuickMatchRules(const char* pszPlaylist, int& outMinPlayers, int& outMaxPlayers, std::string& outDefaultMap)
+{
+	outMinPlayers = 1;
+	outMaxPlayers = 60;
+	outDefaultMap.clear();
+
+	bool found = false;
+
+	if (pszPlaylist && pszPlaylist[0] && g_pPlaylistKeyValues && *g_pPlaylistKeyValues)
+	{
+		KeyValues* pPlaylists = (*g_pPlaylistKeyValues)->FindKey("Playlists");
+		if (pPlaylists)
+		{
+			KeyValues* pCur = pPlaylists->FindKey(pszPlaylist);
+			bool hasMin = false;
+			bool hasMax = false;
+			std::string firstListedMap;
+
+			// Walk playlist -> inherit chain (up to 4 hops) so inherited vars/maps resolve accurately.
+			for (int depth = 0; pCur != nullptr && depth < 4; ++depth)
+			{
+				found = true;
+
+				if (KeyValues* pVars = pCur->FindKey("vars"))
+				{
+					if (!hasMin && pVars->FindKey("min_players"))
+					{
+						outMinPlayers = pVars->GetInt("min_players", 1);
+						hasMin = true;
+					}
+					if (!hasMax && pVars->FindKey("max_players"))
+					{
+						outMaxPlayers = pVars->GetInt("max_players", 60);
+						hasMax = true;
+					}
+				}
+
+				if (outDefaultMap.empty())
+				{
+					if (KeyValues* pGamemodes = pCur->FindKey("gamemodes"))
+					{
+						for (KeyValues* pGm = pGamemodes->GetFirstTrueSubKey(); pGm != nullptr && outDefaultMap.empty(); pGm = pGm->GetNextTrueSubKey())
+						{
+							KeyValues* pMaps = pGm->FindKey("maps");
+							if (!pMaps)
+								continue;
+
+							for (KeyValues* pMapKey = pMaps->GetFirstValue(); pMapKey != nullptr; pMapKey = pMapKey->GetNextValue())
+							{
+								const char* mapName = pMapKey->GetName();
+								if (!mapName || !mapName[0] || pMapKey->GetInt(nullptr, 1) <= 0)
+									continue;
+
+								if (firstListedMap.empty())
+									firstListedMap = mapName;
+
+								bool installed = (g_InstalledMaps.Count() == 0);
+								FOR_EACH_VEC(g_InstalledMaps, i)
+								{
+									if (V_stricmp(g_InstalledMaps[i].String(), mapName) == 0)
+									{
+										installed = true;
+										break;
+									}
+								}
+								if (installed)
+								{
+									outDefaultMap = mapName;
+									break;
+								}
+							}
+						}
+					}
+				}
+
+				const char* inheritName = pCur->GetString("inherit", "");
+				if (!inheritName || !inheritName[0] || V_stricmp(inheritName, pCur->GetName()) == 0)
+					break;
+				pCur = pPlaylists->FindKey(inheritName);
+			}
+
+			if (outDefaultMap.empty() && !firstListedMap.empty())
+				outDefaultMap = firstListedMap;
+		}
+	}
+
+	if (outMaxPlayers < 1)
+		outMaxPlayers = 60;
+	if (outMinPlayers < 1)
+		outMinPlayers = 1;
+	if (outMinPlayers > outMaxPlayers)
+		outMinPlayers = outMaxPlayers;
+
+	const int overrideMin = qm_min_players_override.GetInt();
+	if (overrideMin > 0)
+		outMinPlayers = (overrideMin <= outMaxPlayers) ? overrideMin : outMaxPlayers;
+
+	return found;
+}
 
 //-----------------------------------------------------------------------------
 // Purpose: Initializes the playlist globals

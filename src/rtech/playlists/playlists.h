@@ -6,6 +6,7 @@
 void Playlists_SDKInit(void);
 bool Playlists_Load(const char* pszPlaylist);
 bool Playlists_Parse(const char* pszPlaylist);
+bool Playlists_GetQuickMatchRules(const char* pszPlaylist, int& outMinPlayers, int& outMaxPlayers, std::string& outDefaultMap);
 
 ///////////////////////////////////////////////////////////////////////////////
 inline bool(*v_Playlists_Load)(const char* pszPlaylist);

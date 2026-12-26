@@ -10,6 +10,8 @@ void DirectX_Shutdown();
 
 extern HRESULT __stdcall Present(IDXGISwapChain* pSwapChain, UINT nSyncInterval, UINT nFlags);
 extern bool LoadTextureBuffer(unsigned char* buffer, int len, ID3D11ShaderResourceView** out_srv, int* out_width, int* out_height);
+extern void HostMigration_RenderThreadFrozenFrame();
+extern void HostMigration_ReleaseFrozenFrames();
 
 extern void ResetInput();
 

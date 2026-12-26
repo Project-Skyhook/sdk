@@ -225,6 +225,16 @@ void CStatsClient::FetchPlayerProfileAsync(uint64_t steamId, std::function<void(
 					prof.revives = JsonGetIntOr(p, "revives", 0);
 					prof.respawns = JsonGetIntOr(p, "respawns", 0);
 					prof.playtimeSec = JsonGetIntOr(p, "playtime_sec", 0);
+					prof.rankedRP = JsonGetIntOr(p, "ranked_rp", 0);
+					prof.rankedRPPeak = (std::max)(prof.rankedRP, JsonGetIntOr(p, "ranked_rp_peak", 0));
+					prof.rankedMatches = JsonGetIntOr(p, "ranked_matches", 0);
+					prof.rankedWins = JsonGetIntOr(p, "ranked_wins", 0);
+					prof.rankedTop5 = JsonGetIntOr(p, "ranked_top5", 0);
+					prof.rankedKills = JsonGetIntOr(p, "ranked_kills", 0);
+					prof.rankedDeaths = JsonGetIntOr(p, "ranked_deaths", 0);
+					prof.rankedAssists = JsonGetIntOr(p, "ranked_assists", 0);
+					prof.rankedDamage = JsonGetIntOr(p, "ranked_damage", 0);
+					prof.rankedLadderPos = JsonGetIntOr(p, "ranked_ladder_pos", 0);
 
 					const std::string cloudLoadout = JsonGetStrOr(p, "loadout_json");
 					if (!cloudLoadout.empty() && cloudLoadout != "{}")
@@ -507,6 +517,47 @@ void CStatsClient::ApplyOptimisticMatchReportJson(const std::string& jsonBody)
 		prof.respawns += respawns;
 		prof.playtimeSec += survivalSec;
 
+		// Optimistically update Ranked RP & competitive stats immediately on ranked match end
+		const std::string matchPlaylist = JsonGetStrOr(doc, "playlist");
+		std::string plLow = matchPlaylist;
+		for (char& ch : plLow) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+		if (plLow.find("rank") != std::string::npos)
+		{
+			int tierFloor = 0, entryCost = 0;
+			if (prof.rankedRP >= 10000)     { tierFloor = 10000; entryCost = 60; }
+			else if (prof.rankedRP >= 7200) { tierFloor = 7200;  entryCost = 48; }
+			else if (prof.rankedRP >= 4800) { tierFloor = 4800;  entryCost = 36; }
+			else if (prof.rankedRP >= 2800) { tierFloor = 2800;  entryCost = 24; }
+			else if (prof.rankedRP >= 1200) { tierFloor = 1200;  entryCost = 12; }
+
+			const int pRank = placement > 0 ? placement : 20;
+			int placePts = 0;
+			if (pRank == 1) placePts = 100;
+			else if (pRank == 2) placePts = 60;
+			else if (pRank <= 4) placePts = 40;
+			else if (pRank <= 6) placePts = 30;
+			else if (pRank <= 8) placePts = 20;
+			else if (pRank <= 10) placePts = 10;
+
+			int kaMult = 10;
+			if (pRank == 1) kaMult = 25;
+			else if (pRank <= 3) kaMult = 20;
+			else if (pRank <= 5) kaMult = 15;
+			else if (pRank <= 10) kaMult = 12;
+
+			const int kaCount = (std::min)(5, kills + assists);
+			const int rawNewRP = prof.rankedRP + placePts + kaCount * kaMult - entryCost;
+			prof.rankedRP = (std::max)(tierFloor, (std::min)(1000000, rawNewRP));
+			prof.rankedRPPeak = (std::max)(prof.rankedRPPeak, prof.rankedRP);
+			prof.rankedMatches += 1;
+			prof.rankedWins += won ? 1 : 0;
+			prof.rankedTop5 += (placement > 0 && placement <= 5) ? 1 : 0;
+			prof.rankedKills += kills;
+			prof.rankedDeaths += deaths;
+			prof.rankedAssists += assists;
+			prof.rankedDamage += damage;
+		}
+
 		const std::string legend = JsonGetStrOr(p, "legend");
 		if (!legend.empty())
 		{
@@ -759,6 +810,16 @@ bool CStatsClient::SaveLocalProfile(const PlayerStatsProfile_t& prof) const
 		doc.AddMember("revives", prof.revives, alloc);
 		doc.AddMember("respawns", prof.respawns, alloc);
 		doc.AddMember("playtime_sec", prof.playtimeSec, alloc);
+		doc.AddMember("ranked_rp", prof.rankedRP, alloc);
+		doc.AddMember("ranked_rp_peak", prof.rankedRPPeak, alloc);
+		doc.AddMember("ranked_matches", prof.rankedMatches, alloc);
+		doc.AddMember("ranked_wins", prof.rankedWins, alloc);
+		doc.AddMember("ranked_top5", prof.rankedTop5, alloc);
+		doc.AddMember("ranked_kills", prof.rankedKills, alloc);
+		doc.AddMember("ranked_deaths", prof.rankedDeaths, alloc);
+		doc.AddMember("ranked_assists", prof.rankedAssists, alloc);
+		doc.AddMember("ranked_damage", prof.rankedDamage, alloc);
+		doc.AddMember("ranked_ladder_pos", prof.rankedLadderPos, alloc);
 
 		rapidjson::Value legArr(rapidjson::kArrayType);
 		for (const auto& le : prof.legends)
@@ -842,6 +903,16 @@ bool CStatsClient::LoadLocalProfile(uint64_t steamId, PlayerStatsProfile_t& outP
 		outProf.revives = JsonGetIntOr(doc, "revives");
 		outProf.respawns = JsonGetIntOr(doc, "respawns");
 		outProf.playtimeSec = JsonGetIntOr(doc, "playtime_sec");
+		outProf.rankedRP = JsonGetIntOr(doc, "ranked_rp");
+		outProf.rankedRPPeak = (std::max)(outProf.rankedRP, JsonGetIntOr(doc, "ranked_rp_peak"));
+		outProf.rankedMatches = JsonGetIntOr(doc, "ranked_matches");
+		outProf.rankedWins = JsonGetIntOr(doc, "ranked_wins");
+		outProf.rankedTop5 = JsonGetIntOr(doc, "ranked_top5");
+		outProf.rankedKills = JsonGetIntOr(doc, "ranked_kills");
+		outProf.rankedDeaths = JsonGetIntOr(doc, "ranked_deaths");
+		outProf.rankedAssists = JsonGetIntOr(doc, "ranked_assists");
+		outProf.rankedDamage = JsonGetIntOr(doc, "ranked_damage");
+		outProf.rankedLadderPos = JsonGetIntOr(doc, "ranked_ladder_pos");
 		outProf.loadoutJson = LoadLocalLoadout(steamId);
 
 		if (doc.HasMember("legends") && doc["legends"].IsArray())
@@ -940,6 +1011,9 @@ void CStatsClient::SetLastMatchSummaryFromJson(const std::string& jsonBody)
 	s.xpEarned = JsonGetIntOr(doc, "xp_earned");
 	s.previousXP = JsonGetIntOr(doc, "previous_xp");
 	s.newXP = JsonGetIntOr(doc, "new_xp", s.previousXP + s.xpEarned);
+	s.isRanked = JsonGetBoolOr(doc, "is_ranked", false);
+	s.rankedScorePrev = JsonGetIntOr(doc, "ranked_score_prev", 0);
+	s.rankedScoreNew = JsonGetIntOr(doc, "ranked_score_new", s.rankedScorePrev);
 
 	if (doc.HasMember("xp_match") && doc["xp_match"].IsArray())
 	{
@@ -1066,6 +1140,9 @@ bool CStatsClient::SaveLocalLastMatch(const LastMatchSummary_t& s) const
 		doc.AddMember("xp_earned", s.xpEarned, alloc);
 		doc.AddMember("previous_xp", s.previousXP, alloc);
 		doc.AddMember("new_xp", s.newXP, alloc);
+		doc.AddMember("is_ranked", s.isRanked, alloc);
+		doc.AddMember("ranked_score_prev", s.rankedScorePrev, alloc);
+		doc.AddMember("ranked_score_new", s.rankedScoreNew, alloc);
 
 		rapidjson::Value xpMatchArr(rapidjson::kArrayType);
 		rapidjson::Value xpCountArr(rapidjson::kArrayType);
@@ -1151,6 +1228,9 @@ bool CStatsClient::LoadLocalLastMatch(uint64_t steamId, LastMatchSummary_t& outS
 		outSummary.xpEarned = JsonGetIntOr(doc, "xp_earned");
 		outSummary.previousXP = JsonGetIntOr(doc, "previous_xp");
 		outSummary.newXP = JsonGetIntOr(doc, "new_xp", outSummary.previousXP + outSummary.xpEarned);
+		outSummary.isRanked = JsonGetBoolOr(doc, "is_ranked", false);
+		outSummary.rankedScorePrev = JsonGetIntOr(doc, "ranked_score_prev", 0);
+		outSummary.rankedScoreNew = JsonGetIntOr(doc, "ranked_score_new", outSummary.rankedScorePrev);
 
 		if (doc.HasMember("xp_match") && doc["xp_match"].IsArray())
 		{
@@ -1314,6 +1394,89 @@ void CStatsClient::SetPlayerLoadoutSlotAsync(uint64_t steamId, const std::string
 		if (!ok)
 		{
 			Warning(eDLL_T::SERVER, "[SkyhookStats] Failed to sync loadout slot to D1 (HTTP %ld): %s %s\n",
+				status, err.c_str(), resp.c_str());
+		}
+	}).detach();
+}
+
+void CStatsClient::SetPlayerLoadoutSlotsBatchJsonAsync(uint64_t steamId, const std::string& patchJson)
+{
+	if (steamId == 0 || patchJson.empty())
+		return;
+
+	rapidjson::Document patchDoc;
+	patchDoc.Parse(patchJson.c_str(), patchJson.size());
+	if (patchDoc.HasParseError() || !patchDoc.IsObject() || patchDoc.MemberCount() == 0)
+		return;
+
+	std::string updatedFullJson;
+	std::string cleanPatchJson;
+	{
+		std::lock_guard<std::mutex> lock(m_Mutex);
+		auto& prof = m_Profiles[steamId];
+		prof.steamId = steamId;
+		if (prof.loadoutJson.empty())
+			prof.loadoutJson = LoadLocalLoadout(steamId);
+
+		rapidjson::Document doc;
+		if (!prof.loadoutJson.empty())
+			doc.Parse(prof.loadoutJson.c_str(), prof.loadoutJson.size());
+		if (doc.HasParseError() || !doc.IsObject())
+			doc.SetObject();
+
+		auto& alloc = doc.GetAllocator();
+		rapidjson::Document outPatch;
+		outPatch.SetObject();
+		auto& pAlloc = outPatch.GetAllocator();
+
+		for (auto it = patchDoc.MemberBegin(); it != patchDoc.MemberEnd(); ++it)
+		{
+			if (!it->name.IsString() || !it->value.IsString())
+				continue;
+			const char* k = it->name.GetString();
+			const rapidjson::SizeType kLen = it->name.GetStringLength();
+			const char* v = it->value.GetString();
+			const rapidjson::SizeType vLen = it->value.GetStringLength();
+			if (kLen == 0 || vLen == 0)
+				continue;
+
+			auto existing = doc.FindMember(k);
+			if (existing != doc.MemberEnd())
+				existing->value.SetString(v, vLen, alloc);
+			else
+				doc.AddMember(rapidjson::Value(k, kLen, alloc), rapidjson::Value(v, vLen, alloc), alloc);
+
+			outPatch.AddMember(rapidjson::Value(k, kLen, pAlloc), rapidjson::Value(v, vLen, pAlloc), pAlloc);
+		}
+
+		if (outPatch.MemberCount() == 0)
+			return;
+
+		rapidjson::StringBuffer sb;
+		JSON_DocumentToBufferDeserialize(doc, sb);
+		updatedFullJson.assign(sb.GetString(), sb.GetSize());
+		prof.loadoutJson = updatedFullJson;
+
+		rapidjson::StringBuffer psb;
+		JSON_DocumentToBufferDeserialize(outPatch, psb);
+		cleanPatchJson.assign(psb.GetString(), psb.GetSize());
+	}
+
+	SaveLocalLoadout(steamId, updatedFullJson);
+
+	if (!IsEnabled())
+		return;
+
+	const std::string apiKey = GetServerApiKey();
+	std::thread([this, steamId, cleanPatchJson, apiKey]()
+	{
+		std::string resp, err;
+		long status = 0;
+		const bool ok = HttpRequest("PUT", "/v1/player/" + std::to_string(steamId) + "/loadout",
+			cleanPatchJson, apiKey, resp, status, err) && (status == 200);
+		if (!ok)
+		{
+			Warning(eDLL_T::SERVER, "[SkyhookStats] Failed to sync loadout batch to D1 (HTTP %ld): %s %s\n",
 				status, err.c_str(), resp.c_str());
 		}
 	}).detach();

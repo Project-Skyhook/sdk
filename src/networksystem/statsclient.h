@@ -49,6 +49,16 @@ struct PlayerStatsProfile_t
 	int revives = 0;
 	int respawns = 0;
 	int playtimeSec = 0;
+	int rankedRP = 0;
+	int rankedRPPeak = 0;
+	int rankedMatches = 0;
+	int rankedWins = 0;
+	int rankedTop5 = 0;
+	int rankedKills = 0;
+	int rankedDeaths = 0;
+	int rankedAssists = 0;
+	int rankedDamage = 0;
+	int rankedLadderPos = 0;
 	std::string loadoutJson;
 	bool banned = false;
 	std::string banReason;
@@ -136,6 +146,9 @@ struct LastMatchSummary_t
 	int xpEarned = 0;
 	int previousXP = 0;
 	int newXP = 0;
+	bool isRanked = false;
+	int rankedScorePrev = 0;
+	int rankedScoreNew = 0;
 	int xpMatch[20] = {};
 	int xpCount[20] = {};
 	std::vector<LastMatchSquadMember_t> squad;
@@ -179,6 +192,7 @@ public:
 	std::string LoadLocalLoadout(uint64_t steamId) const;
 	std::string GetPlayerLoadoutSlot(uint64_t steamId, const std::string& slotKey) const;
 	void SetPlayerLoadoutSlotAsync(uint64_t steamId, const std::string& slotKey, const std::string& itemGuid);
+	void SetPlayerLoadoutSlotsBatchJsonAsync(uint64_t steamId, const std::string& patchJson);
 
 private:
 	void ApplyOptimisticMatchReportJson(const std::string& jsonBody);

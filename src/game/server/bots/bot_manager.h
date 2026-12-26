@@ -1,6 +1,7 @@
 //=============================================================================//
 //
-// Purpose: Skyhook Bot Manager — Utility AI brain, lifecycle, autofill, & API
+// Purpose: Skyhook Bot Manager — Utility AI brain, Cover-Peek controller,
+//          Squad Threat Sharing, Lifecycle, Autofill, Rich Debug Overlays, & API
 //
 //=============================================================================//
 #ifndef SKYHOOK_BOT_MANAGER_H
@@ -19,6 +20,10 @@ extern ConVar bot_backfill_kick;
 extern ConVar bot_name_prefix;
 extern ConVar bot_allow_combat;
 extern ConVar bot_debug_draw;
+extern ConVar bot_debug_filter_id;
+extern ConVar bot_debug_draw_nav;
+extern ConVar bot_debug_draw_combat;
+extern ConVar bot_debug_draw_brain;
 
 namespace SkyhookBots
 {
@@ -38,11 +43,18 @@ namespace SkyhookBots
 		int  SpawnBots(int count, int forcedTeam, bool fromConsoleThread);
 		void KickAllBots();
 		bool KickOneBotForHuman();
+		void TriggerImmediateAutofill() { m_nextAutofillTime = 0.0f; }
 
 		// Squirrel bridge API
 		int  GetBotGoal(const CPlayer* pPlayer) const;
 		int  GetTargetEntIndex(const CPlayer* pPlayer) const;
 		bool HasTargetLOS(const CPlayer* pPlayer) const;
+		bool DidLastPathFail(const CPlayer* pPlayer) const;
+		bool IsInCover(const CPlayer* pPlayer) const;
+		bool FindCoverPointForScript(const CPlayer* pPlayer, const Vector3D& threatPos, Vector3D& outCoverPos) const;
+		void SetDebugLabel(const CPlayer* pPlayer, const char* label);
+		void SetSquadRole(const CPlayer* pPlayer, int roleIndex);
+		void SetMeleeOnly(const CPlayer* pPlayer, bool meleeOnly);
 		void SetScriptOrder(const CPlayer* pPlayer, BotGoalType_e goalType, const Vector3D& targetPos,
 			float durationSec, int extraButtons, bool hasLookTarget = false, const Vector3D& lookTarget = Vector3D(0, 0, 0));
 		void ClearScriptOrder(const CPlayer* pPlayer);
@@ -62,7 +74,9 @@ namespace SkyhookBots
 		BotGoalType_e EvaluateUtilityGoal(CPlayer* pBot, BotState_t& state, CPlayer* pTarget,
 			float curTime, Vector3D& outGoalPos, bool& outHasGoalPos);
 
-		void DrawDebugOverlay(CPlayer* pBot, const BotState_t& state, CPlayer* pTarget) const;
+		void ShareThreatWithSquad(CPlayer* pSpotter, CPlayer* pEnemy, float curTime);
+		void DrawDebugOverlay(CPlayer* pBot, const BotState_t& state, CPlayer* pTarget, int dbgLevel, bool isFocusedBot) const;
+		int  ResolveFocusedDebugBotEdict() const;
 		int  PickNextBotTeam() const;
 		void GenerateBotName(char* outBuf, size_t bufSize);
 

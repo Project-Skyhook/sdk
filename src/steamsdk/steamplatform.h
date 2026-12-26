@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace SteamPlatform
@@ -18,6 +19,7 @@ namespace SteamPlatform
 
 	inline constexpr int kSteamChannelToServer = 0;
 	inline constexpr int kSteamChannelToClient = 1;
+	inline constexpr int kSteamChannelMigration = 2;
 
 	struct ServerListing_t
 	{
@@ -39,6 +41,8 @@ namespace SteamPlatform
 		std::string pingLocation;
 		std::string region;
 		int tickRate = 0;
+		int numBots = 0;
+		bool joinLocked = false;
 		bool hidden = false;
 		bool isDedicated = false;
 	};
@@ -56,8 +60,10 @@ namespace SteamPlatform
 		uint16_t port = 37015;
 		uint32_t checksum = 0;
 		int numPlayers = 0;
+		int numBots = 0;
 		int maxPlayers = 60;
 		int visibility = 2;      // 0 = Offline, 1 = Hidden/Friends, 2 = Public
+		bool joinLocked = false;
 		std::string pingLocation;
 		std::string region;
 		int tickRate = 0;
@@ -73,8 +79,12 @@ namespace SteamPlatform
 		bool isLeader = false;
 		bool inMatch = false;
 		int level = 1;
+		int xp = 0;
 		int kills = 0;
+		int deaths = 0;
 		int wins = 0;
+		int damage = 0;
+		int matches = 0;
 		std::string pingLocation;
 	};
 
@@ -111,6 +121,8 @@ namespace SteamPlatform
 		std::string map;
 		uint64_t queueLobbyId = 0;
 		int queuedPlayers = 0;
+		int minPlayers = 1;
+		int maxPlayers = 60;
 		int waitSecondsLeft = 0;
 		uint64_t electedHostSteamId = 0;
 		bool weAreElectedHost = false;
@@ -140,6 +152,8 @@ namespace SteamPlatform
 		std::function<void(const PartyChatMessage_t& msg)> onPartyChatMessage;
 		std::function<void(const std::string& playlist, const std::string& map)> onQuickMatchHostElected;
 		std::function<void(const ServerListing_t& server)> onQuickMatchConnectTarget;
+		std::function<void(uint64_t lobbyId, uint64_t departedSteamId)> onMatchLobbyHostLeft;
+		std::function<void(uint64_t newHostSteamId, uint64_t lobbyId, uint32_t seq, const std::string& netKey, const std::string& map, const std::string& playlist, const std::string& serverName)> onMatchLobbyMigratedHost;
 	};
 
 	struct TransportStats_t
@@ -207,6 +221,7 @@ namespace SteamPlatform
 	bool IsInitialized();
 	bool IsOverlayEnabled();
 	bool IsOverlayActive();
+	uint32_t GetServerRealTime();
 
 	uint64_t GetSteamID();
 	uint32_t GetAppID();
@@ -234,6 +249,16 @@ namespace SteamPlatform
 	uint64_t GetHostedLobbyID();
 	bool OpenLobbyInviteDialog();
 
+	// Active Match Lobby membership & Live Host Migration election (ISteamMatchmaking).
+	bool JoinMatchLobby(uint64_t lobbyId);
+	void LeaveMatchLobby();
+	uint64_t GetJoinedMatchLobbyID();
+	void GetMatchLobbyMembers(std::vector<uint64_t>& outMembers);
+	std::string GetUserPersonaNameById(uint64_t steamId);
+	bool ElectMigrationHost(const std::unordered_set<uint64_t>& excludeIds, uint64_t& outWinnerId, std::string& outWinnerName);
+	void NotifyMatchLobbyHostDeparting(uint64_t oldHostSteamId);
+	void PublishMatchLobbyMigratedHost(uint64_t newHostSteamId, const std::string& netKey, uint32_t seq, const std::string& map, const std::string& playlist, const std::string& serverName);
+
 	// Pre-Game Party / Squad System (ISteamMatchmaking 3-slot Party Lobby).
 	bool CreateParty(int maxMembers = 3, bool friendsOnly = true);
 	bool JoinPartyLobby(uint64_t lobbyId);
@@ -241,6 +266,8 @@ namespace SteamPlatform
 	bool InviteFriendToParty(uint64_t friendSteamId);
 	bool OpenPartyInviteDialog();
 	void SetPartyMemberState(const std::string& legend, const std::string& skin, bool ready, int level, int kills, int wins, bool inMatch = false);
+	void SetPartyMemberCosmetics(const std::string& legend, const std::string& skin);
+	void SetPartyMemberStats(int level, int xp, int kills, int deaths, int wins, int damage, int matches);
 	void SetPartyPlaylist(const std::string& playlist, const std::string& map);
 	void SetPartyStateString(const std::string& state);
 	void SetPartyPrivacy(bool friendsOnly);
@@ -248,8 +275,8 @@ namespace SteamPlatform
 	bool SendPartyChat(const std::string& message);
 	PartyState_t GetPartyState();
 
-	// Quick Match / Auto-Queue with Lowest-Ping Listen-Host Election.
-	bool StartQuickMatch(const std::string& playlist, const std::string& defaultMap, bool canHost = true, int waitSeconds = 8);
+	// Quick Match / Auto-Queue with playlist min_players & Lowest-Ping Listen-Host Election.
+	bool StartQuickMatch(const std::string& playlist, const std::string& defaultMap, bool canHost = true, int minPlayers = 1, int maxPlayers = 60, int waitSeconds = 5);
 	void CancelQuickMatch();
 	void NotifyQuickMatchHostReady(const ServerListing_t& hostedListing);
 	QuickMatchState_t GetQuickMatchState();
@@ -295,6 +322,10 @@ namespace SteamPlatform
 	// Non-blocking poll for one incoming game datagram on `channel`.
 	bool ReceiveP2PMessage(int channel, bool useGameServer, uint64_t& outRemoteSteamId, void* outBuf, int maxLen, int& outLen);
 
+	// Reliable Steam SDR channel helpers (used for Host Migration checkpoints & handoff control).
+	bool SendReliableP2PMessage(uint64_t remoteSteamId, int channel, const void* data, int length);
+	bool ReceiveReliableP2PMessage(int channel, uint64_t& outRemoteSteamId, std::vector<uint8_t>& outBuf);
+
 	// Human-readable Steam Datagram Relay availability status.
 	std::string GetRelayNetworkStatusString(bool useGameServer);
 	TransportStats_t GetTransportStats();
@@ -315,6 +346,8 @@ namespace SteamPlatform
 
 	// position: 0 = top-left, 1 = top-right, 2 = bottom-left, 3 = bottom-right
 	void SetOverlayNotificationPosition(int position);
+	bool OpenUserProfileOverlay(uint64_t steamId);
+	bool OpenAddFriendOverlay(uint64_t steamId);
 
 	bool SetRichPresence(const char* key, const char* value);
 	void ClearRichPresence();

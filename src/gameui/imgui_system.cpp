@@ -12,7 +12,9 @@
 #include "filesystem/filesystem.h"
 #include "inputsystem/inputsystem.h"
 #include "imgui_system.h"
+#include "skyhook_ui.h"
 #include "imgui/misc/ImGuiNotify.hpp"
+#include "networksystem/hostmigration.h"
 
 //-----------------------------------------------------------------------------
 // Constructors/Destructors.
@@ -434,6 +436,145 @@ void CImguiSystem::SampleFrame()
 			__FUNCTION__, shouldHaveInputFocus ? "enabled" : "disabled");
 	}
 
+	// Render sleek CS2/Source 2 Panorama Host Migration panel matching Skyhook console & server browser
+	// directly over the frozen live 3D frame.
+	{
+		const HostMigrationOverlayInfo_t info = g_HostMigration.GetOverlayInfo();
+		if (info.active)
+		{
+			const ImVec2 disp = io.DisplaySize;
+			if (disp.x > 1.0f && disp.y > 1.0f)
+			{
+				if (info.canCancel && ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+				{
+					g_HostMigration.AbortToLobby("Cancelled by player");
+				}
+				else if (ImDrawList* const dl = ImGui::GetForegroundDrawList())
+				{
+					// Subtle matte dim scrim so the frozen 3D match frame stays visible behind the panel.
+					dl->AddRectFilled(ImVec2(0.0f, 0.0f), disp, IM_COL32(10, 12, 15, 118));
+
+					const float cardW = (std::min)(500.0f, disp.x - 48.0f);
+					const float headerH = 38.0f;
+					const float footerH = 34.0f;
+					const float bodyH = 114.0f;
+					const float cardH = headerH + bodyH + footerH;
+					const float rounding = 4.0f;
+
+					const ImVec2 cMin(std::floor((disp.x - cardW) * 0.5f), std::floor((disp.y - cardH) * 0.5f));
+					const ImVec2 cMax(cMin.x + cardW, cMin.y + cardH);
+
+					// Soft multi-pass elevation shadow (zero hard outline, matching browser/console).
+					dl->AddRectFilled(ImVec2(cMin.x - 10.0f, cMin.y - 6.0f), ImVec2(cMax.x + 10.0f, cMax.y + 14.0f), IM_COL32(0, 0, 0, 52), rounding + 6.0f);
+					dl->AddRectFilled(ImVec2(cMin.x - 4.0f, cMin.y - 2.0f), ImVec2(cMax.x + 4.0f, cMax.y + 6.0f), IM_COL32(0, 0, 0, 88), rounding + 3.0f);
+
+					// Main matte charcoal body (#212325)
+					dl->AddRectFilled(cMin, cMax, SkyhookUI::ToU32(SkyhookUI::kWindowBg, 0.97f), rounding);
+
+					// CS2-style elevated header bar (#383A3D)
+					const ImVec2 hMax(cMax.x, cMin.y + headerH);
+					dl->AddRectFilled(cMin, hMax, SkyhookUI::ToU32(SkyhookUI::kHeaderBg, 1.0f), rounding, ImDrawFlags_RoundCornersTop);
+
+					// Header left: "SKYHOOK  |  HOST MIGRATION"
+					ImFont* const boldF = m_boldFont ? m_boldFont : ImGui::GetFont();
+					ImFont* const uiF   = m_uiFont   ? m_uiFont   : ImGui::GetFont();
+					ImFont* const monoF = m_monoFont ? m_monoFont : uiF;
+
+					const float hTextY = cMin.y + (headerH - 14.0f) * 0.5f;
+					dl->AddText(boldF, 13.5f, ImVec2(cMin.x + 16.0f, hTextY), SkyhookUI::ToU32(SkyhookUI::kTextPrimary), "SKYHOOK");
+					const ImVec2 brandSz = boldF->CalcTextSizeA(13.5f, FLT_MAX, 0.0f, "SKYHOOK");
+					const float sepX = cMin.x + 16.0f + brandSz.x + 11.0f;
+					dl->AddLine(ImVec2(sepX, cMin.y + 11.0f), ImVec2(sepX, hMax.y - 11.0f), SkyhookUI::ToU32(SkyhookUI::kTextDim, 0.55f), 1.0f);
+					dl->AddText(uiF, 13.5f, ImVec2(sepX + 11.0f, hTextY), SkyhookUI::ToU32(SkyhookUI::kTextMuted), "HOST MIGRATION");
+
+					// Header right: SDR badge + elapsed timer
+					char timeBuf[32];
+					V_snprintf(timeBuf, sizeof(timeBuf), "%.1fs", info.elapsedSeconds);
+					const ImVec2 timeSz = monoF->CalcTextSizeA(12.5f, FLT_MAX, 0.0f, timeBuf);
+					const float timeX = cMax.x - 16.0f - timeSz.x;
+					dl->AddText(monoF, 12.5f, ImVec2(timeX, cMin.y + (headerH - timeSz.y) * 0.5f), SkyhookUI::ToU32(SkyhookUI::kTextMuted), timeBuf);
+
+					const ImVec2 sdrSz = boldF->CalcTextSizeA(11.5f, FLT_MAX, 0.0f, "SDR");
+					const float pillW = sdrSz.x + 18.0f;
+					const float pillH = 20.0f;
+					const ImVec2 pillMin(timeX - 12.0f - pillW, cMin.y + (headerH - pillH) * 0.5f);
+					const ImVec2 pillMax(pillMin.x + pillW, pillMin.y + pillH);
+					dl->AddRectFilled(pillMin, pillMax, SkyhookUI::ToU32(SkyhookUI::kRecessedBg, 0.90f), 3.0f);
+					dl->AddCircleFilled(ImVec2(pillMin.x + 7.5f, (pillMin.y + pillMax.y) * 0.5f), 2.8f, SkyhookUI::ToU32(SkyhookUI::kGreen));
+					dl->AddText(boldF, 11.5f, ImVec2(pillMin.x + 13.5f, pillMin.y + (pillH - sdrSz.y) * 0.5f), SkyhookUI::ToU32(SkyhookUI::kGreenSoftText), "SDR");
+
+					// Body section
+					const float bodyTop = hMax.y;
+					const float t = static_cast<float>(ImGui::GetTime());
+
+					// Crisp animated ring spinner in neutral white-silver accent
+					const ImVec2 spinCenter(cMin.x + 28.0f, bodyTop + 31.0f);
+					const float spinR = 10.5f;
+					dl->AddCircle(spinCenter, spinR, SkyhookUI::ToU32(SkyhookUI::kAccentFill, 0.85f), 24, 2.2f);
+					dl->PathArcTo(spinCenter, spinR, t * 4.2f, t * 4.2f + 2.15f, 20);
+					const bool isRestoring = (info.state == HostMigrationState_e::HM_RESTORING);
+					const ImVec4 activeCol = isRestoring ? SkyhookUI::kGreen : SkyhookUI::kAccent;
+					dl->PathStroke(SkyhookUI::ToU32(activeCol), 0, 2.4f);
+
+					// Headline + status detail
+					dl->AddText(boldF, 16.5f, ImVec2(cMin.x + 50.0f, bodyTop + 14.0f), SkyhookUI::ToU32(SkyhookUI::kTextPrimary), info.headline.c_str());
+					dl->AddText(uiF, 13.5f, ImVec2(cMin.x + 50.0f, bodyTop + 36.0f), SkyhookUI::ToU32(SkyhookUI::kTextMuted), info.detail.c_str());
+
+					// Recessed info + progress strip (#17191B)
+					const ImVec2 stripMin(cMin.x + 16.0f, bodyTop + 62.0f);
+					const ImVec2 stripMax(cMax.x - 16.0f, bodyTop + 100.0f);
+					dl->AddRectFilled(stripMin, stripMax, SkyhookUI::ToU32(SkyhookUI::kRecessedBg, 1.0f), 3.0f);
+
+					char metaBuf[192];
+					V_snprintf(metaBuf, sizeof(metaBuf), "%s  /  %s",
+						info.mapName.empty() ? "match" : info.mapName.c_str(),
+						info.playlistName.empty() ? "survival" : info.playlistName.c_str());
+					dl->AddText(monoF, 12.0f, ImVec2(stripMin.x + 10.0f, stripMin.y + 6.0f), SkyhookUI::ToU32(SkyhookUI::kTextMuted), metaBuf);
+
+					const int pct = static_cast<int>(clamp(info.progress, 0.05f, 0.99f) * 100.0f);
+					char pctBuf[16];
+					V_snprintf(pctBuf, sizeof(pctBuf), "%d%%", pct);
+					const ImVec2 pctSz = monoF->CalcTextSizeA(12.0f, FLT_MAX, 0.0f, pctBuf);
+					dl->AddText(monoF, 12.0f, ImVec2(stripMax.x - 10.0f - pctSz.x, stripMin.y + 6.0f), SkyhookUI::ToU32(SkyhookUI::kTextPrimary), pctBuf);
+
+					// Slim rounded progress bar matching SkyhookUI::DrawCapacityBar
+					const ImVec2 barMin(stripMin.x + 10.0f, stripMax.y - 10.0f);
+					const ImVec2 barMax(stripMax.x - 10.0f, stripMax.y - 6.0f);
+					dl->AddRectFilled(barMin, barMax, SkyhookUI::ToU32(SkyhookUI::kCardBg, 1.0f), 2.0f);
+
+					const float pulse = 0.02f * std::sin(t * 4.5f);
+					const float frac = clamp(info.progress + pulse, 0.08f, 0.99f);
+					const float fillW = (barMax.x - barMin.x) * frac;
+					dl->AddRectFilled(barMin, ImVec2(barMin.x + fillW, barMax.y), SkyhookUI::ToU32(activeCol), 2.0f);
+
+					// Subtle footer toolbar (#2B2D30)
+					const ImVec2 fMin(cMin.x, cMax.y - footerH);
+					dl->AddRectFilled(fMin, cMax, SkyhookUI::ToU32(SkyhookUI::kToolbarBg, 1.0f), rounding, ImDrawFlags_RoundCornersBottom);
+
+					const char* leftNote = "Zero-reload handoff  -  BSP & RPaks pinned in memory";
+					const ImVec2 leftSz = uiF->CalcTextSizeA(12.0f, FLT_MAX, 0.0f, leftNote);
+					dl->AddText(uiF, 12.0f, ImVec2(fMin.x + 16.0f, fMin.y + (footerH - leftSz.y) * 0.5f), SkyhookUI::ToU32(SkyhookUI::kTextDim), leftNote);
+
+					if (info.canCancel)
+					{
+						const char* cancelTxt = "Cancel";
+						const ImVec2 cancelSz = uiF->CalcTextSizeA(12.0f, FLT_MAX, 0.0f, cancelTxt);
+						const float cancelX = cMax.x - 16.0f - cancelSz.x;
+						dl->AddText(uiF, 12.0f, ImVec2(cancelX, fMin.y + (footerH - cancelSz.y) * 0.5f), SkyhookUI::ToU32(SkyhookUI::kTextMuted), cancelTxt);
+
+						const ImVec2 escSz = monoF->CalcTextSizeA(11.0f, FLT_MAX, 0.0f, "ESC");
+						const float kW = escSz.x + 10.0f;
+						const float kH = 18.0f;
+						const ImVec2 kMin(cancelX - 6.0f - kW, fMin.y + (footerH - kH) * 0.5f);
+						const ImVec2 kMax(kMin.x + kW, kMin.y + kH);
+						dl->AddRectFilled(kMin, kMax, SkyhookUI::ToU32(SkyhookUI::kRecessedBg, 1.0f), 2.5f);
+						dl->AddText(monoF, 11.0f, ImVec2(kMin.x + 5.0f, kMin.y + (kH - escSz.y) * 0.5f), SkyhookUI::ToU32(SkyhookUI::kTextPrimary), "ESC");
+					}
+				}
+			}
+		}
+	}
+
 	ImGuiSystem_RenderNotifications();
 
 	ImGui::EndFrame();
@@ -473,11 +614,13 @@ void CImguiSystem::RenderFrame()
 {
 	Assert(IsInitialized());
 
-	if (!m_hasNewFrame.exchange(false) && !m_repeatFrame.exchange(false))
+	const bool migrating = g_HostMigration.IsMigrating();
+	if (!m_hasNewFrame.exchange(false) && !m_repeatFrame.exchange(false) && !migrating)
 		return;
 
 	AUTO_LOCK(m_snapshotBufferMutex);
-	ImGui_ImplDX11_RenderDrawData(&m_snapshotData.DrawData);
+	if (m_snapshotData.DrawData.CmdListsCount > 0)
+		ImGui_ImplDX11_RenderDrawData(&m_snapshotData.DrawData);
 }
 
 //-----------------------------------------------------------------------------

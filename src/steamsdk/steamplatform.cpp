@@ -42,6 +42,8 @@ namespace SteamPlatform
 		std::atomic<bool> s_bGameServerLoggedOn{ false };
 		std::atomic<uint64_t> s_uGameServerSteamId{ 0 };
 		std::atomic<uint64_t> s_uHostedLobbyId{ 0 };
+		std::atomic<uint64_t> s_uJoinedMatchLobbyId{ 0 };
+		uint32_t s_LastMatchLobbyMigrationSeq = 0;
 
 		std::atomic<bool> s_bAcceptIncomingSessions{ false };
 
@@ -74,6 +76,7 @@ namespace SteamPlatform
 		// Listen server lobby hosting state (main thread)
 		bool s_bCreatingLobby = false;
 		int s_LastLobbyVisibility = 0;
+		int s_LastLobbyJoinable = -1;
 		HostAdvertise_t s_DesiredLobbyInfo;
 		bool s_bHasDesiredLobby = false;
 		std::unordered_map<std::string, std::string> s_CachedLobbyData;
@@ -103,8 +106,12 @@ namespace SteamPlatform
 		std::string s_LocalPartySkin;
 		bool s_LocalPartyReady = false;
 		int s_LocalPartyLevel = 1;
+		int s_LocalPartyXP = 0;
 		int s_LocalPartyKills = 0;
+		int s_LocalPartyDeaths = 0;
 		int s_LocalPartyWins = 0;
+		int s_LocalPartyDamage = 0;
+		int s_LocalPartyMatches = 0;
 		bool s_LocalPartyInMatch = false;
 		std::string s_PartyDesiredPlaylist = "survival";
 		std::string s_PartyDesiredMap = "mp_rr_desertlands_64k_x_64k";
@@ -118,21 +125,33 @@ namespace SteamPlatform
 		{
 			std::mutex mutex;
 			bool active = false;
+			uint64_t sessionToken = 0;
 			std::string stage = "idle";
 			std::string statusText;
 			std::string playlist;
 			std::string defaultMap;
 			bool canHost = true;
-			int waitSeconds = 8;
+			int minPlayers = 1;
+			int maxPlayers = 60;
+			int waitSeconds = 5;
 			uint64_t queueLobbyId = 0;
 			bool searchingExistingServers = false;
+			bool needQueueSearchMainThread = false;
 			bool searchingQueueLobbies = false;
 			bool creatingQueueLobby = false;
+			bool hasPendingDirectConnect = false;
+			ServerListing_t pendingDirectConnect{};
+			bool readyReached = false;
 			std::chrono::steady_clock::time_point stageStartTime;
+			std::chrono::steady_clock::time_point readyStartTime;
+			std::chrono::steady_clock::time_point lastLiveRescanTime;
 			uint64_t electedHostSteamId = 0;
 			bool weAreElectedHost = false;
 			bool hostCallbackFired = false;
+			std::unordered_set<uint64_t> excludedHosts;
 			std::string lastQueueTarget;
+			uint64_t pendingLeaveQueueLobbyId = 0;
+			std::chrono::steady_clock::time_point pendingLeaveQueueAt;
 		};
 		QuickMatchInternal_t s_QuickMatch;
 
@@ -195,6 +214,41 @@ namespace SteamPlatform
 			return !out.steamId.empty() || (!out.address.empty() && out.port > 0);
 		}
 
+		static bool TryReadQuickMatchTarget(CSteamID lobbySid, ServerListing_t& outTarget, std::string& outRaw)
+		{
+			ISteamMatchmaking* pMM = SteamMatchmaking();
+			if (!pMM || !lobbySid.IsValid())
+				return false;
+
+			auto tryParse = [&](const char* raw) -> bool
+			{
+				if (!raw || !raw[0])
+					return false;
+				uint64_t seq = 0;
+				if (!ParseTargetServer(raw, outTarget, seq))
+					return false;
+				outRaw = raw;
+				return true;
+			};
+
+			// 1. Check lobby-wide data (set when the elected host is also the lobby owner).
+			if (tryParse(pMM->GetLobbyData(lobbySid, "qm_target")))
+				return true;
+
+			// 2. Check per-member data (works even when the elected lowest-ping host is NOT the lobby owner!).
+			const int n = pMM->GetNumLobbyMembers(lobbySid);
+			for (int i = 0; i < n; ++i)
+			{
+				const CSteamID mid = pMM->GetLobbyMemberByIndex(lobbySid, i);
+				if (!mid.IsValid())
+					continue;
+				if (tryParse(pMM->GetLobbyMemberData(lobbySid, mid, "qm_target")))
+					return true;
+			}
+
+			return false;
+		}
+
 		static void PushLocalPartyMemberDataLocked(CSteamID lobbyId)
 		{
 			ISteamMatchmaking* pMM = SteamMatchmaking();
@@ -205,8 +259,12 @@ namespace SteamPlatform
 			pMM->SetLobbyMemberData(lobbyId, "sh_skin", s_LocalPartySkin.c_str());
 			pMM->SetLobbyMemberData(lobbyId, "sh_ready", s_LocalPartyReady ? "1" : "0");
 			pMM->SetLobbyMemberData(lobbyId, "sh_level", std::to_string(s_LocalPartyLevel).c_str());
+			pMM->SetLobbyMemberData(lobbyId, "sh_xp", std::to_string(s_LocalPartyXP).c_str());
 			pMM->SetLobbyMemberData(lobbyId, "sh_kills", std::to_string(s_LocalPartyKills).c_str());
+			pMM->SetLobbyMemberData(lobbyId, "sh_deaths", std::to_string(s_LocalPartyDeaths).c_str());
 			pMM->SetLobbyMemberData(lobbyId, "sh_wins", std::to_string(s_LocalPartyWins).c_str());
+			pMM->SetLobbyMemberData(lobbyId, "sh_damage", std::to_string(s_LocalPartyDamage).c_str());
+			pMM->SetLobbyMemberData(lobbyId, "sh_matches", std::to_string(s_LocalPartyMatches).c_str());
 			pMM->SetLobbyMemberData(lobbyId, "sh_in_match", s_LocalPartyInMatch ? "1" : "0");
 			const std::string pingLoc = GetLocalPingLocationString();
 			if (!pingLoc.empty())
@@ -280,8 +338,12 @@ namespace SteamPlatform
 				m.isLeader = (m.steamId == out.leaderSteamId);
 				const std::string lvl = getMemKey("sh_level");
 				m.level = lvl.empty() ? 1 : std::atoi(lvl.c_str());
+				m.xp = std::atoi(getMemKey("sh_xp").c_str());
 				m.kills = std::atoi(getMemKey("sh_kills").c_str());
+				m.deaths = std::atoi(getMemKey("sh_deaths").c_str());
 				m.wins = std::atoi(getMemKey("sh_wins").c_str());
+				m.damage = std::atoi(getMemKey("sh_damage").c_str());
+				m.matches = std::atoi(getMemKey("sh_matches").c_str());
 				m.pingLocation = getMemKey("sh_ping");
 				out.members.push_back(std::move(m));
 			}
@@ -566,6 +628,10 @@ namespace SteamPlatform
 			if (getKey("skyhook") != "1")
 				return false;
 
+			// Hide lobbies whose host has departed and hasn't been adopted by a new host yet.
+			if (!getKey("hm_departing").empty())
+				return false;
+
 			out = {};
 			out.serverId = "steam_lobby:" + std::to_string(lobbyId.ConvertToUint64());
 			out.name = getKey("name");
@@ -582,6 +648,7 @@ namespace SteamPlatform
 			out.netKey = getKey("netKey");
 			out.checksum = static_cast<uint32_t>(std::strtoul(getKey("checksum").c_str(), nullptr, 10));
 			out.numPlayers = std::atoi(getKey("players").c_str());
+			out.numBots = std::atoi(getKey("bots").c_str());
 			out.maxPlayers = std::atoi(getKey("maxPlayers").c_str());
 			out.pingLocation = getKey("pingLoc");
 			out.region = getKey("region");
@@ -589,6 +656,7 @@ namespace SteamPlatform
 				out.region = RegionFromPingLocationString(out.pingLocation);
 			out.tickRate = std::atoi(getKey("tickRate").c_str());
 			out.ping = EstimatePingFromLocationString(out.pingLocation);
+			out.joinLocked = (getKey("joinLocked") == "1");
 			out.hidden = (getKey("hidden") == "1");
 			out.isDedicated = false;
 
@@ -623,6 +691,7 @@ namespace SteamPlatform
 			const uint64_t hostId = SteamUser() ? SteamUser()->GetSteamID().ConvertToUint64() : 0;
 
 			setIfChanged("skyhook", "1");
+			setIfChanged("hm_departing", "");
 			setIfChanged("ver", info.version);
 			setIfChanged("name", info.name);
 			setIfChanged("desc", info.description);
@@ -630,6 +699,7 @@ namespace SteamPlatform
 			setIfChanged("playlist", info.playlist);
 			setIfChanged("checksum", std::to_string(info.checksum));
 			setIfChanged("players", std::to_string(info.numPlayers));
+			setIfChanged("bots", std::to_string(info.numBots));
 			setIfChanged("maxPlayers", std::to_string(info.maxPlayers));
 			setIfChanged("transport", info.transport.empty() ? std::string("steam") : info.transport);
 			setIfChanged("hostSteamId", hostId ? std::to_string(hostId) : std::string());
@@ -637,6 +707,7 @@ namespace SteamPlatform
 			setIfChanged("ip", info.ip);
 			setIfChanged("port", std::to_string(info.port));
 			setIfChanged("hidden", info.visibility == 1 ? "1" : "0");
+			setIfChanged("joinLocked", info.joinLocked ? "1" : "0");
 			const std::string pingLoc = info.pingLocation.empty() ? GetLocalPingLocationString() : info.pingLocation;
 			const std::string region = info.region.empty() ? (!pingLoc.empty() ? RegionFromPingLocationString(pingLoc) : GetLocalRegionTag()) : info.region;
 			if (!pingLoc.empty())
@@ -646,12 +717,19 @@ namespace SteamPlatform
 			if (info.tickRate > 0)
 				setIfChanged("tickRate", std::to_string(info.tickRate));
 
+			const int desiredJoinable = info.joinLocked ? 0 : 1;
 			if (info.visibility != s_LastLobbyVisibility)
 			{
 				const ELobbyType type = (info.visibility == 2) ? k_ELobbyTypePublic : k_ELobbyTypeFriendsOnly;
 				pMM->SetLobbyType(lobbyId, type);
-				pMM->SetLobbyJoinable(lobbyId, true);
+				pMM->SetLobbyJoinable(lobbyId, desiredJoinable != 0);
 				s_LastLobbyVisibility = info.visibility;
+				s_LastLobbyJoinable = desiredJoinable;
+			}
+			else if (desiredJoinable != s_LastLobbyJoinable)
+			{
+				pMM->SetLobbyJoinable(lobbyId, desiredJoinable != 0);
+				s_LastLobbyJoinable = desiredJoinable;
 			}
 		}
 
@@ -802,6 +880,7 @@ namespace SteamPlatform
 			CCallResult<CSteamCallbackHandler, LobbyMatchList_t> m_CallResultQuickMatchQueues;
 			CCallResult<CSteamCallbackHandler, LobbyCreated_t> m_CallResultQuickMatchQueueCreated;
 			CCallResult<CSteamCallbackHandler, LobbyEnter_t> m_CallResultQuickMatchQueueEntered;
+			CCallResult<CSteamCallbackHandler, LobbyEnter_t> m_CallResultMatchLobbyEntered;
 
 			void OnLobbyCreated(LobbyCreated_t* pParam, bool bIOFailure);
 			void OnLobbyMatchList(LobbyMatchList_t* pParam, bool bIOFailure);
@@ -810,6 +889,7 @@ namespace SteamPlatform
 			void OnQuickMatchQueuesFound(LobbyMatchList_t* pParam, bool bIOFailure);
 			void OnQuickMatchQueueCreated(LobbyCreated_t* pParam, bool bIOFailure);
 			void OnQuickMatchQueueEntered(LobbyEnter_t* pParam, bool bIOFailure);
+			void OnMatchLobbyEntered(LobbyEnter_t* pParam, bool bIOFailure);
 		};
 
 		void CSteamCallbackHandler::OnPersonaStateChange(PersonaStateChange_t* pParam)
@@ -885,6 +965,27 @@ namespace SteamPlatform
 			{
 				std::lock_guard<std::mutex> lock(s_PeerMutex);
 				allow = (s_KnownOutboundPeers.find(remoteId) != s_KnownOutboundPeers.end());
+			}
+
+			// Also allow direct P2P migration messages from peers in our active Match Lobby.
+			if (!allow && remoteId != 0 && SteamMatchmaking())
+			{
+				const uint64_t mlid = s_uJoinedMatchLobbyId.load(std::memory_order_acquire);
+				const uint64_t hlid = s_uHostedLobbyId.load(std::memory_order_acquire);
+				const uint64_t activeLid = mlid ? mlid : hlid;
+				if (activeLid != 0)
+				{
+					const CSteamID sid(activeLid);
+					const int n = SteamMatchmaking()->GetNumLobbyMembers(sid);
+					for (int i = 0; i < n; ++i)
+					{
+						if (SteamMatchmaking()->GetLobbyMemberByIndex(sid, i).ConvertToUint64() == remoteId)
+						{
+							allow = true;
+							break;
+						}
+					}
+				}
 			}
 
 			if (allow)
@@ -1003,18 +1104,14 @@ namespace SteamPlatform
 					std::lock_guard<std::mutex> lock(s_QuickMatch.mutex);
 					if (s_QuickMatch.active && s_QuickMatch.queueLobbyId == lid && !s_QuickMatch.weAreElectedHost)
 					{
-						const char* rawTarget = SteamMatchmaking()->GetLobbyData(lobbySid, "qm_target");
-						if (rawTarget && rawTarget[0] && s_QuickMatch.lastQueueTarget != rawTarget)
+						std::string rawTarget;
+						if (TryReadQuickMatchTarget(lobbySid, qmTarget, rawTarget) && s_QuickMatch.lastQueueTarget != rawTarget)
 						{
-							uint64_t seq = 0;
-							if (ParseTargetServer(rawTarget, qmTarget, seq))
-							{
-								s_QuickMatch.lastQueueTarget = rawTarget;
-								s_QuickMatch.stage = "connecting";
-								s_QuickMatch.statusText = "Joining elected host (" + qmTarget.name + ")...";
-								s_QuickMatch.active = false;
-								shouldConnect = true;
-							}
+							s_QuickMatch.lastQueueTarget = rawTarget;
+							s_QuickMatch.stage = "connecting";
+							s_QuickMatch.statusText = "Joining elected host (" + qmTarget.name + ")...";
+							s_QuickMatch.active = false;
+							shouldConnect = true;
 						}
 					}
 				}
@@ -1030,6 +1127,48 @@ namespace SteamPlatform
 						s_Callbacks.onQuickMatchConnectTarget(qmTarget);
 				}
 			}
+
+			// 4. Active Match Lobby updates (graceful host departure / migrated host announcement)
+			const uint64_t joinedMatchLid = s_uJoinedMatchLobbyId.load(std::memory_order_acquire);
+			if (joinedMatchLid != 0 && lid == joinedMatchLid)
+			{
+				const char* departing = SteamMatchmaking()->GetLobbyData(lobbySid, "hm_departing");
+				if (departing && departing[0])
+				{
+					const uint64_t depId = std::strtoull(departing, nullptr, 10);
+					if (depId != 0 && depId != GetSteamID() && s_Callbacks.onMatchLobbyHostLeft)
+					{
+						s_Callbacks.onMatchLobbyHostLeft(lid, depId);
+					}
+				}
+
+				const char* newHostStr = SteamMatchmaking()->GetLobbyData(lobbySid, "hm_new_host");
+				const char* seqStr = SteamMatchmaking()->GetLobbyData(lobbySid, "hm_seq");
+				if (newHostStr && newHostStr[0] && seqStr && seqStr[0])
+				{
+					const uint64_t newHostId = std::strtoull(newHostStr, nullptr, 10);
+					const uint32_t seq = static_cast<uint32_t>(std::strtoul(seqStr, nullptr, 10));
+					if (newHostId != 0 && seq > s_LastMatchLobbyMigrationSeq)
+					{
+						s_LastMatchLobbyMigrationSeq = seq;
+						const char* nk = SteamMatchmaking()->GetLobbyData(lobbySid, "hm_netkey");
+						const char* mp = SteamMatchmaking()->GetLobbyData(lobbySid, "map");
+						const char* pl = SteamMatchmaking()->GetLobbyData(lobbySid, "playlist");
+						const char* nm = SteamMatchmaking()->GetLobbyData(lobbySid, "name");
+						if (s_Callbacks.onMatchLobbyMigratedHost)
+						{
+							s_Callbacks.onMatchLobbyMigratedHost(
+								newHostId,
+								lid,
+								seq,
+								nk ? std::string(nk) : std::string(),
+								mp ? std::string(mp) : std::string(),
+								pl ? std::string(pl) : std::string(),
+								nm ? std::string(nm) : std::string());
+						}
+					}
+				}
+			}
 		}
 
 		void CSteamCallbackHandler::OnLobbyChatUpdate(LobbyChatUpdate_t* pParam)
@@ -1041,6 +1180,17 @@ namespace SteamPlatform
 			if (lid == s_uPartyLobbyId.load(std::memory_order_acquire))
 			{
 				EmitPartyUpdated();
+			}
+
+			const uint64_t joinedMatchLid = s_uJoinedMatchLobbyId.load(std::memory_order_acquire);
+			if (joinedMatchLid != 0 && lid == joinedMatchLid)
+			{
+				const uint32 change = pParam->m_rgfChatMemberStateChange;
+				const bool left = (change & (k_EChatMemberStateChangeLeft | k_EChatMemberStateChangeDisconnected | k_EChatMemberStateChangeKicked | k_EChatMemberStateChangeBanned)) != 0;
+				if (left && pParam->m_ulSteamIDUserChanged != 0 && s_Callbacks.onMatchLobbyHostLeft)
+				{
+					s_Callbacks.onMatchLobbyHostLeft(lid, pParam->m_ulSteamIDUserChanged);
+				}
 			}
 		}
 
@@ -1163,6 +1313,7 @@ namespace SteamPlatform
 			ISteamMatchmaking* pMM = SteamMatchmaking();
 			bool needCreate = false;
 			uint64_t joinLobbyId = 0;
+			int createMaxMembers = 60;
 
 			{
 				std::lock_guard<std::mutex> lock(s_QuickMatch.mutex);
@@ -1170,18 +1321,24 @@ namespace SteamPlatform
 				if (!s_QuickMatch.active)
 					return;
 
+				createMaxMembers = std::clamp(s_QuickMatch.maxPlayers, 2, 250);
+
 				if (!bIOFailure && pParam && pMM && pParam->m_nLobbiesMatching > 0)
 				{
+					// Prefer the most populated non-full, non-launched queue lobby so players consolidate.
+					int bestMembers = -1;
 					for (uint32 i = 0; i < pParam->m_nLobbiesMatching; ++i)
 					{
 						const CSteamID lid = pMM->GetLobbyByIndex(static_cast<int>(i));
 						const char* existingTarget = pMM->GetLobbyData(lid, "qm_target");
 						if (existingTarget && existingTarget[0])
 							continue; // already launched
-						if (pMM->GetNumLobbyMembers(lid) < pMM->GetLobbyMemberLimit(lid))
+						const int numMem = pMM->GetNumLobbyMembers(lid);
+						const int lim = pMM->GetLobbyMemberLimit(lid);
+						if (numMem < lim && numMem > bestMembers)
 						{
+							bestMembers = numMem;
 							joinLobbyId = lid.ConvertToUint64();
-							break;
 						}
 					}
 				}
@@ -1206,7 +1363,7 @@ namespace SteamPlatform
 			}
 			else if (needCreate && pMM)
 			{
-				const SteamAPICall_t hCall = pMM->CreateLobby(k_ELobbyTypePublic, 60);
+				const SteamAPICall_t hCall = pMM->CreateLobby(k_ELobbyTypePublic, createMaxMembers);
 				if (hCall != k_uAPICallInvalid)
 					m_CallResultQuickMatchQueueCreated.Set(hCall, this, &CSteamCallbackHandler::OnQuickMatchQueueCreated);
 			}
@@ -1228,18 +1385,22 @@ namespace SteamPlatform
 			const CSteamID lid(pParam->m_ulSteamIDLobby);
 			s_QuickMatch.queueLobbyId = pParam->m_ulSteamIDLobby;
 			s_QuickMatch.stage = "queuing";
+			s_QuickMatch.readyReached = false;
 			s_QuickMatch.stageStartTime = std::chrono::steady_clock::now();
-			s_QuickMatch.statusText = "Queuing for " + s_QuickMatch.playlist + " (finding players)...";
+			s_QuickMatch.lastLiveRescanTime = s_QuickMatch.stageStartTime;
+			s_QuickMatch.statusText = "In queue (1/" + std::to_string(s_QuickMatch.minPlayers) + " players) - waiting for players...";
 
 			pMM->SetLobbyData(lid, "skyhook_queue", "1");
 			pMM->SetLobbyData(lid, "qm_playlist", s_QuickMatch.playlist.c_str());
 			pMM->SetLobbyData(lid, "qm_map", s_QuickMatch.defaultMap.c_str());
+			pMM->SetLobbyData(lid, "qm_min_players", std::to_string(s_QuickMatch.minPlayers).c_str());
 			pMM->SetLobbyMemberData(lid, "qm_can_host", s_QuickMatch.canHost ? "1" : "0");
 			const std::string pingLoc = GetLocalPingLocationString();
 			if (!pingLoc.empty())
 				pMM->SetLobbyMemberData(lid, "qm_ping_loc", pingLoc.c_str());
 
-			LogClientTransport("Created Quick Match queue lobby " + std::to_string(s_QuickMatch.queueLobbyId));
+			LogClientTransport("Created Quick Match queue lobby " + std::to_string(s_QuickMatch.queueLobbyId) +
+				" (playlist=" + s_QuickMatch.playlist + ", minPlayers=" + std::to_string(s_QuickMatch.minPlayers) + ")");
 		}
 
 		void CSteamCallbackHandler::OnQuickMatchQueueEntered(LobbyEnter_t* pParam, bool bIOFailure)
@@ -1253,7 +1414,8 @@ namespace SteamPlatform
 				s_QuickMatch.creatingQueueLobby = true;
 				if (pMM)
 				{
-					const SteamAPICall_t hCall = pMM->CreateLobby(k_ELobbyTypePublic, 60);
+					const int createMax = std::clamp(s_QuickMatch.maxPlayers, 2, 250);
+					const SteamAPICall_t hCall = pMM->CreateLobby(k_ELobbyTypePublic, createMax);
 					if (hCall != k_uAPICallInvalid)
 						m_CallResultQuickMatchQueueCreated.Set(hCall, this, &CSteamCallbackHandler::OnQuickMatchQueueCreated);
 				}
@@ -1263,15 +1425,24 @@ namespace SteamPlatform
 			const CSteamID lid(pParam->m_ulSteamIDLobby);
 			s_QuickMatch.queueLobbyId = pParam->m_ulSteamIDLobby;
 			s_QuickMatch.stage = "queuing";
+			s_QuickMatch.readyReached = false;
 			s_QuickMatch.stageStartTime = std::chrono::steady_clock::now();
-			s_QuickMatch.statusText = "Joined matchmaking queue (" + std::to_string(pMM->GetNumLobbyMembers(lid)) + " players)...";
+			s_QuickMatch.lastLiveRescanTime = s_QuickMatch.stageStartTime;
+			const int count = pMM->GetNumLobbyMembers(lid);
+			s_QuickMatch.statusText = "In queue (" + std::to_string(count) + "/" + std::to_string(s_QuickMatch.minPlayers) + " players)...";
+
+			// Adopt queue lobby's chosen map if present so all queued players agree on the map.
+			const char* lobbyMap = pMM->GetLobbyData(lid, "qm_map");
+			if (lobbyMap && lobbyMap[0])
+				s_QuickMatch.defaultMap = lobbyMap;
 
 			pMM->SetLobbyMemberData(lid, "qm_can_host", s_QuickMatch.canHost ? "1" : "0");
 			const std::string pingLoc = GetLocalPingLocationString();
 			if (!pingLoc.empty())
 				pMM->SetLobbyMemberData(lid, "qm_ping_loc", pingLoc.c_str());
 
-			LogClientTransport("Joined Quick Match queue lobby " + std::to_string(s_QuickMatch.queueLobbyId));
+			LogClientTransport("Joined Quick Match queue lobby " + std::to_string(s_QuickMatch.queueLobbyId) +
+				" (" + std::to_string(count) + "/" + std::to_string(s_QuickMatch.minPlayers) + " players)");
 		}
 
 		void CSteamCallbackHandler::OnLobbyCreated(LobbyCreated_t* pParam, bool bIOFailure)
@@ -1296,10 +1467,49 @@ namespace SteamPlatform
 			s_uHostedLobbyId.store(pParam->m_ulSteamIDLobby, std::memory_order_release);
 			s_CachedLobbyData.clear();
 			s_LastLobbyVisibility = -1;
+			s_LastLobbyJoinable = -1;
 			ApplyLobbyData(lobbyId, s_DesiredLobbyInfo);
+			if (SteamMatchmaking())
+			{
+				SteamMatchmaking()->SetLobbyMemberData(lobbyId, "hm_can_host", "1");
+				const std::string loc = GetLocalPingLocationString();
+				if (!loc.empty())
+					SteamMatchmaking()->SetLobbyMemberData(lobbyId, "hm_ping_loc", loc.c_str());
+
+				// Leave any previous joined Match Lobby so we never hold two public server lobbies at once.
+				const uint64_t oldMatchLobby = s_uJoinedMatchLobbyId.exchange(0, std::memory_order_acq_rel);
+				if (oldMatchLobby != 0 && oldMatchLobby != pParam->m_ulSteamIDLobby)
+				{
+					const CSteamID oldSid(oldMatchLobby);
+					if (SteamMatchmaking()->GetLobbyOwner(oldSid).ConvertToUint64() == GetSteamID())
+					{
+						SteamMatchmaking()->SetLobbyData(oldSid, "skyhook", "0");
+					}
+					SteamMatchmaking()->LeaveLobby(oldSid);
+					LogClientTransport("Left previous Steam Match Lobby " + std::to_string(oldMatchLobby) + " after creating hosted lobby");
+				}
+			}
 
 			LogClientTransport("Created Steam Lobby " + std::to_string(pParam->m_ulSteamIDLobby) +
 				" for listen server '" + s_DesiredLobbyInfo.name + "'");
+		}
+
+		void CSteamCallbackHandler::OnMatchLobbyEntered(LobbyEnter_t* pParam, bool bIOFailure)
+		{
+			if (bIOFailure || !pParam || pParam->m_EChatRoomEnterResponse != k_EChatRoomEnterResponseSuccess || !SteamMatchmaking())
+			{
+				LogClientTransport("Failed to join Steam Match Lobby for host migration");
+				return;
+			}
+
+			const CSteamID lobbyId(pParam->m_ulSteamIDLobby);
+			s_uJoinedMatchLobbyId.store(pParam->m_ulSteamIDLobby, std::memory_order_release);
+			SteamMatchmaking()->SetLobbyMemberData(lobbyId, "hm_can_host", "1");
+			const std::string loc = GetLocalPingLocationString();
+			if (!loc.empty())
+				SteamMatchmaking()->SetLobbyMemberData(lobbyId, "hm_ping_loc", loc.c_str());
+
+			LogClientTransport("Joined Steam Match Lobby " + std::to_string(pParam->m_ulSteamIDLobby) + " (host migration ready)");
 		}
 
 		void CSteamCallbackHandler::OnLobbyMatchList(LobbyMatchList_t* pParam, bool bIOFailure)
@@ -1577,7 +1787,7 @@ namespace SteamPlatform
 		}
 
 		// Lowest-ping host election across all queued players using Valve SDR ping coordinates.
-		static uint64_t ElectLowestPingHost(CSteamID queueLobbyId)
+		static uint64_t ElectLowestPingHost(CSteamID queueLobbyId, const std::unordered_set<uint64_t>& excluded)
 		{
 			ISteamMatchmaking* pMM = SteamMatchmaking();
 			ISteamNetworkingUtils* pNetUtils = SteamNetworkingUtils();
@@ -1603,6 +1813,8 @@ namespace SteamPlatform
 					continue;
 				Candidate_t c;
 				c.steamId = mid.ConvertToUint64();
+				if (excluded.count(c.steamId) > 0)
+					continue;
 				const char* canHostStr = pMM->GetLobbyMemberData(queueLobbyId, mid, "qm_can_host");
 				c.canHost = (!canHostStr || !canHostStr[0] || std::strcmp(canHostStr, "0") != 0);
 				const char* locStr = pMM->GetLobbyMemberData(queueLobbyId, mid, "qm_ping_loc");
@@ -1657,81 +1869,266 @@ namespace SteamPlatform
 			return bestId;
 		}
 
+		static void LaunchQuickMatchLiveServerScan(uint64_t token, const std::string& targetPlaylist, int partySize, bool enterQueueIfNone)
+		{
+			std::thread([token, targetPlaylist, partySize, enterQueueIfNone]()
+			{
+				std::vector<ServerListing_t> servers;
+				std::string err;
+				QuerySteamServerList(GetAppID(), "", servers, err, 3500);
+
+				// Score candidate live servers: matching playlist + open human slots >= partySize + lowest SDR ping + best fill
+				const ServerListing_t* best = nullptr;
+				double bestScore = 1e9;
+				for (const auto& s : servers)
+				{
+					if (s.hidden || s.joinLocked)
+						continue;
+					if (!s.playlist.empty() && _stricmp(s.playlist.c_str(), targetPlaylist.c_str()) != 0)
+						continue;
+					const int maxP = (s.maxPlayers > 0) ? s.maxPlayers : 60;
+					const int humanCount = std::max(0, s.numPlayers - std::max(0, s.numBots));
+					if (humanCount + partySize > maxP)
+						continue;
+
+					const double ping = (s.ping >= 0) ? static_cast<double>(s.ping) : 110.0;
+					// Strongly prefer consolidating real humans into existing matches (bots get kicked to make room)
+					const double fillBonus = std::min(humanCount, 40) * 3.0 + std::min(s.numPlayers, 40) * 0.5;
+					const double score = ping - fillBonus;
+					if (!best || score < bestScore)
+					{
+						best = &s;
+						bestScore = score;
+					}
+				}
+
+				std::lock_guard<std::mutex> lock(s_QuickMatch.mutex);
+				if (!s_QuickMatch.active || s_QuickMatch.sessionToken != token)
+					return;
+
+				s_QuickMatch.searchingExistingServers = false;
+
+				if (best)
+				{
+					s_QuickMatch.pendingDirectConnect = *best;
+					s_QuickMatch.hasPendingDirectConnect = true;
+					s_QuickMatch.active = false;
+					s_QuickMatch.stage = "connecting";
+					s_QuickMatch.statusText = "Match found: " + best->name;
+					return;
+				}
+
+				if (enterQueueIfNone && s_QuickMatch.queueLobbyId == 0)
+				{
+					s_QuickMatch.stage = "queuing";
+					s_QuickMatch.needQueueSearchMainThread = true;
+					s_QuickMatch.statusText = "Finding matchmaking queue...";
+					s_QuickMatch.stageStartTime = std::chrono::steady_clock::now();
+				}
+			}).detach();
+		}
+
 		static void PumpQuickMatchMainThread()
 		{
 			ISteamMatchmaking* pMM = SteamMatchmaking();
 			if (!pMM)
 				return;
 
+			const auto now = std::chrono::steady_clock::now();
+
+			// Deferred cleanup of a queue lobby after the elected host published qm_target
+			// (gives waiting peers 3s to receive our member data before we leave the queue lobby).
+			uint64_t leaveOldQueueId = 0;
+			{
+				std::lock_guard<std::mutex> lock(s_QuickMatch.mutex);
+				if (s_QuickMatch.pendingLeaveQueueLobbyId != 0 && now >= s_QuickMatch.pendingLeaveQueueAt)
+				{
+					leaveOldQueueId = s_QuickMatch.pendingLeaveQueueLobbyId;
+					s_QuickMatch.pendingLeaveQueueLobbyId = 0;
+				}
+			}
+			if (leaveOldQueueId != 0)
+			{
+				pMM->LeaveLobby(CSteamID(leaveOldQueueId));
+				LogClientTransport("Left Quick Match queue lobby " + std::to_string(leaveOldQueueId) + " after host handoff");
+			}
+
 			bool fireHostElected = false;
 			std::string electPlaylist;
 			std::string electMap;
 			bool needSearchQueues = false;
 			std::string queueSearchPlaylist;
+			bool fireConnectTarget = false;
+			ServerListing_t connectTarget{};
+			uint64_t leaveQueueOnConnect = 0;
+			bool triggerLiveRescan = false;
+			uint64_t rescanToken = 0;
+			std::string rescanPlaylist;
 
 			{
 				std::lock_guard<std::mutex> lock(s_QuickMatch.mutex);
-				if (!s_QuickMatch.active)
-					return;
 
-				const auto now = std::chrono::steady_clock::now();
-				const int elapsed = static_cast<int>(
-					std::chrono::duration_cast<std::chrono::seconds>(now - s_QuickMatch.stageStartTime).count());
-
-				if (s_QuickMatch.stage == "queuing" && s_QuickMatch.queueLobbyId != 0)
+				if (s_QuickMatch.hasPendingDirectConnect)
 				{
-					const CSteamID lid(s_QuickMatch.queueLobbyId);
-					const int memberCount = pMM->GetNumLobbyMembers(lid);
-					const int remaining = std::max(0, s_QuickMatch.waitSeconds - elapsed);
-
-					if (remaining > 0)
+					s_QuickMatch.hasPendingDirectConnect = false;
+					connectTarget = s_QuickMatch.pendingDirectConnect;
+					leaveQueueOnConnect = s_QuickMatch.queueLobbyId;
+					s_QuickMatch.queueLobbyId = 0;
+					fireConnectTarget = true;
+				}
+				else if (s_QuickMatch.active)
+				{
+					if (s_QuickMatch.needQueueSearchMainThread && !s_QuickMatch.searchingQueueLobbies)
 					{
-						s_QuickMatch.statusText = "Queue: " + std::to_string(memberCount) +
-							(memberCount == 1 ? " player · electing host in " : " players · electing host in ") +
-							std::to_string(remaining) + "s";
+						s_QuickMatch.needQueueSearchMainThread = false;
+						s_QuickMatch.searchingQueueLobbies = true;
+						needSearchQueues = true;
+						queueSearchPlaylist = s_QuickMatch.playlist;
 					}
-					else
+					else if (s_QuickMatch.queueLobbyId != 0)
 					{
-						s_QuickMatch.stage = "electing";
-						s_QuickMatch.stageStartTime = now;
-						const uint64_t winner = ElectLowestPingHost(lid);
-						const uint64_t myId = GetSteamID();
-						s_QuickMatch.electedHostSteamId = winner;
-						s_QuickMatch.weAreElectedHost = (winner != 0 && winner == myId);
+						const CSteamID lid(s_QuickMatch.queueLobbyId);
 
-						if (s_QuickMatch.weAreElectedHost)
+						// Always poll for qm_target (both lobby data AND member data) so peers connect even if a callback fired early.
+						if (!s_QuickMatch.weAreElectedHost)
 						{
-							s_QuickMatch.stage = "hosting";
-							s_QuickMatch.statusText = "Elected lowest-ping host — launching listen server...";
-							if (!s_QuickMatch.hostCallbackFired)
+							ServerListing_t foundTarget;
+							std::string rawTarget;
+							if (TryReadQuickMatchTarget(lid, foundTarget, rawTarget) && s_QuickMatch.lastQueueTarget != rawTarget)
 							{
-								s_QuickMatch.hostCallbackFired = true;
-								fireHostElected = true;
-								electPlaylist = s_QuickMatch.playlist;
-								electMap = s_QuickMatch.defaultMap;
+								s_QuickMatch.lastQueueTarget = rawTarget;
+								s_QuickMatch.stage = "connecting";
+								s_QuickMatch.statusText = "Joining elected host (" + foundTarget.name + ")...";
+								s_QuickMatch.active = false;
+								connectTarget = foundTarget;
+								leaveQueueOnConnect = s_QuickMatch.queueLobbyId;
+								s_QuickMatch.queueLobbyId = 0;
+								fireConnectTarget = true;
 							}
 						}
-						else if (winner != 0)
+
+						if (!fireConnectTarget && s_QuickMatch.stage == "queuing")
 						{
-							s_QuickMatch.statusText = "Waiting for elected host to start match...";
+							const int memberCount = pMM->GetNumLobbyMembers(lid);
+							const int minReq = std::max(1, s_QuickMatch.minPlayers);
+
+							if (memberCount < minReq)
+							{
+								// Enforce playlist min_players: stay in queue until enough players join!
+								s_QuickMatch.readyReached = false;
+								s_QuickMatch.statusText = "In queue (" + std::to_string(memberCount) + "/" +
+									std::to_string(minReq) + " players) - waiting for players...";
+
+								// Periodically re-check if a live public server for this playlist opened up.
+								const int sinceRescan = static_cast<int>(
+									std::chrono::duration_cast<std::chrono::seconds>(now - s_QuickMatch.lastLiveRescanTime).count());
+								if (sinceRescan >= 12 && !s_QuickMatch.searchingExistingServers)
+								{
+									s_QuickMatch.lastLiveRescanTime = now;
+									s_QuickMatch.searchingExistingServers = true;
+									triggerLiveRescan = true;
+									rescanToken = s_QuickMatch.sessionToken;
+									rescanPlaylist = s_QuickMatch.playlist;
+								}
+							}
+							else
+							{
+								if (!s_QuickMatch.readyReached)
+								{
+									s_QuickMatch.readyReached = true;
+									s_QuickMatch.readyStartTime = now;
+								}
+
+								const int countdownTotal = (minReq == 1 && memberCount == 1) ? 2 : s_QuickMatch.waitSeconds;
+								const int readyElapsed = static_cast<int>(
+									std::chrono::duration_cast<std::chrono::seconds>(now - s_QuickMatch.readyStartTime).count());
+								const int remaining = std::max(0, countdownTotal - readyElapsed);
+
+								if (remaining > 0)
+								{
+									s_QuickMatch.statusText = "Match ready (" + std::to_string(memberCount) + "/" +
+										std::to_string(minReq) + ") - selecting host in " + std::to_string(remaining) + "s";
+								}
+								else
+								{
+									const uint64_t winner = ElectLowestPingHost(lid, s_QuickMatch.excludedHosts);
+									const uint64_t myId = GetSteamID();
+									s_QuickMatch.electedHostSteamId = winner;
+									s_QuickMatch.weAreElectedHost = (winner != 0 && winner == myId);
+									s_QuickMatch.stageStartTime = now;
+
+									if (s_QuickMatch.weAreElectedHost)
+									{
+										s_QuickMatch.stage = "hosting";
+										s_QuickMatch.statusText = "Elected lowest-ping host - launching " + s_QuickMatch.defaultMap + "...";
+										if (!s_QuickMatch.hostCallbackFired)
+										{
+											s_QuickMatch.hostCallbackFired = true;
+											fireHostElected = true;
+											electPlaylist = s_QuickMatch.playlist;
+											electMap = s_QuickMatch.defaultMap;
+										}
+									}
+									else if (winner != 0)
+									{
+										s_QuickMatch.stage = "electing";
+										const std::string hostName = GetUserPersonaNameById(winner);
+										s_QuickMatch.statusText = "Host selected (" + hostName + ") - waiting for server...";
+									}
+									else
+									{
+										s_QuickMatch.active = false;
+										s_QuickMatch.stage = "idle";
+										s_QuickMatch.statusText = "No eligible host in queue.";
+									}
+								}
+							}
 						}
-						else
+						else if (!fireConnectTarget && s_QuickMatch.stage == "electing")
 						{
-							// Nobody could host — cancel cleanly
-							s_QuickMatch.active = false;
-							s_QuickMatch.stage = "idle";
-							s_QuickMatch.statusText = "No eligible host in queue.";
+							const int elapsed = static_cast<int>(
+								std::chrono::duration_cast<std::chrono::seconds>(now - s_QuickMatch.stageStartTime).count());
+
+							// Check if elected host left the queue lobby or timed out after 25s
+							bool hostStillPresent = false;
+							const int n = pMM->GetNumLobbyMembers(lid);
+							for (int i = 0; i < n; ++i)
+							{
+								if (pMM->GetLobbyMemberByIndex(lid, i).ConvertToUint64() == s_QuickMatch.electedHostSteamId)
+								{
+									hostStillPresent = true;
+									break;
+								}
+							}
+
+							if (!hostStillPresent || elapsed > 25)
+							{
+								if (s_QuickMatch.electedHostSteamId != 0)
+									s_QuickMatch.excludedHosts.insert(s_QuickMatch.electedHostSteamId);
+								s_QuickMatch.electedHostSteamId = 0;
+								s_QuickMatch.stage = "queuing";
+								s_QuickMatch.readyReached = false;
+								s_QuickMatch.stageStartTime = now;
+								s_QuickMatch.statusText = "Elected host unavailable - re-selecting host...";
+							}
 						}
 					}
 				}
-				else if (s_QuickMatch.stage == "electing" && elapsed > 25)
-				{
-					// Elected host timed out — re-search queue or take over
-					s_QuickMatch.stage = "queuing";
-					s_QuickMatch.stageStartTime = now;
-					needSearchQueues = true;
-					queueSearchPlaylist = s_QuickMatch.playlist;
-				}
+			}
+
+			if (leaveQueueOnConnect != 0)
+				pMM->LeaveLobby(CSteamID(leaveQueueOnConnect));
+
+			if (fireConnectTarget && s_Callbacks.onQuickMatchConnectTarget)
+			{
+				s_Callbacks.onQuickMatchConnectTarget(connectTarget);
+				return;
+			}
+
+			if (triggerLiveRescan)
+			{
+				const int partySize = std::max(1, static_cast<int>(BuildPartyStateSnapshot().members.size()));
+				LaunchQuickMatchLiveServerScan(rescanToken, rescanPlaylist, partySize, false);
 			}
 
 			if (needSearchQueues && s_pCallbackHandler)
@@ -1814,6 +2211,7 @@ namespace SteamPlatform
 			return;
 
 		LeaveHostedLobby();
+		LeaveMatchLobby();
 		LeaveParty();
 		CancelQuickMatch();
 		ClearRichPresence();
@@ -2033,6 +2431,30 @@ namespace SteamPlatform
 			return;
 		}
 
+		// If we are promoting after a host migration and already own the active Steam Match Lobby,
+		// adopt it in-place instead of creating a second duplicate lobby in the server browser!
+		const uint64_t joinedMatchId = s_uJoinedMatchLobbyId.load(std::memory_order_acquire);
+		if (joinedMatchId != 0)
+		{
+			const CSteamID joinedSid(joinedMatchId);
+			if (SteamMatchmaking()->GetLobbyOwner(joinedSid).ConvertToUint64() == GetSteamID())
+			{
+				s_uJoinedMatchLobbyId.store(0, std::memory_order_release);
+				s_uHostedLobbyId.store(joinedMatchId, std::memory_order_release);
+				s_CachedLobbyData.clear();
+				s_LastLobbyVisibility = -1;
+				s_LastLobbyJoinable = -1;
+				ApplyLobbyData(joinedSid, info);
+				SteamMatchmaking()->SetLobbyMemberData(joinedSid, "hm_can_host", "1");
+				const std::string loc = GetLocalPingLocationString();
+				if (!loc.empty())
+					SteamMatchmaking()->SetLobbyMemberData(joinedSid, "hm_ping_loc", loc.c_str());
+				LogClientTransport("Adopted existing Steam Match Lobby " + std::to_string(joinedMatchId) +
+					" as hosted lobby for '" + info.name + "' (no duplicate listing)");
+				return;
+			}
+		}
+
 		if (s_bCreatingLobby)
 			return;
 
@@ -2053,11 +2475,22 @@ namespace SteamPlatform
 		s_bHasDesiredLobby = false;
 		s_CachedLobbyData.clear();
 		s_LastLobbyVisibility = 0;
+		s_LastLobbyJoinable = -1;
 
 		const uint64_t lobbyId = s_uHostedLobbyId.exchange(0, std::memory_order_acq_rel);
 		if (lobbyId != 0 && SteamMatchmaking())
 		{
-			SteamMatchmaking()->LeaveLobby(CSteamID(lobbyId));
+			const CSteamID lobbySid(lobbyId);
+			const uint64_t myId = GetSteamID();
+			if (myId != 0 && SteamMatchmaking()->GetLobbyOwner(lobbySid).ConvertToUint64() == myId)
+			{
+				// Immediately hide the lobby from the server browser so it never lingers as a ghost
+				// while remaining members transition or migrate. If a new host adopts this lobby,
+				// ApplyLobbyData() flips "skyhook" back to "1" and clears "hm_departing".
+				SteamMatchmaking()->SetLobbyData(lobbySid, "skyhook", "0");
+				SteamMatchmaking()->SetLobbyData(lobbySid, "hm_departing", std::to_string(myId).c_str());
+			}
+			SteamMatchmaking()->LeaveLobby(lobbySid);
 			LogClientTransport("Left hosted Steam Lobby " + std::to_string(lobbyId));
 		}
 #endif
@@ -2066,6 +2499,257 @@ namespace SteamPlatform
 	uint64_t GetHostedLobbyID()
 	{
 		return s_uHostedLobbyId.load(std::memory_order_acquire);
+	}
+
+	bool JoinMatchLobby(uint64_t lobbyId)
+	{
+#ifndef USE_STEAMWORKS
+		(void)lobbyId;
+		return false;
+#else
+		if (!IsInitialized() || !SteamMatchmaking() || !s_pCallbackHandler || lobbyId == 0)
+			return false;
+
+		if (s_uHostedLobbyId.load(std::memory_order_acquire) == lobbyId)
+			return true;
+
+		const uint64_t cur = s_uJoinedMatchLobbyId.load(std::memory_order_acquire);
+		if (cur == lobbyId)
+			return true;
+
+		if (cur != 0)
+		{
+			SteamMatchmaking()->LeaveLobby(CSteamID(cur));
+			s_uJoinedMatchLobbyId.store(0, std::memory_order_release);
+		}
+
+		const SteamAPICall_t hCall = SteamMatchmaking()->JoinLobby(CSteamID(lobbyId));
+		if (hCall == k_uAPICallInvalid)
+			return false;
+
+		s_pCallbackHandler->m_CallResultMatchLobbyEntered.Set(hCall, s_pCallbackHandler.get(), &CSteamCallbackHandler::OnMatchLobbyEntered);
+		return true;
+#endif
+	}
+
+	void LeaveMatchLobby()
+	{
+#ifdef USE_STEAMWORKS
+		s_LastMatchLobbyMigrationSeq = 0;
+		const uint64_t lid = s_uJoinedMatchLobbyId.exchange(0, std::memory_order_acq_rel);
+		if (lid != 0 && lid != s_uHostedLobbyId.load(std::memory_order_acquire) && SteamMatchmaking())
+		{
+			const CSteamID lobbySid(lid);
+			const uint64_t myId = GetSteamID();
+			if (myId != 0 && SteamMatchmaking()->GetLobbyOwner(lobbySid).ConvertToUint64() == myId)
+			{
+				SteamMatchmaking()->SetLobbyData(lobbySid, "skyhook", "0");
+			}
+			SteamMatchmaking()->LeaveLobby(lobbySid);
+			LogClientTransport("Left Steam Match Lobby " + std::to_string(lid));
+		}
+#endif
+	}
+
+	uint64_t GetJoinedMatchLobbyID()
+	{
+		const uint64_t joined = s_uJoinedMatchLobbyId.load(std::memory_order_acquire);
+		return joined ? joined : s_uHostedLobbyId.load(std::memory_order_acquire);
+	}
+
+	void GetMatchLobbyMembers(std::vector<uint64_t>& outMembers)
+	{
+		outMembers.clear();
+#ifdef USE_STEAMWORKS
+		if (!IsInitialized() || !SteamMatchmaking())
+			return;
+
+		const uint64_t lid = GetJoinedMatchLobbyID();
+		if (lid == 0)
+			return;
+
+		const CSteamID sid(lid);
+		const int count = SteamMatchmaking()->GetNumLobbyMembers(sid);
+		outMembers.reserve(static_cast<size_t>(std::max(0, count)));
+		for (int i = 0; i < count; ++i)
+		{
+			const CSteamID m = SteamMatchmaking()->GetLobbyMemberByIndex(sid, i);
+			if (m.IsValid())
+				outMembers.push_back(m.ConvertToUint64());
+		}
+#endif
+	}
+
+	std::string GetUserPersonaNameById(uint64_t steamId)
+	{
+#ifdef USE_STEAMWORKS
+		if (!IsInitialized() || !SteamFriends() || steamId == 0)
+			return std::to_string(steamId);
+
+		if (steamId == GetSteamID())
+			return GetPersonaName();
+
+		const char* nm = SteamFriends()->GetFriendPersonaName(CSteamID(steamId));
+		if (nm && nm[0] && std::strcmp(nm, "[unknown]") != 0)
+			return std::string(nm);
+#endif
+		return std::to_string(steamId);
+	}
+
+	bool ElectMigrationHost(const std::unordered_set<uint64_t>& excludeIds, uint64_t& outWinnerId, std::string& outWinnerName)
+	{
+		outWinnerId = 0;
+		outWinnerName.clear();
+#ifndef USE_STEAMWORKS
+		(void)excludeIds;
+		return false;
+#else
+		ISteamMatchmaking* pMM = SteamMatchmaking();
+		ISteamNetworkingUtils* pNetUtils = SteamNetworkingUtils();
+		if (!IsInitialized() || !pMM)
+			return false;
+
+		const uint64_t lid = GetJoinedMatchLobbyID();
+		if (lid == 0)
+			return false;
+
+		const CSteamID lobbySid(lid);
+		const int n = pMM->GetNumLobbyMembers(lobbySid);
+		if (n <= 0)
+			return false;
+
+		struct Candidate_t
+		{
+			uint64_t steamId = 0;
+			bool canHost = true;
+			bool hasLoc = false;
+			SteamNetworkPingLocation_t loc{};
+		};
+
+		std::vector<Candidate_t> members;
+		members.reserve(static_cast<size_t>(n));
+
+		for (int i = 0; i < n; ++i)
+		{
+			const CSteamID mid = pMM->GetLobbyMemberByIndex(lobbySid, i);
+			if (!mid.IsValid())
+				continue;
+			const uint64_t sid64 = mid.ConvertToUint64();
+			if (excludeIds.find(sid64) != excludeIds.end())
+				continue;
+
+			Candidate_t c;
+			c.steamId = sid64;
+			const char* canHostStr = pMM->GetLobbyMemberData(lobbySid, mid, "hm_can_host");
+			c.canHost = (!canHostStr || !canHostStr[0] || std::strcmp(canHostStr, "0") != 0);
+			const char* locStr = pMM->GetLobbyMemberData(lobbySid, mid, "hm_ping_loc");
+			if (pNetUtils && locStr && locStr[0])
+				c.hasLoc = pNetUtils->ParsePingLocationString(locStr, c.loc);
+			members.push_back(c);
+		}
+
+		if (members.empty())
+			return false;
+
+		uint64_t bestId = 0;
+		double bestAvgPing = 1e9;
+
+		for (const auto& cand : members)
+		{
+			if (!cand.canHost)
+				continue;
+
+			double totalPing = 0.0;
+			int samples = 0;
+			if (cand.hasLoc && pNetUtils)
+			{
+				for (const auto& peer : members)
+				{
+					if (peer.steamId == cand.steamId)
+						continue;
+					if (peer.hasLoc)
+					{
+						const int rtt = pNetUtils->EstimatePingTimeBetweenTwoLocations(cand.loc, peer.loc);
+						totalPing += (rtt >= 0) ? static_cast<double>(rtt) : 120.0;
+					}
+					else
+					{
+						totalPing += 100.0;
+					}
+					samples++;
+				}
+			}
+			else
+			{
+				totalPing = 200.0;
+				samples = 1;
+			}
+
+			const double avgPing = (samples > 0) ? (totalPing / static_cast<double>(samples)) : 0.0;
+			if (bestId == 0 || avgPing < bestAvgPing - 0.5 ||
+				(std::abs(avgPing - bestAvgPing) <= 0.5 && cand.steamId < bestId))
+			{
+				bestAvgPing = avgPing;
+				bestId = cand.steamId;
+			}
+		}
+
+		if (bestId == 0)
+			bestId = members.front().steamId;
+
+		outWinnerId = bestId;
+		outWinnerName = GetUserPersonaNameById(bestId);
+		return outWinnerId != 0;
+#endif
+	}
+
+	void NotifyMatchLobbyHostDeparting(uint64_t oldHostSteamId)
+	{
+#ifdef USE_STEAMWORKS
+		if (!IsInitialized() || !SteamMatchmaking() || oldHostSteamId == 0)
+			return;
+
+		const uint64_t lid = s_uHostedLobbyId.load(std::memory_order_acquire);
+		if (lid == 0)
+			return;
+
+		const CSteamID lobbySid(lid);
+		if (SteamMatchmaking()->GetLobbyOwner(lobbySid).ConvertToUint64() == GetSteamID())
+		{
+			SteamMatchmaking()->SetLobbyData(lobbySid, "hm_departing", std::to_string(oldHostSteamId).c_str());
+		}
+#else
+		(void)oldHostSteamId;
+#endif
+	}
+
+	void PublishMatchLobbyMigratedHost(uint64_t newHostSteamId, const std::string& netKey, uint32_t seq, const std::string& map, const std::string& playlist, const std::string& serverName)
+	{
+#ifdef USE_STEAMWORKS
+		if (!IsInitialized() || !SteamMatchmaking() || newHostSteamId == 0)
+			return;
+
+		const uint64_t lid = GetJoinedMatchLobbyID();
+		if (lid == 0)
+			return;
+
+		const CSteamID lobbySid(lid);
+		if (SteamMatchmaking()->GetLobbyOwner(lobbySid).ConvertToUint64() == GetSteamID())
+		{
+			SteamMatchmaking()->SetLobbyData(lobbySid, "hm_departing", "");
+			SteamMatchmaking()->SetLobbyData(lobbySid, "hm_new_host", std::to_string(newHostSteamId).c_str());
+			SteamMatchmaking()->SetLobbyData(lobbySid, "hm_netkey", netKey.c_str());
+			SteamMatchmaking()->SetLobbyData(lobbySid, "hm_seq", std::to_string(seq).c_str());
+			SteamMatchmaking()->SetLobbyData(lobbySid, "hostSteamId", std::to_string(newHostSteamId).c_str());
+			SteamMatchmaking()->SetLobbyData(lobbySid, "netKey", netKey.c_str());
+			if (!map.empty()) SteamMatchmaking()->SetLobbyData(lobbySid, "map", map.c_str());
+			if (!playlist.empty()) SteamMatchmaking()->SetLobbyData(lobbySid, "playlist", playlist.c_str());
+			if (!serverName.empty()) SteamMatchmaking()->SetLobbyData(lobbySid, "name", serverName.c_str());
+			s_LastMatchLobbyMigrationSeq = seq;
+		}
+#else
+		(void)newHostSteamId; (void)netKey; (void)seq; (void)map; (void)playlist; (void)serverName;
+#endif
 	}
 
 	bool OpenLobbyInviteDialog()
@@ -2198,6 +2882,32 @@ namespace SteamPlatform
 #endif
 	}
 
+	bool OpenUserProfileOverlay(uint64_t steamId)
+	{
+#ifndef USE_STEAMWORKS
+		(void)steamId;
+		return false;
+#else
+		if (!IsInitialized() || !SteamFriends() || steamId == 0)
+			return false;
+		SteamFriends()->ActivateGameOverlayToUser("steamid", CSteamID(steamId));
+		return true;
+#endif
+	}
+
+	bool OpenAddFriendOverlay(uint64_t steamId)
+	{
+#ifndef USE_STEAMWORKS
+		(void)steamId;
+		return false;
+#else
+		if (!IsInitialized() || !SteamFriends() || steamId == 0)
+			return false;
+		SteamFriends()->ActivateGameOverlayToUser("friendadd", CSteamID(steamId));
+		return true;
+#endif
+	}
+
 	void SetPartyMemberState(const std::string& legend, const std::string& skin, bool ready, int level, int kills, int wins, bool inMatch)
 	{
 #ifndef USE_STEAMWORKS
@@ -2206,7 +2916,7 @@ namespace SteamPlatform
 		{
 			std::lock_guard<std::mutex> lock(s_PartyMutex);
 			if (!legend.empty()) s_LocalPartyLegend = legend;
-			s_LocalPartySkin = skin;
+			if (!skin.empty()) s_LocalPartySkin = skin;
 			s_LocalPartyReady = ready;
 			if (level > 0) s_LocalPartyLevel = level;
 			if (kills >= 0) s_LocalPartyKills = kills;
@@ -2218,6 +2928,65 @@ namespace SteamPlatform
 				PushLocalPartyMemberDataLocked(CSteamID(lid));
 		}
 		EmitPartyUpdated();
+#endif
+	}
+
+	void SetPartyMemberCosmetics(const std::string& legend, const std::string& skin)
+	{
+#ifndef USE_STEAMWORKS
+		(void)legend; (void)skin;
+#else
+		bool changed = false;
+		{
+			std::lock_guard<std::mutex> lock(s_PartyMutex);
+			if (!legend.empty() && s_LocalPartyLegend != legend)
+			{
+				s_LocalPartyLegend = legend;
+				changed = true;
+			}
+			if (!skin.empty() && s_LocalPartySkin != skin)
+			{
+				s_LocalPartySkin = skin;
+				changed = true;
+			}
+
+			if (changed)
+			{
+				const uint64_t lid = s_uPartyLobbyId.load(std::memory_order_acquire);
+				if (lid != 0)
+					PushLocalPartyMemberDataLocked(CSteamID(lid));
+			}
+		}
+		if (changed)
+			EmitPartyUpdated();
+#endif
+	}
+
+	void SetPartyMemberStats(int level, int xp, int kills, int deaths, int wins, int damage, int matches)
+	{
+#ifndef USE_STEAMWORKS
+		(void)level; (void)xp; (void)kills; (void)deaths; (void)wins; (void)damage; (void)matches;
+#else
+		bool changed = false;
+		{
+			std::lock_guard<std::mutex> lock(s_PartyMutex);
+			if (level > 0 && s_LocalPartyLevel != level) { s_LocalPartyLevel = level; changed = true; }
+			if (xp >= 0 && s_LocalPartyXP != xp) { s_LocalPartyXP = xp; changed = true; }
+			if (kills >= 0 && s_LocalPartyKills != kills) { s_LocalPartyKills = kills; changed = true; }
+			if (deaths >= 0 && s_LocalPartyDeaths != deaths) { s_LocalPartyDeaths = deaths; changed = true; }
+			if (wins >= 0 && s_LocalPartyWins != wins) { s_LocalPartyWins = wins; changed = true; }
+			if (damage >= 0 && s_LocalPartyDamage != damage) { s_LocalPartyDamage = damage; changed = true; }
+			if (matches >= 0 && s_LocalPartyMatches != matches) { s_LocalPartyMatches = matches; changed = true; }
+
+			if (changed)
+			{
+				const uint64_t lid = s_uPartyLobbyId.load(std::memory_order_acquire);
+				if (lid != 0)
+					PushLocalPartyMemberDataLocked(CSteamID(lid));
+			}
+		}
+		if (changed)
+			EmitPartyUpdated();
 #endif
 	}
 
@@ -2333,10 +3102,10 @@ namespace SteamPlatform
 	// =========================================================================
 	// Quick Match + Lowest-Ping Listen-Host Election
 	// =========================================================================
-	bool StartQuickMatch(const std::string& playlist, const std::string& defaultMap, bool canHost, int waitSeconds)
+	bool StartQuickMatch(const std::string& playlist, const std::string& defaultMap, bool canHost, int minPlayers, int maxPlayers, int waitSeconds)
 	{
 #ifndef USE_STEAMWORKS
-		(void)playlist; (void)defaultMap; (void)canHost; (void)waitSeconds;
+		(void)playlist; (void)defaultMap; (void)canHost; (void)minPlayers; (void)maxPlayers; (void)waitSeconds;
 		return false;
 #else
 		if (!IsInitialized() || !SteamMatchmaking() || !s_pCallbackHandler)
@@ -2347,104 +3116,44 @@ namespace SteamPlatform
 		const std::string targetPlaylist = playlist.empty() ? std::string("survival") : playlist;
 		const std::string targetMap = defaultMap.empty() ? std::string("mp_rr_desertlands_64k_x_64k") : defaultMap;
 		const int partySize = std::max(1, static_cast<int>(BuildPartyStateSnapshot().members.size()));
+		const int clampedMax = std::clamp(maxPlayers > 0 ? maxPlayers : 60, 1, 250);
+		const int clampedMin = std::clamp(minPlayers > 0 ? minPlayers : 1, 1, clampedMax);
 
+		uint64_t token = 0;
 		{
 			std::lock_guard<std::mutex> lock(s_QuickMatch.mutex);
+			s_QuickMatch.sessionToken++;
+			token = s_QuickMatch.sessionToken;
 			s_QuickMatch.active = true;
 			s_QuickMatch.stage = "searching";
 			s_QuickMatch.statusText = "Searching for " + targetPlaylist + " servers...";
 			s_QuickMatch.playlist = targetPlaylist;
 			s_QuickMatch.defaultMap = targetMap;
 			s_QuickMatch.canHost = canHost;
+			s_QuickMatch.minPlayers = clampedMin;
+			s_QuickMatch.maxPlayers = clampedMax;
 			s_QuickMatch.waitSeconds = std::clamp(waitSeconds, 2, 30);
 			s_QuickMatch.queueLobbyId = 0;
+			s_QuickMatch.searchingExistingServers = true;
+			s_QuickMatch.needQueueSearchMainThread = false;
+			s_QuickMatch.searchingQueueLobbies = false;
+			s_QuickMatch.creatingQueueLobby = false;
+			s_QuickMatch.hasPendingDirectConnect = false;
+			s_QuickMatch.readyReached = false;
 			s_QuickMatch.electedHostSteamId = 0;
 			s_QuickMatch.weAreElectedHost = false;
 			s_QuickMatch.hostCallbackFired = false;
+			s_QuickMatch.excludedHosts.clear();
 			s_QuickMatch.lastQueueTarget.clear();
 			s_QuickMatch.stageStartTime = std::chrono::steady_clock::now();
+			s_QuickMatch.lastLiveRescanTime = s_QuickMatch.stageStartTime;
 		}
 
 		SetPartyStateString("searching");
 
-		// Background query: search existing live Steam servers first, fall back to shared Queue Lobby!
-		std::thread([targetPlaylist, targetMap, partySize]()
-		{
-			std::vector<ServerListing_t> servers;
-			std::string err;
-			QuerySteamServerList(GetAppID(), "", servers, err, 3500);
-
-			{
-				std::lock_guard<std::mutex> lock(s_QuickMatch.mutex);
-				if (!s_QuickMatch.active)
-					return;
-			}
-
-			// Score candidate live servers: matching playlist + open slots >= partySize + lowest SDR ping + best fill
-			const ServerListing_t* best = nullptr;
-			double bestScore = 1e9;
-			for (const auto& s : servers)
-			{
-				if (s.hidden)
-					continue;
-				if (!s.playlist.empty() && _stricmp(s.playlist.c_str(), targetPlaylist.c_str()) != 0)
-					continue;
-				const int maxP = (s.maxPlayers > 0) ? s.maxPlayers : 60;
-				if (s.numPlayers + partySize > maxP)
-					continue;
-
-				const double ping = (s.ping >= 0) ? static_cast<double>(s.ping) : 110.0;
-				const double fillBonus = std::min(s.numPlayers, 40) * 1.5;
-				const double score = ping - fillBonus;
-				if (!best || score < bestScore)
-				{
-					best = &s;
-					bestScore = score;
-				}
-			}
-
-			if (best)
-			{
-				ServerListing_t chosen = *best;
-				{
-					std::lock_guard<std::mutex> lock(s_QuickMatch.mutex);
-					if (!s_QuickMatch.active)
-						return;
-					s_QuickMatch.active = false;
-					s_QuickMatch.stage = "connecting";
-					s_QuickMatch.statusText = "Match found: " + chosen.name;
-				}
-				if (s_Callbacks.onQuickMatchConnectTarget)
-					s_Callbacks.onQuickMatchConnectTarget(chosen);
-				return;
-			}
-
-			// No open live server found — join or create a shared Steam Queue Lobby for lowest-ping host election!
-			{
-				std::lock_guard<std::mutex> lock(s_QuickMatch.mutex);
-				if (!s_QuickMatch.active)
-					return;
-				s_QuickMatch.stage = "queuing";
-				s_QuickMatch.searchingQueueLobbies = true;
-				s_QuickMatch.statusText = "No live server — entering matchmaking queue...";
-				s_QuickMatch.stageStartTime = std::chrono::steady_clock::now();
-			}
-
-			ISteamMatchmaking* pMM = SteamMatchmaking();
-			if (pMM && s_pCallbackHandler)
-			{
-				pMM->AddRequestLobbyListStringFilter("skyhook_queue", "1", k_ELobbyComparisonEqual);
-				pMM->AddRequestLobbyListStringFilter("qm_playlist", targetPlaylist.c_str(), k_ELobbyComparisonEqual);
-				pMM->AddRequestLobbyListDistanceFilter(k_ELobbyDistanceFilterWorldwide);
-				pMM->AddRequestLobbyListResultCountFilter(20);
-				const SteamAPICall_t hCall = pMM->RequestLobbyList();
-				if (hCall != k_uAPICallInvalid)
-				{
-					s_pCallbackHandler->m_CallResultQuickMatchQueues.Set(hCall, s_pCallbackHandler.get(), &CSteamCallbackHandler::OnQuickMatchQueuesFound);
-				}
-			}
-		}).detach();
-
+		// Search existing live Steam servers first; if none are open, PumpQuickMatchMainThread
+		// safely enters/creates a shared Steam Queue Lobby on the main thread.
+		LaunchQuickMatchLiveServerScan(token, targetPlaylist, partySize, true);
 		return true;
 #endif
 	}
@@ -2453,19 +3162,32 @@ namespace SteamPlatform
 	{
 #ifdef USE_STEAMWORKS
 		uint64_t leaveLid = 0;
+		uint64_t pendingLeave = 0;
 		{
 			std::lock_guard<std::mutex> lock(s_QuickMatch.mutex);
+			s_QuickMatch.sessionToken++;
 			leaveLid = s_QuickMatch.queueLobbyId;
+			pendingLeave = s_QuickMatch.pendingLeaveQueueLobbyId;
 			s_QuickMatch.active = false;
 			s_QuickMatch.stage = "idle";
 			s_QuickMatch.statusText.clear();
 			s_QuickMatch.queueLobbyId = 0;
+			s_QuickMatch.pendingLeaveQueueLobbyId = 0;
+			s_QuickMatch.searchingExistingServers = false;
+			s_QuickMatch.needQueueSearchMainThread = false;
+			s_QuickMatch.searchingQueueLobbies = false;
+			s_QuickMatch.creatingQueueLobby = false;
+			s_QuickMatch.hasPendingDirectConnect = false;
+			s_QuickMatch.readyReached = false;
 			s_QuickMatch.electedHostSteamId = 0;
 			s_QuickMatch.weAreElectedHost = false;
 			s_QuickMatch.hostCallbackFired = false;
+			s_QuickMatch.excludedHosts.clear();
 		}
 		if (leaveLid != 0 && SteamMatchmaking())
 			SteamMatchmaking()->LeaveLobby(CSteamID(leaveLid));
+		if (pendingLeave != 0 && pendingLeave != leaveLid && SteamMatchmaking())
+			SteamMatchmaking()->LeaveLobby(CSteamID(pendingLeave));
 		SetPartyStateString("idle");
 #endif
 	}
@@ -2485,6 +3207,9 @@ namespace SteamPlatform
 			s_QuickMatch.stage = "idle";
 			s_QuickMatch.statusText = "Hosting match!";
 			s_QuickMatch.queueLobbyId = 0;
+			// Keep the queue lobby open for 3s so every waiting peer receives our member qm_target before we leave.
+			s_QuickMatch.pendingLeaveQueueLobbyId = qLid;
+			s_QuickMatch.pendingLeaveQueueAt = std::chrono::steady_clock::now() + std::chrono::seconds(3);
 		}
 
 		if (qLid != 0 && SteamMatchmaking())
@@ -2492,7 +3217,16 @@ namespace SteamPlatform
 			const CSteamID sid(qLid);
 			const uint64_t seq = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
 			const std::string encoded = SerializeTargetServer(hostedListing, seq);
-			SteamMatchmaking()->SetLobbyData(sid, "qm_target", encoded.c_str());
+
+			// ALWAYS publish via member data (works whether we are the Steam Lobby owner OR not!).
+			SteamMatchmaking()->SetLobbyMemberData(sid, "qm_target", encoded.c_str());
+
+			// If we also own the queue lobby, mark lobby-wide qm_target so new searchers skip this launched queue.
+			if (SteamMatchmaking()->GetLobbyOwner(sid).ConvertToUint64() == GetSteamID())
+			{
+				SteamMatchmaking()->SetLobbyData(sid, "qm_target", encoded.c_str());
+			}
+
 			LogClientTransport("Published elected host target to Quick Match queue lobby " + std::to_string(qLid));
 		}
 
@@ -2512,18 +3246,21 @@ namespace SteamPlatform
 		out.playlist = s_QuickMatch.playlist;
 		out.map = s_QuickMatch.defaultMap;
 		out.queueLobbyId = s_QuickMatch.queueLobbyId;
+		out.minPlayers = s_QuickMatch.minPlayers;
+		out.maxPlayers = s_QuickMatch.maxPlayers;
 		out.electedHostSteamId = s_QuickMatch.electedHostSteamId;
 		out.weAreElectedHost = s_QuickMatch.weAreElectedHost;
 		if (s_QuickMatch.queueLobbyId != 0 && SteamMatchmaking())
 		{
 			out.queuedPlayers = SteamMatchmaking()->GetNumLobbyMembers(CSteamID(s_QuickMatch.queueLobbyId));
 		}
-		if (s_QuickMatch.stage == "queuing")
+		if (s_QuickMatch.stage == "queuing" && s_QuickMatch.readyReached)
 		{
+			const int countdownTotal = (s_QuickMatch.minPlayers == 1 && out.queuedPlayers == 1) ? 2 : s_QuickMatch.waitSeconds;
 			const int elapsed = static_cast<int>(
 				std::chrono::duration_cast<std::chrono::seconds>(
-					std::chrono::steady_clock::now() - s_QuickMatch.stageStartTime).count());
-			out.waitSecondsLeft = std::max(0, s_QuickMatch.waitSeconds - elapsed);
+					std::chrono::steady_clock::now() - s_QuickMatch.readyStartTime).count());
+			out.waitSecondsLeft = std::max(0, countdownTotal - elapsed);
 		}
 #endif
 		return out;
@@ -3028,6 +3765,77 @@ namespace SteamPlatform
 #endif
 	}
 
+	bool SendReliableP2PMessage(uint64_t remoteSteamId, int channel, const void* data, int length)
+	{
+#ifndef USE_STEAMWORKS
+		(void)remoteSteamId; (void)channel; (void)data; (void)length;
+		return false;
+#else
+		if (!data || length <= 0 || remoteSteamId == 0)
+			return false;
+
+		if (!s_bInitialized.load(std::memory_order_acquire) || !SteamNetworkingMessages())
+			return false;
+
+		{
+			std::lock_guard<std::mutex> lock(s_PeerMutex);
+			s_KnownOutboundPeers.insert(remoteSteamId);
+		}
+
+		SteamNetworkingIdentity identity;
+		identity.Clear();
+		identity.SetSteamID64(remoteSteamId);
+
+		const int flags = k_nSteamNetworkingSend_Reliable | k_nSteamNetworkingSend_AutoRestartBrokenSession;
+		const EResult res = SteamNetworkingMessages()->SendMessageToUser(identity, data, static_cast<uint32>(length), flags, channel);
+		if (res == k_EResultOK)
+		{
+			s_uPacketsSent.fetch_add(1, std::memory_order_relaxed);
+			s_uBytesSent.fetch_add(static_cast<uint64_t>(length), std::memory_order_relaxed);
+			return true;
+		}
+
+		s_uSendFailures.fetch_add(1, std::memory_order_relaxed);
+		return false;
+#endif
+	}
+
+	bool ReceiveReliableP2PMessage(int channel, uint64_t& outRemoteSteamId, std::vector<uint8_t>& outBuf)
+	{
+		outRemoteSteamId = 0;
+		outBuf.clear();
+#ifndef USE_STEAMWORKS
+		(void)channel;
+		return false;
+#else
+		if (!s_bInitialized.load(std::memory_order_acquire) || !SteamNetworkingMessages())
+			return false;
+
+		SteamNetworkingMessage_t* pMsg = nullptr;
+		const int count = SteamNetworkingMessages()->ReceiveMessagesOnChannel(channel, &pMsg, 1);
+		if (count <= 0 || !pMsg)
+			return false;
+
+		const uint64_t senderId = pMsg->m_identityPeer.GetSteamID64();
+		const int size = pMsg->m_cbSize;
+		bool ok = false;
+
+		if (senderId != 0 && size > 0 && size <= 512 * 1024 && pMsg->m_pData)
+		{
+			outBuf.resize(static_cast<size_t>(size));
+			std::memcpy(outBuf.data(), pMsg->m_pData, static_cast<size_t>(size));
+			outRemoteSteamId = senderId;
+			ok = true;
+
+			s_uPacketsReceived.fetch_add(1, std::memory_order_relaxed);
+			s_uBytesReceived.fetch_add(static_cast<uint64_t>(size), std::memory_order_relaxed);
+		}
+
+		pMsg->Release();
+		return ok;
+#endif
+	}
+
 	std::string GetRelayNetworkStatusString(bool useGameServer)
 	{
 #ifndef USE_STEAMWORKS
@@ -3181,6 +3989,19 @@ namespace SteamPlatform
 #else
 		return false;
 #endif
+	}
+
+	uint32_t GetServerRealTime()
+	{
+#ifdef USE_STEAMWORKS
+		if (IsInitialized() && SteamUtils())
+		{
+			const uint32_t t = SteamUtils()->GetServerRealTime();
+			if (t > 0)
+				return t;
+		}
+#endif
+		return static_cast<uint32_t>(std::time(nullptr));
 	}
 
 	bool IsOverlayActive()

@@ -48,6 +48,7 @@ class CModelLoader
 {
 public:
 	static void LoadModel(CModelLoader* loader, model_t* model);
+	static uint64_t UnloadModel(CModelLoader* loader, model_t* model);
 	static uint64_t Map_LoadModelGuts(CModelLoader* loader, model_t* model);
 };
 
@@ -82,9 +83,35 @@ inline void(*CMapLoadHelper__CMapLoadHelper)(CMapLoadHelper * helper, int lumpTo
 inline void(*v_AddGameLump)(void);
 inline void(*v_Map_LoadModel)(void);
 
+struct CMapEntityPartition_t
+{
+	int32_t size;
+	int32_t pad;
+	char* rawData;
+};
+
+struct CMapEntityLump_t
+{
+	CMapEntityPartition_t partitions[16]; // +0x000..+0x0FF
+	uint32_t numPartitions;               // +0x100
+	uint32_t pad104;                      // +0x104
+	char* flattenedBuf;                   // +0x108
+	int64_t capacity;                     // +0x110
+	int64_t growSizeOrFlags;              // +0x118 (< 0 means external buffer)
+	int64_t flattenedLen;                 // +0x120 (includes trailing NUL)
+	uint8_t isFlattened;                  // +0x128
+};
+
+inline void(*v_MapEntityLump_Flatten)(CMapEntityLump_t* lump);
+inline void(*v_CM_FreeMap)(uint8_t bForce);
+
 #ifndef DEDICATED
 inline void*(*v_GetSpriteInfo)(const char* pName, bool bIsAVI, bool bIsBIK, int& nWidth, int& nHeight, int& nFrameCount, void* a7);
 inline void*(*v_BuildSpriteLoadName)(const char* pName, char* pOut, int outLen, bool& bIsAVI, bool& bIsBIK);
+inline uint64_t(*v_World_CreateStaticVBs)(void);
+inline void(*v_World_DestroyStaticVBs)(void);
+inline uint32_t* g_pWorldVBsDirty = nullptr;
+inline worldbrushdata_t** g_pWorldBrushDataPtr = nullptr;
 #endif // !DEDICATED
 
 inline CModelLoader* g_pModelLoader;
@@ -108,10 +135,14 @@ class VModelLoader : public IDetour
 
 		LogFunAdr("AddGameLump", v_AddGameLump);
 		LogFunAdr("Map_LoadModel", v_Map_LoadModel);
+		LogFunAdr("MapEntityLump_Flatten", v_MapEntityLump_Flatten);
+		LogFunAdr("CM_FreeMap", v_CM_FreeMap);
 
 #ifndef DEDICATED
 		LogFunAdr("GetSpriteInfo", v_GetSpriteInfo);
 		LogFunAdr("BuildSpriteLoadName", v_BuildSpriteLoadName);
+		LogFunAdr("World_CreateStaticVBs", v_World_CreateStaticVBs);
+		LogFunAdr("World_DestroyStaticVBs", v_World_DestroyStaticVBs);
 #endif // !DEDICATED
 
 		LogVarAdr("g_pModelLoader", g_pModelLoader);
@@ -131,11 +162,21 @@ class VModelLoader : public IDetour
 #ifndef DEDICATED
 		Module_FindPattern(g_GameDll, "48 89 5C 24 ?? 48 89 6C 24 ?? 48 89 74 24 ?? 57 41 54 41 55 41 56 41 57 48 83 EC 30 4C 8B BC 24 ?? ?? ?? ??").GetPtr(v_GetSpriteInfo);
 		Module_FindPattern(g_GameDll, "48 89 5C 24 ?? 48 89 6C 24 ?? 48 89 74 24 ?? 48 89 7C 24 ?? 41 56 48 81 EC ?? ?? ?? ?? 4D 8B F1 48 8B F2").GetPtr(v_BuildSpriteLoadName);
+		CMemory worldCreateVb = Module_FindPattern(g_GameDll, "48 8B C4 53 48 83 EC 60 48 89 70 18 48 89 78 20 4C 89 60 F0 4C 89 68 E8");
+		if (worldCreateVb)
+		{
+			worldCreateVb.GetPtr(v_World_CreateStaticVBs);
+			worldCreateVb.Offset(0x2A).FollowNearCallSelf().GetPtr(v_World_DestroyStaticVBs);
+			g_pWorldVBsDirty = worldCreateVb.Offset(0x20).ResolveRelativeAddress(0x2, 0xA).RCast<uint32_t*>();
+			g_pWorldBrushDataPtr = worldCreateVb.Offset(0x50).ResolveRelativeAddress(0x3, 0x7).RCast<worldbrushdata_t**>();
+		}
 #endif // !DEDICATED
 		
 		Module_FindPattern(g_GameDll, "48 89 5C 24 ?? 48 89 7C 24 ?? 41 56 48 81 EC 60").GetPtr(CMapLoadHelper__CMapLoadHelper);
 		Module_FindPattern(g_GameDll, "40 ?? 57 48 83 EC 48 33 ?? 48 8D").GetPtr(v_AddGameLump);
 		Module_FindPattern(g_GameDll, "48 83 EC 28 8B 05 ?? ?? ?? ?? FF C8").GetPtr(v_Map_LoadModel);
+		Module_FindPattern(g_GameDll, "40 57 48 83 EC 30 80 B9 28 01 00 00 00 48 8B F9 0F 85 7F 01").GetPtr(v_MapEntityLump_Flatten);
+		Module_FindPattern(g_GameDll, "48 83 EC 28 84 C9 75 0D 83 3D ?? ?? ?? ?? 00 0F 8F ?? ?? ?? ?? 8B 0D").GetPtr(v_CM_FreeMap);
 	}
 	virtual void GetVar(void) const
 	{

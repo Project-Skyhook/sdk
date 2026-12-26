@@ -20,6 +20,7 @@
 #include "materialsystem/cmaterialsystem.h"
 #include "public/bitmap/stb_image.h"
 #include "public/rendersystem/schema/texture.g.h"
+#include "networksystem/hostmigration.h"
 
 /**********************************************************************************
 -----------------------------------------------------------------------------------
@@ -44,6 +45,149 @@ static IDXGISwapChainPresent    s_fnSwapChainPresent = NULL;
 
 ///////////////////////////////////////////////////////////////////////////////////
 static CFrameLimit s_FrameLimiter;
+
+// 2-slot GPU-local backbuffer capture used to hold the last live 3D in-game frame
+// on screen while zero-reload host migration reconnects / hot-boots (eliminating
+// the black screen when V_RenderView stops rendering the world). Accessed solely
+// on the D3D11 render thread.
+static ID3D11Texture2D* s_pMigrationFrozenTex[2] = { nullptr, nullptr };
+static D3D11_TEXTURE2D_DESC s_MigrationFrozenDesc{};
+static int s_nMigrationCaptureCount = 0;
+static int s_nMigrationWriteSlot = 0;
+static int s_nMigrationDisplaySlot = -1;
+static bool s_bWasMigratingRT = false;
+static ULONGLONG s_uLastMigrationCaptureMs = 0;
+
+void HostMigration_ReleaseFrozenFrames()
+{
+	for (int i = 0; i < 2; ++i)
+	{
+		if (s_pMigrationFrozenTex[i])
+		{
+			s_pMigrationFrozenTex[i]->Release();
+			s_pMigrationFrozenTex[i] = nullptr;
+		}
+	}
+	s_MigrationFrozenDesc = {};
+	s_nMigrationCaptureCount = 0;
+	s_nMigrationWriteSlot = 0;
+	s_nMigrationDisplaySlot = -1;
+	s_bWasMigratingRT = false;
+}
+
+void HostMigration_RenderThreadFrozenFrame()
+{
+	if (!g_ppSwapChain || !*g_ppSwapChain || !g_ppGameDevice || !*g_ppGameDevice || !g_ppImmediateContext || !*g_ppImmediateContext)
+		return;
+
+	const bool migrating = g_HostMigration.IsMigrating();
+	const bool canCapture = g_HostMigration.IsClientInActiveMatchForCapture();
+
+	if (migrating)
+	{
+		if (!s_bWasMigratingRT)
+		{
+			s_bWasMigratingRT = true;
+			// Prefer the previous ring-buffer slot (150-300ms older) when we have >=2
+			// captures so a disconnect-frame black clear right as the socket closed can
+			// never overwrite our frozen 3D frame.
+			if (s_nMigrationCaptureCount >= 2)
+				s_nMigrationDisplaySlot = s_nMigrationWriteSlot;
+			else if (s_nMigrationCaptureCount == 1)
+				s_nMigrationDisplaySlot = 1 - s_nMigrationWriteSlot;
+			else
+				s_nMigrationDisplaySlot = -1;
+		}
+
+		if (s_nMigrationDisplaySlot >= 0 && s_nMigrationDisplaySlot < 2 && s_pMigrationFrozenTex[s_nMigrationDisplaySlot])
+		{
+			ID3D11Texture2D* pBackBuffer = nullptr;
+			if (SUCCEEDED((*g_ppSwapChain)->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&pBackBuffer))) && pBackBuffer)
+			{
+				D3D11_TEXTURE2D_DESC bbDesc{};
+				pBackBuffer->GetDesc(&bbDesc);
+				if (bbDesc.Width == s_MigrationFrozenDesc.Width &&
+					bbDesc.Height == s_MigrationFrozenDesc.Height &&
+					bbDesc.Format == s_MigrationFrozenDesc.Format &&
+					bbDesc.SampleDesc.Count == s_MigrationFrozenDesc.SampleDesc.Count)
+				{
+					(*g_ppImmediateContext)->CopyResource(pBackBuffer, s_pMigrationFrozenTex[s_nMigrationDisplaySlot]);
+				}
+				pBackBuffer->Release();
+			}
+		}
+		return;
+	}
+
+	s_bWasMigratingRT = false;
+	s_nMigrationDisplaySlot = -1;
+
+	if (!canCapture)
+	{
+		// Free VRAM when not in a live match (lobby / main menu).
+		if (s_pMigrationFrozenTex[0] || s_pMigrationFrozenTex[1])
+			HostMigration_ReleaseFrozenFrames();
+		return;
+	}
+
+	const ULONGLONG nowMs = GetTickCount64();
+	if (s_nMigrationCaptureCount > 0 && (nowMs - s_uLastMigrationCaptureMs) < 150)
+		return;
+
+	ID3D11Texture2D* pBackBuffer = nullptr;
+	if (FAILED((*g_ppSwapChain)->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&pBackBuffer))) || !pBackBuffer)
+		return;
+
+	D3D11_TEXTURE2D_DESC bbDesc{};
+	pBackBuffer->GetDesc(&bbDesc);
+
+	const bool needRecreate =
+		!s_pMigrationFrozenTex[0] || !s_pMigrationFrozenTex[1] ||
+		bbDesc.Width != s_MigrationFrozenDesc.Width ||
+		bbDesc.Height != s_MigrationFrozenDesc.Height ||
+		bbDesc.Format != s_MigrationFrozenDesc.Format ||
+		bbDesc.SampleDesc.Count != s_MigrationFrozenDesc.SampleDesc.Count;
+
+	if (needRecreate)
+	{
+		HostMigration_ReleaseFrozenFrames();
+
+		D3D11_TEXTURE2D_DESC copyDesc = bbDesc;
+		copyDesc.Usage = D3D11_USAGE_DEFAULT;
+		copyDesc.BindFlags = 0;
+		copyDesc.CPUAccessFlags = 0;
+		copyDesc.MiscFlags = 0;
+
+		bool ok = true;
+		for (int i = 0; i < 2; ++i)
+		{
+			if (FAILED((*g_ppGameDevice)->CreateTexture2D(&copyDesc, nullptr, &s_pMigrationFrozenTex[i])) || !s_pMigrationFrozenTex[i])
+			{
+				ok = false;
+				break;
+			}
+		}
+
+		if (ok)
+		{
+			s_MigrationFrozenDesc = bbDesc;
+		}
+		else
+		{
+			HostMigration_ReleaseFrozenFrames();
+			pBackBuffer->Release();
+			return;
+		}
+	}
+
+	(*g_ppImmediateContext)->CopyResource(s_pMigrationFrozenTex[s_nMigrationWriteSlot], pBackBuffer);
+	pBackBuffer->Release();
+
+	s_nMigrationWriteSlot = 1 - s_nMigrationWriteSlot;
+	if (s_nMigrationCaptureCount < 2)
+		s_nMigrationCaptureCount++;
+	s_uLastMigrationCaptureMs = nowMs;
+}
 
 //#################################################################################
 // WINDOW PROCEDURE
@@ -107,6 +251,7 @@ HRESULT __stdcall Present(IDXGISwapChain* pSwapChain, UINT nSyncInterval, UINT n
 HRESULT __stdcall ResizeBuffers(IDXGISwapChain* pSwapChain, UINT nBufferCount, UINT nWidth, UINT nHeight, DXGI_FORMAT dxFormat, UINT nSwapChainFlags)
 {
 	///////////////////////////////////////////////////////////////////////////////
+	HostMigration_ReleaseFrozenFrames();
 	g_pGame->SetWindowSize(nWidth, nHeight);
 	return s_fnResizeBuffers(pSwapChain, nBufferCount, nWidth, nHeight, dxFormat, nSwapChainFlags);
 }

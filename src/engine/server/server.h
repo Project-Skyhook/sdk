@@ -138,6 +138,7 @@ extern ConVar sv_showconnecting;
 extern ConVar sv_globalBanlist;
 extern ConVar sv_banlistRefreshRate;
 extern ConVar sv_tickrate;
+extern ConVar sv_match_join_locked;
 
 /* ==== CSERVER ========================================================================================================================================================= */
 inline void(*CServer__RunFrame)(CServer* pServer);
