@@ -914,21 +914,39 @@ void CBrowser::DrawBrowserPanel(void)
                         const ImVec2 rowStart = ImGui::GetCursorScreenPos();
                         char rowId[32];
                         V_snprintf(rowId, sizeof(rowId), "##Row_%d", i);
+                        const bool hasMap = s.map.empty() || V_stricmp(s.map.c_str(), "mp_lobby") == 0 || Mod_IsMapInstalled(s.map.c_str());
                         if (ImGui::Selectable(rowId, isSelected, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowDoubleClick, ImVec2(0.0f, 24.0f)))
                         {
                             m_selectedServerId = s.serverId;
                             selectedEntry = &entry;
                             selectedServer = &entry.server;
                             if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
-                                g_ServerListManager.ConnectToServerById(s.serverId);
+                            {
+                                if (hasMap)
+                                    g_ServerListManager.ConnectToServerById(s.serverId);
+                                else
+                                    ImGui::InsertNotification({ ImGuiToastType::Error, 5500,
+                                        "Map '%s' is not installed.\nEnable it in Skyhook Launcher -> Settings -> Game Files -> Optional Maps.",
+                                        s.map.c_str() });
+                            }
                         }
 
-                        if (!entry.friendNames.empty() && ImGui::IsItemHovered())
+                        if ((!entry.friendNames.empty() || !hasMap) && ImGui::IsItemHovered())
                         {
                             ImGui::BeginTooltip();
-                            ImGui::TextColored(SkyhookUI::kGreen, ICON_CI_ORGANIZATION "  Friends on this server (%zu)", entry.friendNames.size());
-                            for (const auto& fn : entry.friendNames)
-                                ImGui::TextUnformatted(fn.c_str());
+                            if (!hasMap)
+                            {
+                                ImGui::TextColored(SkyhookUI::kAmber, ICON_CI_WARNING "  Map '%s' is not installed", s.map.c_str());
+                                ImGui::TextColored(SkyhookUI::kTextMuted, "Enable it in Skyhook Launcher -> Settings -> Game Files -> Optional Maps");
+                                if (!entry.friendNames.empty())
+                                    ImGui::Separator();
+                            }
+                            if (!entry.friendNames.empty())
+                            {
+                                ImGui::TextColored(SkyhookUI::kGreen, ICON_CI_ORGANIZATION "  Friends on this server (%zu)", entry.friendNames.size());
+                                for (const auto& fn : entry.friendNames)
+                                    ImGui::TextUnformatted(fn.c_str());
+                            }
                             ImGui::EndTooltip();
                         }
 
@@ -956,7 +974,16 @@ void CBrowser::DrawBrowserPanel(void)
 
                         ImGui::TableNextColumn();
                         ImGui::AlignTextToFramePadding();
-                        ImGui::TextColored(SkyhookUI::kTextMuted, "%s", s.map.c_str());
+                        if (!hasMap)
+                        {
+                            ImGui::TextColored(SkyhookUI::kAmber, "%s", s.map.c_str());
+                            ImGui::SameLine(0.0f, 6.0f);
+                            DrawMicroTag("MISSING", ImVec4(0.88f, 0.56f, 0.16f, 0.22f), SkyhookUI::kAmber, m_fadeAlpha);
+                        }
+                        else
+                        {
+                            ImGui::TextColored(SkyhookUI::kTextMuted, "%s", s.map.c_str());
+                        }
 
                         ImGui::TableNextColumn();
                         ImGui::AlignTextToFramePadding();
@@ -1019,6 +1046,7 @@ void CBrowser::DrawBrowserPanel(void)
             {
                 const bool isSdr = (selectedServer->transport == "steam" || selectedServer->transport.empty());
                 const bool isFull = (selectedServer->maxPlayers > 0 && selectedServer->numPlayers >= selectedServer->maxPlayers);
+                const bool hasSelectedMap = selectedServer->map.empty() || V_stricmp(selectedServer->map.c_str(), "mp_lobby") == 0 || Mod_IsMapInstalled(selectedServer->map.c_str());
                 ImDrawList* const dl = ImGui::GetWindowDrawList();
 
                 // Top metadata line: crisp Mode micro-tag + Transport dot
@@ -1038,7 +1066,8 @@ void CBrowser::DrawBrowserPanel(void)
                 ImGui::PopFont();
 
                 ImGui::PushFont(ImguiSystem()->GetMonoFont());
-                ImGui::TextColored(SkyhookUI::kTextMuted, "%s", selectedServer->map.c_str());
+                ImGui::TextColored(hasSelectedMap ? SkyhookUI::kTextMuted : SkyhookUI::kAmber, "%s%s",
+                    selectedServer->map.c_str(), hasSelectedMap ? "" : "  [NOT INSTALLED]");
                 ImGui::PopFont();
 
                 if (!selectedServer->description.empty())
@@ -1106,14 +1135,28 @@ void CBrowser::DrawBrowserPanel(void)
                     ImGui::Dummy(ImVec2(0.0f, 6.0f));
                 }
 
+                if (!hasSelectedMap)
+                {
+                    if (SkyhookUI::BeginCard("##InspMissingMap", ImVec2(0.0f, 52.0f), m_fadeAlpha, ImVec2(10.0f, 6.0f), ImVec4(0.24f, 0.15f, 0.08f, 0.90f)))
+                    {
+                        ImGui::TextColored(SkyhookUI::kAmber, ICON_CI_WARNING "  Map Not Installed");
+                        ImGui::TextColored(SkyhookUI::kTextMuted, "Enable '%s' in Skyhook Launcher -> Game Files.", selectedServer->map.c_str());
+                    }
+                    SkyhookUI::EndCard();
+                    ImGui::Dummy(ImVec2(0.0f, 6.0f));
+                }
+
                 const float spacer = ImGui::GetContentRegionAvail().y - 98.0f;
                 if (spacer > 4.0f)
                     ImGui::Dummy(ImVec2(0.0f, spacer));
 
-                const char* joinLbl = isFull
-                    ? "Server Full##InspectorJoin"
-                    : (isSdr ? ICON_CI_PLAY "  Join via Steam SDR##InspectorJoin" : ICON_CI_PLAY "  Join Match##InspectorJoin");
-                if (SkyhookUI::Button(joinLbl, ImVec2(-1.0f, 32.0f), isFull ? SkyhookUI::ButtonStyle::Neutral : SkyhookUI::ButtonStyle::Crimson, m_fadeAlpha, 2.0f) && !isFull)
+                const bool canJoinSelected = !isFull && hasSelectedMap;
+                const char* joinLbl = !hasSelectedMap
+                    ? ICON_CI_WARNING "  Missing Map##InspectorJoin"
+                    : (isFull
+                        ? "Server Full##InspectorJoin"
+                        : (isSdr ? ICON_CI_PLAY "  Join via Steam SDR##InspectorJoin" : ICON_CI_PLAY "  Join Match##InspectorJoin"));
+                if (SkyhookUI::Button(joinLbl, ImVec2(-1.0f, 32.0f), canJoinSelected ? SkyhookUI::ButtonStyle::Crimson : SkyhookUI::ButtonStyle::Neutral, m_fadeAlpha, 2.0f) && canJoinSelected)
                 {
                     g_ServerListManager.ConnectToServerById(selectedServer->serverId);
                 }
@@ -1301,9 +1344,29 @@ void CBrowser::DrawFriendsPanel(void)
                 ImGui::TableNextColumn();
                 if (f.inServer && f.canJoin)
                 {
-                    if (SkyhookUI::Button(ICON_CI_PLAY " Join##JoinFriend", ImVec2(76.0f, 24.0f), SkyhookUI::ButtonStyle::Crimson, m_fadeAlpha, 2.0f))
+                    const bool hasFriendMap = f.map.empty() || V_stricmp(f.map.c_str(), "mp_lobby") == 0 || Mod_IsMapInstalled(f.map.c_str());
+                    if (hasFriendMap)
                     {
-                        g_ServerListManager.ConnectToFriend(f);
+                        if (SkyhookUI::Button(ICON_CI_PLAY " Join##JoinFriend", ImVec2(76.0f, 24.0f), SkyhookUI::ButtonStyle::Crimson, m_fadeAlpha, 2.0f))
+                        {
+                            g_ServerListManager.ConnectToFriend(f);
+                        }
+                    }
+                    else
+                    {
+                        if (SkyhookUI::Button(ICON_CI_WARNING " No Map##JoinFriend", ImVec2(76.0f, 24.0f), SkyhookUI::ButtonStyle::Neutral, m_fadeAlpha, 2.0f))
+                        {
+                            ImGui::InsertNotification({ ImGuiToastType::Error, 5500,
+                                "Cannot join %s — map '%s' is not installed.\nEnable it in Skyhook Launcher -> Settings -> Game Files -> Optional Maps.",
+                                f.personaName.c_str(), f.map.c_str() });
+                        }
+                        if (ImGui::IsItemHovered())
+                        {
+                            ImGui::BeginTooltip();
+                            ImGui::TextColored(SkyhookUI::kAmber, "Map '%s' is not installed", f.map.c_str());
+                            ImGui::TextColored(SkyhookUI::kTextMuted, "Enable it in Skyhook Launcher -> Game Files -> Optional Maps");
+                            ImGui::EndTooltip();
+                        }
                     }
                     ImGui::SameLine(0.0f, 4.0f);
                 }
@@ -1823,6 +1886,43 @@ void CBrowser::DrawHostPanel(void)
             }
 
             ImGui::Dummy(ImVec2(0.0f, 4.0f));
+
+            // Keep default host map/playlist valid if the user uninstalled optional map depots
+            if (m_levelName.empty() || !Mod_IsMapInstalled(m_levelName.c_str()))
+            {
+                g_InstalledMapsMutex.Lock();
+                std::string fallbackMap;
+                for (const CUtlString& mapName : g_InstalledMaps)
+                {
+                    if (!mapName.IsEqual_CaseInsensitive("mp_lobby"))
+                    {
+                        fallbackMap = mapName.String();
+                        break;
+                    }
+                    if (fallbackMap.empty())
+                        fallbackMap = mapName.String();
+                }
+                g_InstalledMapsMutex.Unlock();
+                if (!fallbackMap.empty())
+                    m_levelName = fallbackMap;
+            }
+            if (!g_vecAllPlaylists.IsEmpty())
+            {
+                bool modeValid = false;
+                for (const CUtlString& pl : g_vecAllPlaylists)
+                {
+                    if (pl.IsEqual_CaseInsensitive(m_modeName.c_str()))
+                    {
+                        modeValid = true;
+                        break;
+                    }
+                }
+                if (!modeValid)
+                {
+                    m_modeName = g_vecAllPlaylists[0].String();
+                    SyncPlaylistDefaults(m_modeName.c_str());
+                }
+            }
 
             // Map & Playlist custom borderless combos (no boxy white triangles!)
             if (ImGui::BeginTable("##MapModeGrid", 2, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoBordersInBody))

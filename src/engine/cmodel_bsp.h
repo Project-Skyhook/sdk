@@ -166,6 +166,7 @@ extern CUtlVector<CUtlString> g_InstalledMaps;
 extern CThreadMutex g_InstalledMapsMutex;
 
 extern void Mod_GetAllInstalledMaps();
+extern bool Mod_IsMapInstalled(const char* const pszMapName);
 
 extern void Mod_InitiateUserLevelModPaksReprocess();
 extern void Mod_CancelUserLevelModPaksReprocess();
