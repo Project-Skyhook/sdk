@@ -246,6 +246,8 @@ add_sources( SOURCE_GROUP "Player"
 )
 
 add_sources( SOURCE_GROUP "Weapon"
+    "client/chain_heal.cpp"
+    "client/chain_heal.h"
     "client/r1/c_weapon_x.cpp"
     "client/r1/c_weapon_x.h"
 )

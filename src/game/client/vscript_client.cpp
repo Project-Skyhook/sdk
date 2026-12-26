@@ -42,6 +42,7 @@
 #include "game/shared/vscript_debug_overlay_shared.h"
 
 #include "vscript_client.h"
+#include "chain_heal.h"
 
 /*
 =====================
@@ -1986,6 +1987,8 @@ void Script_RegisterClientFunctions(CSquirrelVM* s)
 //---------------------------------------------------------------------------------
 void Script_RegisterCoreClientFunctions(CSquirrelVM* s)
 {
+    ChainHeal_RegisterClientFunctions(s);
+
     DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, DebugDrawSolidBox, "Draw a debug overlay solid box", "void", "vector origin, vector mins, vector maxs, vector color, float alpha, bool drawThroughWorld, float duration", false);
     DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, DebugDrawSweptBox, "Draw a debug overlay swept box", "void", "vector start, vector end, vector mins, vector maxs, vector angles, vector color, float alpha, bool drawThroughWorld, float duration", false);
     DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, DebugDrawTriangle, "Draw a debug overlay triangle", "void", "vector p1, vector p2, vector p3, vector color, float alpha, bool drawThroughWorld, float duration", false);
