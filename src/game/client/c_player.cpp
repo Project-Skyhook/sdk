@@ -17,6 +17,39 @@ float C_Player::GetHullScale() const
     return s_hullLayout.Scale(m_pClassSettings, m_StandHullMax);
 }
 
+class C_FirstPersonProxy : public C_BaseAnimating
+{
+public:
+    static void CalcTraversalView(C_FirstPersonProxy* proxy, Vector3D* origin, QAngle* angles)
+    {
+        static_assert(offsetof(C_FirstPersonProxy, m_hOwnerEntity) == 0x43C);
+        const EHANDLE& owner = proxy->m_hOwnerEntity;
+        const auto* player = owner.GetEntryIndex() >= 1 && owner.GetEntryIndex() <= MAX_PLAYERS
+            ? static_cast<const C_Player*>(g_clientEntityList->LookupEntity(owner)) : nullptr;
+        const float scale = player ? player->GetHullScale() : 1.0f;
+        if (scale == 1.0f)
+        {
+            C_FirstPersonProxy__CalcTraversalView(proxy, origin, angles);
+            return;
+        }
+
+        // The proxy blends from the input eye to a full size camera bone and caches that delta for blend out.
+        // Keep both ends in animation units
+        Vector3D eye = *origin;
+        eye.z += player->m_viewOffset.z * (1.0f / scale - 1.0f);
+        Vector3D camera = eye;
+        C_FirstPersonProxy__CalcTraversalView(proxy, &camera, angles);
+
+        // Scale the animation displacement without moving the players feet
+        // On large hulls the camera bone can clear the ledge before the hull
+        // Keep that extra lift within the headroom above the scaled eye
+        Vector3D offset = (camera - eye) * scale;
+        const float headroom = fmaxf(0.0f, player->m_StandHullMax.z - player->m_viewOffset.z);
+        offset.z = fminf(offset.z, headroom);
+        *origin += offset;
+    }
+};
+
 // Only the prefix through the owner handle is needed here.
 class C_BaseViewModel : public C_BaseAnimating
 {
@@ -119,6 +152,8 @@ void C_Player::CurveLook(C_Player* player, CInput::UserInput_t* input, float a3,
 
 void V_Player::Detour(const bool bAttach) const
 {
+    if (C_FirstPersonProxy__CalcTraversalView)
+        DetourSetup(&C_FirstPersonProxy__CalcTraversalView, &C_FirstPersonProxy::CalcTraversalView, bAttach);
     if (C_BaseViewModel__OnNewModel)
         DetourSetup(&C_BaseViewModel__OnNewModel, &C_BaseViewModel::OnNewModel, bAttach);
     if (C_Player__RefreshClassSettings)

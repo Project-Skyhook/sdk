@@ -70,6 +70,8 @@ struct JoyAngle_t
 
 class C_Player : public C_BaseCombatCharacter
 {
+	friend class C_FirstPersonProxy;
+
 public:
 	static void RefreshClassSettings(C_Player* player);
 	static void SetDuckedEyeOffset(PlayerMovementContext<C_Player>* movement, float fraction);
@@ -365,6 +367,8 @@ inline bool (*C_Player__IsInTimeShift)(C_Player* thisptr);
 
 inline void (*C_Player__CurveLook)(C_Player* player, CInput::UserInput_t* input, float a3, float a4, float a5, int a6, float inputSampleFrametime, bool runAimAssist, JoyAngle_t* joyAngle);
 
+class C_FirstPersonProxy;
+inline void (*C_FirstPersonProxy__CalcTraversalView)(C_FirstPersonProxy* proxy, Vector3D* origin, QAngle* angles);
 class C_BaseViewModel;
 inline void (*C_BaseViewModel__OnNewModel)(C_BaseViewModel* viewModel);
 inline void (*C_Player__RefreshClassSettings)(C_Player* player);
@@ -375,12 +379,14 @@ class V_Player : public IDetour
 {
 	virtual void GetAdr(void) const
 	{
+		LogFunAdr("C_FirstPersonProxy::CalcTraversalView", C_FirstPersonProxy__CalcTraversalView);
 		LogFunAdr("C_BaseViewModel::OnNewModel", C_BaseViewModel__OnNewModel);
 		LogFunAdr("C_Player::RefreshClassSettings", C_Player__RefreshClassSettings);
 		LogFunAdr("C_GameMovement::SetDuckedEyeOffset", C_GameMovement__SetDuckedEyeOffset);
 	}
 	virtual void GetFun(void) const
 	{
+		Module_FindPattern(g_GameDll, "40 55 53 56 57 41 56 41 57 48 8D AC 24 A8 FE FF FF 48 81 EC 58 02 00 00 83 B9 E8 03 00 00 00 4D 8B F8").GetPtr(C_FirstPersonProxy__CalcTraversalView);
 		Module_FindPattern(g_GameDll, "40 53 56 57 48 83 EC 20 48 89 6C 24 40 48 8B F9 4C 89 64 24 48 4C 89 74 24 50 E8 ?? ?? ?? ?? 8B 8F C4 1A 00 00").GetPtr(C_BaseViewModel__OnNewModel);
 		Module_FindPattern(g_GameDll, "48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B 99 40 22 00 00 48 8B F9 8B 05 ?? ?? ?? ?? 44 8B 05").GetPtr(C_Player__RefreshClassSettings);
 		Module_FindPattern(g_GameDll, "48 83 EC 28 4C 8B 41 08 0F 28 E1 8B 0D ?? ?? ?? ?? 8B 05 ?? ?? ?? ?? 48 03 C1 49 8B 90 40 22 00 00").GetPtr(C_GameMovement__SetDuckedEyeOffset);
