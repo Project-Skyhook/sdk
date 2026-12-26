@@ -14,6 +14,8 @@ inline bool(*v_Pak_SetupBuffersAndLoad)(const PakHandle_t handle);
 inline PakHandle_t(*v_Pak_LoadAsync)(const char* fileName, CAlignedMemAlloc* allocator, int nIdx, bool bUnk);
 inline PakStatus_e(*v_Pak_WaitAsync)(PakHandle_t handle, void* finishCallback);
 inline void(*v_Pak_UnloadAsync)(PakHandle_t handle);
+inline uint64_t(*v_Pak_FreePakMemory)(uint32_t pakHandle) = nullptr;
+inline void(*v_Pak_CommitLoadedPaks)(void) = nullptr;
 inline void(*v_Pak_RegisterAsset)(int, int, const char*, void*, void*, void*, void*, int, int, uint32_t, int, int);
 
 inline bool(*v_Pak_StartLoadingPak)(PakLoadedInfo_s* loadedInfo);
@@ -40,6 +42,8 @@ class V_PakParse : public IDetour
 		LogFunAdr("Pak_LoadAsync", v_Pak_LoadAsync);
 		LogFunAdr("Pak_WaitAsync", v_Pak_WaitAsync);
 		LogFunAdr("Pak_UnloadAsync", v_Pak_UnloadAsync);
+		LogFunAdr("Pak_FreePakMemory", v_Pak_FreePakMemory);
+		LogFunAdr("Pak_CommitLoadedPaks", v_Pak_CommitLoadedPaks);
 
 		LogFunAdr("Pak_RegisterAsset", v_Pak_RegisterAsset);
 
@@ -57,6 +61,11 @@ class V_PakParse : public IDetour
 		Module_FindPattern(g_GameDll, "E8 ?? ?? ?? ?? 89 03 8B 0B").FollowNearCallSelf().GetPtr(v_Pak_LoadAsync);
 		Module_FindPattern(g_GameDll, "40 53 55 48 83 EC 38 48 89 74 24 ??").GetPtr(v_Pak_WaitAsync);
 		Module_FindPattern(g_GameDll, "E8 ?? ?? ?? ?? 85 FF 74 0C").FollowNearCallSelf().GetPtr(v_Pak_UnloadAsync);
+		if (GetModuleHandleW(L"dedicated.dll") != nullptr)
+		{
+			Module_FindPattern(g_GameDll, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 41 54 41 55 41 56 41 57 48 83 EC 20 8B C1 4C 8D 2D ?? ?? ?? ?? 25 FF 01 00 00 44 8B E1 4C 69 F8 B8 00 00 00").GetPtr(v_Pak_FreePakMemory);
+			Module_FindPattern(g_GameDll, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 33 ED 48 8D 35 ?? ?? ?? ?? 48 39 2D ?? ?? ?? ?? 0F 84 D6 00 00 00").GetPtr(v_Pak_CommitLoadedPaks);
+		}
 		Module_FindPattern(g_GameDll, "48 89 6C 24 ?? 48 89 74 24 ?? 48 89 7C 24 ?? 41 56 48 8B 44 24 ?? 4C 8D 35 ?? ?? ?? ??").GetPtr(v_Pak_RegisterAsset);
 
 		Module_FindPattern(g_GameDll, "48 89 4C 24 ?? 56 41 55").GetPtr(v_Pak_StartLoadingPak);

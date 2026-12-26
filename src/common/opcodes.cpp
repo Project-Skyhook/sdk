@@ -339,6 +339,156 @@ void Dedicated_Init()
 }
 #endif // DEDICATED
 
+//-----------------------------------------------------------------------------
+// Purpose: Install a thread-safe per-call iteration cap (256 iterations) on
+//          Respawn's swept-convex GJK collision function (sub_1402DF300 in
+//          r5apex_ds.exe / r5apex.exe). The original engine implementation has
+//          no loop bound across its 2/3/4-simplex while(true) loops, allowing
+//          floating-point simplex cycling on degenerate/nearly-coplanar hulls
+//          to lock the server main thread at 100% CPU forever.
+//-----------------------------------------------------------------------------
+static void InstallGJKLoopGuardPatch()
+{
+	CMemory fn = Module_FindPattern(g_GameDll,
+		"48 89 5C 24 20 55 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 10 F0 FF FF B8 F0 10 00 00");
+	if (!fn)
+		return;
+
+	uint8_t* base = fn.RCast<uint8_t*>();
+
+	static const uint8_t kExpectEntry[5]    = { 0x48, 0x89, 0x5C, 0x24, 0x20 };
+	static const uint8_t kExpectLoop2[6]    = { 0x0F, 0x28, 0xC5, 0x0F, 0x59, 0xC5 };
+	static const uint8_t kExpectLoop3[8]    = { 0x41, 0x0F, 0x28, 0xC2, 0x41, 0x0F, 0x28, 0xD2 };
+	static const uint8_t kExpectLoop4[6]    = { 0x0F, 0x28, 0xC7, 0x0F, 0x59, 0xC7 };
+	static const uint8_t kExpectEpilogue[8] = { 0x4C, 0x8D, 0x9C, 0x24, 0xF0, 0x10, 0x00, 0x00 };
+
+	if (memcmp(base + 0x000,  kExpectEntry,    sizeof(kExpectEntry))    != 0 ||
+		memcmp(base + 0x1C0,  kExpectLoop2,    sizeof(kExpectLoop2))    != 0 ||
+		memcmp(base + 0x442,  kExpectLoop3,    sizeof(kExpectLoop3))    != 0 ||
+		memcmp(base + 0x93A,  kExpectLoop4,    sizeof(kExpectLoop4))    != 0 ||
+		memcmp(base + 0x15D5, kExpectEpilogue, sizeof(kExpectEpilogue)) != 0)
+	{
+		return;
+	}
+
+	// Allocate an 8 KB RWX cave within +/-1.5 GB of the target function for 5-byte rel32 jumps.
+	// Layout: [0x0000..0x0FFF] uint32_t iterCounts[1024], [0x1000..0x1007] uint64_t abortCount, [0x1100..] stubs
+	uint8_t* cave = nullptr;
+	const uintptr_t anchor = reinterpret_cast<uintptr_t>(base) & ~uintptr_t(0xFFFF);
+	for (uintptr_t delta = 0x10000; delta < 0x60000000ULL && !cave; delta += 0x10000)
+	{
+		if (anchor > delta + 0x100000ULL)
+		{
+			cave = static_cast<uint8_t*>(VirtualAlloc(
+				reinterpret_cast<void*>(anchor - delta), 0x2000,
+				MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+			if (cave) break;
+		}
+		cave = static_cast<uint8_t*>(VirtualAlloc(
+			reinterpret_cast<void*>(anchor + delta), 0x2000,
+			MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+	}
+	if (!cave)
+		return;
+
+	memset(cave, 0, 0x2000);
+	uint8_t* const pIterTable  = cave + 0x0000;
+	uint8_t* const pAbortCount = cave + 0x1000;
+	uint8_t* const pEpilogue   = base + 0x15D5;
+	uint8_t* cur               = cave + 0x1100;
+
+	auto emitBytes = [&](const void* src, size_t n) {
+		memcpy(cur, src, n);
+		cur += n;
+	};
+	auto emitRel32 = [&](uint8_t* target) {
+		const int64_t diff = reinterpret_cast<int64_t>(target) - reinterpret_cast<int64_t>(cur + 4);
+		const int32_t rel = static_cast<int32_t>(diff);
+		memcpy(cur, &rel, 4);
+		cur += 4;
+	};
+	auto patchJump = [&](uint8_t* site, size_t siteLen, uint8_t* target) {
+		DWORD oldProt = 0;
+		VirtualProtect(site, siteLen, PAGE_EXECUTE_READWRITE, &oldProt);
+		site[0] = 0xE9;
+		const int64_t diff = reinterpret_cast<int64_t>(target) - reinterpret_cast<int64_t>(site + 5);
+		const int32_t rel = static_cast<int32_t>(diff);
+		memcpy(site + 1, &rel, 4);
+		for (size_t i = 5; i < siteLen; ++i)
+			site[i] = 0x90;
+		VirtualProtect(site, siteLen, oldProt, &oldProt);
+	};
+
+	// Shared abort stub: lock inc qword ptr [pAbortCount]; jmp pEpilogue
+	uint8_t* const abortStub = cur;
+	{
+		static const uint8_t kLockInc[] = { 0xF0, 0x48, 0xFF, 0x05 };
+		emitBytes(kLockInc, sizeof(kLockInc));
+		emitRel32(pAbortCount);
+		*cur++ = 0xE9;
+		emitRel32(pEpilogue);
+	}
+
+	// Entry stub: reset per-thread iteration counter to 0 (clobbers only volatile eax & r10)
+	uint8_t* const entryStub = cur;
+	{
+		emitBytes(kExpectEntry, sizeof(kExpectEntry));
+		static const uint8_t kGetSlot[] = {
+			0x65, 0x8B, 0x04, 0x25, 0x48, 0x00, 0x00, 0x00, // mov eax, dword ptr gs:[48h]
+			0xC1, 0xE8, 0x02,                               // shr eax, 2
+			0x25, 0xFF, 0x03, 0x00, 0x00,                   // and eax, 3FFh
+			0x4C, 0x8D, 0x15                                // lea r10, [rip + disp32]
+		};
+		emitBytes(kGetSlot, sizeof(kGetSlot));
+		emitRel32(pIterTable);
+		static const uint8_t kZeroSlot[] = { 0x41, 0xC7, 0x04, 0x82, 0x00, 0x00, 0x00, 0x00 }; // mov dword ptr [r10+rax*4], 0
+		emitBytes(kZeroSlot, sizeof(kZeroSlot));
+		*cur++ = 0xE9;
+		emitRel32(base + 0x005);
+	}
+
+	// Helper to emit a register-preserving loop guard (max 256 iterations per GJK call)
+	auto emitLoopGuard = [&](const uint8_t* origBytes, size_t origLen, uint8_t* resumeAddr) -> uint8_t* {
+		uint8_t* const stub = cur;
+		static const uint8_t kProlog[] = {
+			0x50,                                           // push rax
+			0x51,                                           // push rcx
+			0x65, 0x8B, 0x04, 0x25, 0x48, 0x00, 0x00, 0x00, // mov eax, dword ptr gs:[48h]
+			0xC1, 0xE8, 0x02,                               // shr eax, 2
+			0x25, 0xFF, 0x03, 0x00, 0x00,                   // and eax, 3FFh
+			0x48, 0x8D, 0x0D                                // lea rcx, [rip + disp32]
+		};
+		emitBytes(kProlog, sizeof(kProlog));
+		emitRel32(pIterTable);
+		static const uint8_t kIncCmpPop[] = {
+			0xFF, 0x04, 0x81,                               // inc dword ptr [rcx+rax*4]
+			0x81, 0x3C, 0x81, 0x00, 0x01, 0x00, 0x00,       // cmp dword ptr [rcx+rax*4], 256
+			0x59,                                           // pop rcx (preserves EFLAGS)
+			0x58,                                           // pop rax (preserves EFLAGS)
+			0x0F, 0x87                                      // ja abortStub
+		};
+		emitBytes(kIncCmpPop, sizeof(kIncCmpPop));
+		emitRel32(abortStub);
+		emitBytes(origBytes, origLen);
+		*cur++ = 0xE9;
+		emitRel32(resumeAddr);
+		return stub;
+	};
+
+	uint8_t* const loop2Stub = emitLoopGuard(kExpectLoop2, sizeof(kExpectLoop2), base + 0x1C0 + sizeof(kExpectLoop2));
+	uint8_t* const loop3Stub = emitLoopGuard(kExpectLoop3, sizeof(kExpectLoop3), base + 0x442 + sizeof(kExpectLoop3));
+	uint8_t* const loop4Stub = emitLoopGuard(kExpectLoop4, sizeof(kExpectLoop4), base + 0x93A + sizeof(kExpectLoop4));
+
+	FlushInstructionCache(GetCurrentProcess(), cave, 0x2000);
+
+	patchJump(base + 0x000, sizeof(kExpectEntry), entryStub);
+	patchJump(base + 0x1C0, sizeof(kExpectLoop2), loop2Stub);
+	patchJump(base + 0x442, sizeof(kExpectLoop3), loop3Stub);
+	patchJump(base + 0x93A, sizeof(kExpectLoop4), loop4Stub);
+
+	FlushInstructionCache(GetCurrentProcess(), base, 0x1600);
+}
+
 void RuntimePtc_Init() /* .TEXT */
 {
 #ifndef DEDICATED
@@ -352,5 +502,6 @@ void RuntimePtc_Init() /* .TEXT */
 		updateRateCap.Offset(0x4).Patch({ 0x80, 0x00, 0x00, 0x00 });
 	}
 #endif // !CLIENT_DLL
+	InstallGJKLoopGuardPatch();
 	CMemory(v_SQVM_CompileError).Offset(0x0).FindPatternSelf("41 B0 01", CMemory::Direction::DOWN, 400).Patch({ 0x41, 0xB0, 0x00 });        // MOV --> MOV | Set script error level to 0 (not severe): 'mov r8b, 0'.
 }

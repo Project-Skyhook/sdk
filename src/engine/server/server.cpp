@@ -1314,6 +1314,8 @@ ConVar sv_opt_disable_stressbots_default("sv_opt_disable_stressbots_default", "1
 	"Reset the engine's default sv_stressbots=1 to 0 on dedicated server startup unless +sv_stressbots is explicitly passed on the command line.");
 static ConVar sv_opt_idle_skip_snapshots("sv_opt_idle_skip_snapshots", "1", FCVAR_RELEASE,
 	"Skip packing entity network snapshots into CSnapshotPool while 0 human players are connected (retains all game-side entity updates and drains tempents).");
+static ConVar sv_opt_sparse_snapshot_clear("sv_opt_sparse_snapshot_clear", "1", FCVAR_RELEASE,
+	"Skip zero-filling uncommitted 4KB pages in CSnapshotEntry::Clear (avoids faulting ~120MB of zeroed 0x60000 visibility arrays into physical RAM).");
 
 uint32_t** g_ppFrameSnapshotManager = nullptr;
 
@@ -1323,6 +1325,8 @@ namespace
 	{
 		uintptr_t base;
 		uintptr_t end;
+		size_t numPages;
+		std::atomic<uint64_t>* commitBits;
 	};
 
 	static SRWLOCK s_DemandCommitLock = SRWLOCK_INIT;
@@ -1330,7 +1334,7 @@ namespace
 	static PVOID s_pDemandVehHandle = nullptr;
 
 	constexpr size_t kDemandCommitThreshold = 256 * 1024;   // 256 KB
-	constexpr size_t kDemandCommitChunk     = 32 * 1024;    // 32 KB commit quantum (8 pages)
+	constexpr size_t kDemandCommitChunk     = 4 * 1024;     // 4 KB single-page commit quantum for tight sparse footprint
 	constexpr size_t kReserveGranularity    = 64 * 1024;    // 64 KB Windows allocation granularity
 
 	LONG CALLBACK SnapshotDemandCommitVEH(PEXCEPTION_POINTERS pEx)
@@ -1350,13 +1354,21 @@ namespace
 			--it;
 			if (faultAddr >= it->base && faultAddr < it->end)
 			{
-				const uintptr_t chunkStart = faultAddr & ~(static_cast<uintptr_t>(kDemandCommitChunk) - 1u);
-				const uintptr_t clampedStart = (chunkStart < it->base) ? it->base : chunkStart;
-				const uintptr_t chunkEnd = ((clampedStart + kDemandCommitChunk) > it->end) ? it->end : (clampedStart + kDemandCommitChunk);
-				const size_t commitLen = static_cast<size_t>(chunkEnd - clampedStart);
+				const uintptr_t pageStart = faultAddr & ~(static_cast<uintptr_t>(kDemandCommitChunk) - 1u);
+				const uintptr_t clampedStart = (pageStart < it->base) ? it->base : pageStart;
+				const uintptr_t pageEnd = ((clampedStart + kDemandCommitChunk) > it->end) ? it->end : (clampedStart + kDemandCommitChunk);
+				const size_t commitLen = static_cast<size_t>(pageEnd - clampedStart);
 
 				if (VirtualAlloc(reinterpret_cast<void*>(clampedStart), commitLen, MEM_COMMIT, PAGE_READWRITE) != nullptr)
+				{
+					if (it->commitBits)
+					{
+						const size_t pageIdx = static_cast<size_t>((clampedStart - it->base) >> 12);
+						if (pageIdx < it->numPages)
+							it->commitBits[pageIdx >> 6].fetch_or(1ull << (pageIdx & 63), std::memory_order_release);
+					}
 					handled = true;
+				}
 			}
 		}
 		ReleaseSRWLockShared(&s_DemandCommitLock);
@@ -1384,7 +1396,18 @@ namespace
 		if (!pBase)
 			return nullptr;
 
-		const DemandCommitRegion_t reg{ reinterpret_cast<uintptr_t>(pBase), reinterpret_cast<uintptr_t>(pBase) + alignedSize };
+		const size_t numPages = alignedSize >> 12;
+		const size_t numWords = (numPages + 63u) >> 6;
+		std::atomic<uint64_t>* const bits = new std::atomic<uint64_t>[numWords];
+		for (size_t i = 0; i < numWords; ++i)
+			bits[i].store(0, std::memory_order_relaxed);
+
+		const DemandCommitRegion_t reg{
+			reinterpret_cast<uintptr_t>(pBase),
+			reinterpret_cast<uintptr_t>(pBase) + alignedSize,
+			numPages,
+			bits
+		};
 
 		AcquireSRWLockExclusive(&s_DemandCommitLock);
 		auto it = std::lower_bound(s_DemandRegions.begin(), s_DemandRegions.end(), reg.base,
@@ -1401,6 +1424,7 @@ namespace
 			return true;
 
 		const uintptr_t addr = reinterpret_cast<uintptr_t>(pBase);
+		std::atomic<uint64_t>* bitsToDelete = nullptr;
 		bool found = false;
 
 		AcquireSRWLockExclusive(&s_DemandCommitLock);
@@ -1408,6 +1432,7 @@ namespace
 			[](const DemandCommitRegion_t& r, uintptr_t a) { return r.base < a; });
 		if (it != s_DemandRegions.end() && it->base == addr)
 		{
+			bitsToDelete = it->commitBits;
 			s_DemandRegions.erase(it);
 			found = true;
 		}
@@ -1415,10 +1440,94 @@ namespace
 
 		if (found)
 		{
+			delete[] bitsToDelete;
 			VirtualFree(pBase, 0, MEM_RELEASE);
 			return true;
 		}
 		return false;
+	}
+
+	void DemandCommitZeroRange(void* ptr, size_t sizeBytes)
+	{
+		if (!ptr || sizeBytes == 0)
+			return;
+
+		const uintptr_t start = reinterpret_cast<uintptr_t>(ptr);
+		const uintptr_t end = start + sizeBytes;
+
+		AcquireSRWLockShared(&s_DemandCommitLock);
+		auto it = std::upper_bound(s_DemandRegions.begin(), s_DemandRegions.end(), start,
+			[](uintptr_t addr, const DemandCommitRegion_t& r) { return addr < r.base; });
+
+		bool inRegion = false;
+		if (it != s_DemandRegions.begin())
+		{
+			--it;
+			if (start >= it->base && end <= it->end && it->commitBits)
+			{
+				inRegion = true;
+				const size_t firstPage = static_cast<size_t>((start - it->base) >> 12);
+				const size_t lastPage = static_cast<size_t>(((end - 1u) - it->base) >> 12);
+				const size_t firstWord = firstPage >> 6;
+				const size_t lastWord = lastPage >> 6;
+
+				for (size_t w = firstWord; w <= lastWord; ++w)
+				{
+					uint64_t mask = it->commitBits[w].load(std::memory_order_acquire);
+					if (mask == 0)
+						continue;
+
+					const size_t wordBasePage = w << 6;
+					if (w == firstWord && (firstPage & 63u) != 0)
+						mask &= ~((1ull << (firstPage & 63u)) - 1ull);
+					if (w == lastWord && (lastPage & 63u) != 63u)
+						mask &= (1ull << ((lastPage & 63u) + 1u)) - 1ull;
+
+					while (mask)
+					{
+						unsigned long bit = 0;
+						_BitScanForward64(&bit, mask);
+						mask &= (mask - 1ull);
+
+						const size_t pageIdx = wordBasePage + bit;
+						const uintptr_t pStart = it->base + (pageIdx << 12);
+						const uintptr_t pEnd = pStart + 4096u;
+						const uintptr_t zStart = (pStart < start) ? start : pStart;
+						const uintptr_t zEnd = (pEnd > end) ? end : pEnd;
+						if (zEnd > zStart)
+							memset(reinterpret_cast<void*>(zStart), 0, static_cast<size_t>(zEnd - zStart));
+					}
+				}
+			}
+		}
+		ReleaseSRWLockShared(&s_DemandCommitLock);
+
+		if (!inRegion)
+			memset(ptr, 0, sizeBytes);
+	}
+
+	// Bit-exact sparse replacement of CSnapshotEntry::Clear (0x140339ec0).
+	// Preserves exact cleared/untouched byte ranges (leaves [0x08..0x10) timestamp and [0x5020..0x5040) intact)
+	// while skipping memset on uncommitted 4KB pages of the 384KB (0x60000) visibility block.
+	void Hk_SnapshotEntry_Clear(uint64_t* pSnapshotDesc)
+	{
+		if (!sv_opt_sparse_snapshot_clear.GetBool() || !pSnapshotDesc)
+		{
+			v_SnapshotEntry_Clear(pSnapshotDesc);
+			return;
+		}
+
+		uint8_t* const slot = reinterpret_cast<uint8_t*>(pSnapshotDesc[1]);
+		if (!slot)
+			return;
+
+		*reinterpret_cast<uint32_t*>(slot + 0x00) = 0xFFFFFFFFu;
+		*reinterpret_cast<uint32_t*>(slot + 0x04) = 0xFFFFFFFFu;
+
+		DemandCommitZeroRange(slot + 0x10, 0x410);
+		DemandCommitZeroRange(slot + 0x420, 0x4C00);
+		DemandCommitZeroRange(slot + 0x5040, 0x80);
+		DemandCommitZeroRange(slot + 0x50C0, 0x60000);
 	}
 
 	inline void FreeSnapshotBuffer(void* ptr)
@@ -1468,7 +1577,7 @@ namespace
 							eventsArr + (static_cast<uint64_t>(numSnaps) << 5));
 						if (staging[1] && *reinterpret_cast<uint32_t*>(staging[1] + 0x10) != 0)
 						{
-							v_SnapshotEntry_Clear(staging);
+							Hk_SnapshotEntry_Clear(staging);
 							const uint64_t bitmapArr = *reinterpret_cast<uint64_t*>(fsmBytes + 0x110c40);
 							if (bitmapArr)
 							{
@@ -1661,6 +1770,11 @@ void SV_FreeSnapshotBuffer(void* ptr)
 {
 	FreeSnapshotBuffer(ptr);
 }
+
+void SV_DemandCommitZeroRange(void* ptr, size_t sizeBytes)
+{
+	DemandCommitZeroRange(ptr, sizeBytes);
+}
 #endif // DEDICATED
 
 static ConVar sv_opt_throttle_http_poll("sv_opt_throttle_http_poll", "1", FCVAR_RELEASE,
@@ -1668,6 +1782,10 @@ static ConVar sv_opt_throttle_http_poll("sv_opt_throttle_http_poll", "1", FCVAR_
 
 static void Hk_Http_PollRequests()
 {
+#ifdef DEDICATED
+	extern void Pak_TickSharedPublish();
+	Pak_TickSharedPublish();
+#endif
 	if (!sv_opt_throttle_http_poll.GetBool())
 	{
 		v_Http_PollRequests();
@@ -1952,6 +2070,8 @@ void VServer::Detour(const bool bAttach) const
 		DetourSetup(&v_SnapshotPool_Free, &Hk_SnapshotPool_Free, bAttach);
 	if (v_CServer_SendClientMessages)
 		DetourSetup(&v_CServer_SendClientMessages, &Hk_CServer_SendClientMessages, bAttach);
+	if (v_SnapshotEntry_Clear)
+		DetourSetup(&v_SnapshotEntry_Clear, &Hk_SnapshotEntry_Clear, bAttach);
 	if (!bAttach && s_pDemandVehHandle)
 	{
 		RemoveVectoredExceptionHandler(s_pDemandVehHandle);

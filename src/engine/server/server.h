@@ -144,6 +144,7 @@ extern ConVar sv_opt_demand_commit_snapshots;
 extern uint32_t** g_ppFrameSnapshotManager;
 void* SV_DemandCommitAlloc(size_t sizeBytes);
 void SV_FreeSnapshotBuffer(void* ptr);
+void SV_DemandCommitZeroRange(void* ptr, size_t sizeBytes);
 #endif // DEDICATED
 
 /* ==== CSERVER ========================================================================================================================================================= */
