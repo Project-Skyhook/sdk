@@ -5,6 +5,7 @@
 //=============================================================================//
 #include "core/stdafx.h"
 #include "tier0/threadtools_iface.h"
+#include "tier1/cvar.h"
 #include <cmath>
 #include <atomic>
 #include <mutex>
@@ -19,6 +20,8 @@
 #include "public/worldsize.h"
 #include "public/globalvars_base.h"
 #include "cl_arenas.h"
+
+static ConVar laserSightColor("laserSightColor", "", FCVAR_RELEASE | FCVAR_ARCHIVE, "Laser sight RGB color. Leave empty for the default color.");
 
 namespace
 {
