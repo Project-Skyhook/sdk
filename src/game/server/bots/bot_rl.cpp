@@ -314,6 +314,34 @@ namespace SkyhookBots
 		m_botRL[edict].episodeReward += rewardBonus;
 	}
 
+	void CBotRLBridge::OnBotWaypointCompleted(int edict, bool isFinalGoal, float curTime)
+	{
+		if (edict <= 0 || edict >= kMaxBotSlots || !m_botRL[edict].active)
+			return;
+
+		BotRLState_t& rl = m_botRL[edict];
+		if (isFinalGoal)
+		{
+			if ((curTime - rl.lastGoalRewTime) >= 2.2f)
+			{
+				rl.pendingReward += 0.45f;
+				rl.episodeReward += 0.45f;
+				rl.lastGoalRewTime = curTime;
+			}
+			// Goal completed cleanly: release mode commit so bot can pick its next objective smoothly
+			rl.modeCommitUntil = curTime;
+		}
+		else
+		{
+			if ((curTime - rl.lastWaypointRewTime) >= 0.35f)
+			{
+				rl.pendingReward += 0.12f;
+				rl.episodeReward += 0.12f;
+				rl.lastWaypointRewTime = curTime;
+			}
+		}
+	}
+
 	void CBotRLBridge::OnBotUsedAbilityOrOrdnance(int edict, bool isOrdnance, bool hasEnemyNearby, float curTime)
 	{
 		if (edict <= 0 || edict >= kMaxBotSlots || !m_botRL[edict].active)
@@ -942,17 +970,57 @@ namespace SkyhookBots
 		rl.prevPos = myPos;
 		rl.hasPrevPos = true;
 
-		// Combat strafe discipline: reward grounded high-speed AD-strafing and gently
-		// penalize sitting slow/crab-walking crouched or pogo-stick jump-spamming in open LOS gunfights
+		// Combat strafe discipline + high-ground & crossfire tactical shaping:
+		// Reward grounded AD-strafing, fighting from elevated high ground (+55u), and crossfire angles;
+		// gently penalize slow crouched crab-walking or mid/long-range jump spamming!
 		if (pTarget && state.hasTargetLOS && state.peekState != PEEK_HOLDING_COVER)
 		{
 			const bool grounded = (pBot->GetFlags() & BOT_FL_ONGROUND) != 0;
+			const Vector3D tgtOrg = pTarget->GetAbsOrigin();
 			if (pBot->GetDuckState() > 0 && spd < 105.0f)
 				rew -= 0.025f;
 			else if (grounded && pBot->GetDuckState() == 0 && spd > 135.0f)
 				rew += 0.015f;
-			else if (!grounded && spd < 255.0f && (pTarget->GetAbsOrigin() - myPos).Length2D() > 420.0f)
+			else if (!grounded && spd < 255.0f && (tgtOrg - myPos).Length2D() > 420.0f)
 				rew -= 0.018f;
+
+			// High-ground combat advantage bonus (+55u elevation over target with active LOS)
+			if ((myPos.z - tgtOrg.z) > 55.0f)
+				rew += 0.020f;
+
+			// Crossfire coordination bonus when flanking a target an ally is also engaging
+			const int myTeam = pBot->GetTeamNum();
+			if (myTeam > 0 && g_ServerGlobalVariables)
+			{
+				Vector3D myDir = tgtOrg - myPos;
+				myDir.z = 0.0f;
+				const float myLen = myDir.Length2D();
+				if (myLen > 60.0f)
+				{
+					myDir.x /= myLen; myDir.y /= myLen;
+					const int maxC = g_ServerGlobalVariables->maxClients;
+					for (int m = 1; m <= maxC; ++m)
+					{
+						if (m == pBot->GetEdict()) continue;
+						CPlayer* pMate = UTIL_PlayerByIndex(m);
+						if (!pMate || !pMate->IsConnected() || !pMate->IsAlive() || pMate->GetTeamNum() != myTeam)
+							continue;
+						Vector3D mateDir = tgtOrg - pMate->GetAbsOrigin();
+						mateDir.z = 0.0f;
+						const float mLen = mateDir.Length2D();
+						if (mLen > 60.0f && mLen < 1800.0f)
+						{
+							mateDir.x /= mLen; mateDir.y /= mLen;
+							const float dot = myDir.x * mateDir.x + myDir.y * mateDir.y;
+							if (fabsf(dot) < 0.65f)
+							{
+								rew += 0.015f;
+								break;
+							}
+						}
+					}
+				}
+			}
 		}
 
 		// 2. Ring Awareness & Safe Rotation Reward
@@ -964,9 +1032,16 @@ namespace SkyhookBots
 			const float distCur = sqrtf(dx * dx + dy * dy);
 			outsideCur = (distCur > ring.currentRadius);
 
+			const Vector3D safeCenter = (ring.nextRadius > 50.0f) ? ring.nextCenter : ring.center;
+			const float safeRadius = (ring.nextRadius > 50.0f) ? ring.nextRadius : ring.currentRadius;
+			const float ndx = myPos.x - safeCenter.x;
+			const float ndy = myPos.y - safeCenter.y;
+			const float distNext = sqrtf(ndx * ndx + ndy * ndy);
+			const bool outsideNextWhileClosing = ring.closing && (distNext > safeRadius);
+
 			if (outsideCur)
 			{
-				rew -= 0.14f;
+				rew -= 0.20f;
 			}
 			else
 			{
@@ -974,16 +1049,30 @@ namespace SkyhookBots
 				const float lateScale = 1.0f + (1.0f - ClampRL(ring.currentRadius / 24000.0f, 0.0f, 1.0f)) * 1.2f;
 				rew += 0.016f * lateScale;
 				if (rl.wasOutsideRing)
-					rew += 1.00f;
+					rew += 1.20f;
 			}
 
-			// Gentle nudge to rotate early when next ring is closing and bot is outside it
-			if (!outsideCur && ring.closing && ring.nextRadius > 50.0f)
+			// Strongly encourage rotating to safe zone when the ring is closing (instead of stopping to duel!)
+			if (outsideCur || outsideNextWhileClosing)
 			{
-				const float ndx = myPos.x - ring.nextCenter.x;
-				const float ndy = myPos.y - ring.nextCenter.y;
-				if (sqrtf(ndx * ndx + ndy * ndy) > ring.nextRadius)
-					rew -= 0.03f;
+				if (outsideNextWhileClosing && !outsideCur)
+					rew -= 0.06f;
+
+				// Reward moving toward safe zone; penalize picking stationary/duel modes outside a closing ring
+				if (distNext > 60.0f && spd > 60.0f)
+				{
+					const float toSafeX = (safeCenter.x - myPos.x) / distNext;
+					const float toSafeY = (safeCenter.y - myPos.y) / distNext;
+					const float safeVelAlign = (vel.x * toSafeX + vel.y * toSafeY) / 260.0f;
+					if (safeVelAlign > 0.20f)
+						rew += ClampRL(safeVelAlign, 0.0f, 1.3f) * 0.055f;
+				}
+				const bool choseFightMode = (rl.mode == SkyhookRL::RL_MODE_PUSH ||
+					rl.mode == SkyhookRL::RL_MODE_COVER_PEEK ||
+					rl.mode == SkyhookRL::RL_MODE_STRAFE_DUEL ||
+					rl.mode == SkyhookRL::RL_MODE_THIRD_PARTY);
+				if (choseFightMode && state.currentGoal == BOT_GOAL_COMBAT)
+					rew -= outsideCur ? 0.12f : 0.075f;
 			}
 		}
 		else
@@ -1027,10 +1116,17 @@ namespace SkyhookBots
 			rew += 0.25f;
 		rl.prevHadOrdnance = rl.ctx.hasOrdnance;
 
-		// Discourage over-looting once fully geared and outside ring or actively taking fire
-		const bool combatReady = (wepCount >= 1) && (rl.ctx.ammoFrac >= 0.30f) && (maxSh >= 50 || wepCount >= 2);
+		// Discourage over-looting once fully geared, AND discourage picking fights with no gun or no armor!
+		const bool combatReady = (wepCount >= 1) && (rl.ctx.ammoFrac >= 0.30f) && (maxSh >= 50) && (wepCount >= 2 || maxSh >= 75);
 		if (combatReady && rl.mode == SkyhookRL::RL_MODE_LOOT && (outsideCur || state.hasTargetLOS))
 			rew -= 0.05f;
+		if (ring.valid && state.currentGoal == BOT_GOAL_COMBAT)
+		{
+			if (wepCount == 0)
+				rew -= 0.10f; // Don't fist-fight when unarmed — loot a weapon first!
+			else if (maxSh < 50 && pTarget && (pTarget->GetAbsOrigin() - myPos).Length2D() > 420.0f)
+				rew -= 0.04f; // Loot body armor before picking ranged duels!
+		}
 
 		// 5. Anti-Stuck, Anti-Camping, Mode Stability & ARC-RL Action-Smoothness Regularizer
 		const bool isDM = IsDeathmatchGamemode();
@@ -1044,8 +1140,40 @@ namespace SkyhookBots
 		if (state.consecutiveStuckCount >= 1)
 			rew -= 0.06f * (std::min)(state.consecutiveStuckCount, 3);
 
-		if (rl.hasAction && rl.mode != rl.prevMode)
-			rew -= 0.03f;
+		// Decision-stability shaping: strongly penalize premature flip-flopping mid-route
+		// (< 2.8s macro / < 1.1s combat) unless reacting to real LOS/damage/revive danger,
+		// and gently reward steadily executing a committed decision!
+		if (rl.hasAction)
+		{
+			auto isCombatReactive = [](uint8_t m) -> bool
+			{
+				return (m == SkyhookRL::RL_MODE_PUSH ||
+					m == SkyhookRL::RL_MODE_COVER_PEEK ||
+					m == SkyhookRL::RL_MODE_STRAFE_DUEL ||
+					m == SkyhookRL::RL_MODE_RETREAT_HEAL ||
+					m == SkyhookRL::RL_MODE_REVIVE);
+			};
+
+			if (rl.mode != rl.prevMode)
+			{
+				const bool realEmergency = (pTarget && state.hasTargetLOS) ||
+					((curTime - state.lastDamagedTime) < 1.0f) ||
+					(rl.mode == SkyhookRL::RL_MODE_REVIVE && rl.ctx.allyDowned);
+				if (realEmergency && isCombatReactive(rl.mode))
+					rew -= 0.015f;
+				else if (curTime < rl.modeCommitUntil)
+					rew -= 0.14f; // Premature decision thrashing penalty!
+				else
+					rew -= 0.025f;
+
+				if (bot_rl_train.GetBool())
+					rl.modeCommitUntil = curTime + (isCombatReactive(rl.mode) ? 1.1f : 2.8f);
+			}
+			else if (spd > 90.0f && state.consecutiveStuckCount == 0)
+			{
+				rew += 0.008f; // Smooth committed execution bonus
+			}
+		}
 
 		// Quadratic micro-action smoothness penalty (arXiv:2605.19503): discourages 10 Hz jitter in
 		// strafe/push-pull/crouch/jump/ADS so movement & peeking feel natural and deliberate.
@@ -1143,12 +1271,13 @@ namespace SkyhookBots
 			}
 			else if (useLocalPolicy)
 			{
-				// Live gameplay inference: use a calm low temperature (<= 0.15) + 2.0s macro-mode hold
-				// for non-combat modes so bots commit decisively instead of dithering at 10 Hz!
+				// Live gameplay inference: low temperature (<= 0.15) + firm mode-commit hysteresis
+				// (4.0s macro, 1.5s combat) so bots commit cleanly to routes & fights instead of
+				// dithering every 1-2 seconds. Only genuine combat danger / emergencies preempt early!
 				const float liveTemp = (std::min)(bot_rl_temp.GetFloat(), 0.15f);
 				SkyhookRL::BotActEntry_t act = m_mainPolicy.InferAction(static_cast<uint16_t>(edict), obs, liveTemp, state.rngState);
 
-				auto isUrgentMode = [](uint8_t m) -> bool
+				auto isCombatMode = [](uint8_t m) -> bool
 				{
 					return (m == SkyhookRL::RL_MODE_PUSH ||
 						m == SkyhookRL::RL_MODE_COVER_PEEK ||
@@ -1157,15 +1286,38 @@ namespace SkyhookBots
 						m == SkyhookRL::RL_MODE_REVIVE);
 				};
 
-				uint8_t chosenMode = act.mode;
-				if (rl.hasAction && curTime < rl.modeCommitUntil &&
-					!isUrgentMode(rl.mode) && !isUrgentMode(act.mode))
+				bool urgentRingRotate = false;
+				if (ring.valid && ring.currentRadius > 100.0f)
 				{
-					chosenMode = rl.mode; // Hold non-combat macro decision cleanly
+					const Vector3D myPos = pBot->GetAbsOrigin();
+					const float dCur = (myPos - ring.center).Length2D();
+					const Vector3D safeCenter = (ring.nextRadius > 50.0f) ? ring.nextCenter : ring.center;
+					const float safeRadius = (ring.nextRadius > 50.0f) ? ring.nextRadius : ring.currentRadius;
+					const float dNext = (myPos - safeCenter).Length2D();
+					urgentRingRotate = (dCur > ring.currentRadius * 0.95f) || (ring.closing && dNext > safeRadius * 0.94f);
+				}
+
+				const bool inImmediateDanger = (pTarget && state.hasTargetLOS) ||
+					((curTime - state.lastDamagedTime) < 1.2f);
+				const bool emergencyHeal = (act.mode == SkyhookRL::RL_MODE_RETREAT_HEAL) &&
+					((pBot->GetHealth() + pBot->GetShieldHealth()) < 75);
+				const bool urgentRevive = (act.mode == SkyhookRL::RL_MODE_REVIVE) && rl.ctx.allyDowned;
+				const bool combatTargetGone = isCombatMode(rl.mode) && !pTarget && !rl.ctx.allyDowned &&
+					(rl.mode != SkyhookRL::RL_MODE_RETREAT_HEAL);
+				const bool ringPreempt = urgentRingRotate && (act.mode == SkyhookRL::RL_MODE_RING_ROTATE) &&
+					(rl.mode != SkyhookRL::RL_MODE_RING_ROTATE);
+
+				const bool allowPreempt = combatTargetGone || emergencyHeal || urgentRevive || ringPreempt ||
+					(!urgentRingRotate && !isCombatMode(rl.mode) && isCombatMode(act.mode) && inImmediateDanger);
+
+				uint8_t chosenMode = act.mode;
+				if (rl.hasAction && curTime < rl.modeCommitUntil && !allowPreempt)
+				{
+					chosenMode = rl.mode; // Hold committed decision decisively
 				}
 				else if (!rl.hasAction || chosenMode != rl.mode)
 				{
-					rl.modeCommitUntil = isUrgentMode(chosenMode) ? (curTime + 0.50f) : (curTime + 2.0f);
+					rl.modeCommitUntil = isCombatMode(chosenMode) ? (curTime + 1.5f) : (curTime + 4.0f);
 				}
 
 				rl.prevMode = rl.mode;

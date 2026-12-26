@@ -870,18 +870,42 @@ namespace SkyhookBots
 				cur.peekPos = leftPeek;
 			}
 
-			// Avoid stacking on top of a teammate
+			// EQS Crossfire Geometry + Teammate Anti-Stacking (Halo / Killzone / Unreal EQS):
+			// Reward 60°-90° orthogonal crossfire angles relative to engaged squadmates so squads
+			// pinch enemies from divergent angles instead of lining up behind the same crate!
 			if (myTeam > 0)
 			{
+				Vector3D candToThreat = threatPos - cand;
+				candToThreat.z = 0.0f;
+				const float cLen = candToThreat.Length2D();
+				if (cLen > 1.0f) { candToThreat.x /= cLen; candToThreat.y /= cLen; }
+
+				float bestCrossfireBonus = 0.0f;
 				for (int m = 1; m <= maxClients; ++m)
 				{
 					if (m == myEdict) continue;
 					CPlayer* pMate = UTIL_PlayerByIndex(m);
 					if (!pMate || !pMate->IsConnected() || !pMate->IsAlive() || pMate->GetTeamNum() != myTeam)
 						continue;
-					if ((pMate->GetAbsOrigin() - cand).Length2D() < 110.0f)
-						score -= 65.0f;
+					const Vector3D mateOrg = pMate->GetAbsOrigin();
+					if ((mateOrg - cand).Length2D() < 115.0f)
+						score -= 70.0f;
+
+					Vector3D mateToThreat = threatPos - mateOrg;
+					mateToThreat.z = 0.0f;
+					const float mLen = mateToThreat.Length2D();
+					if (cLen > 1.0f && mLen > 40.0f && mLen < 2000.0f)
+					{
+						mateToThreat.x /= mLen;
+						mateToThreat.y /= mLen;
+						const float dot = candToThreat.x * mateToThreat.x + candToThreat.y * mateToThreat.y;
+						if (dot > 0.88f)
+							score -= 28.0f; // Same firing lane as teammate (bad!)
+						else if (fabsf(dot) < 0.60f)
+							bestCrossfireBonus = (std::max)(bestCrossfireBonus, (1.0f - fabsf(dot)) * 44.0f);
+					}
 				}
+				score += bestCrossfireBonus;
 			}
 
 			cur.score = score;
@@ -911,7 +935,15 @@ namespace SkyhookBots
 		return false;
 	}
 
-	CPlayer* CBotCombat::UpdateTargetSelection(CPlayer* pBot, BotState_t& state, bool canScanThisTick, float curTime, bool arenaMode)
+	Vector3D CBotCombat::ComputeCornerPreAimPoint(const BotState_t& state, float curTime)
+	{
+		if (state.lastLosBreakTime > 0.0f && (curTime - state.lastLosBreakTime) < 6.5f)
+			return state.lastLosCornerPos + Vector3D(0.0f, 0.0f, 50.0f);
+		return state.lastKnownTargetPos + Vector3D(0.0f, 0.0f, 48.0f);
+	}
+
+	CPlayer* CBotCombat::UpdateTargetSelection(CPlayer* pBot, BotState_t& state, bool canScanThisTick, float curTime,
+		bool arenaMode, int squadFocusEdict)
 	{
 		if (!pBot || !g_pServer || !g_ServerGlobalVariables)
 			return nullptr;
@@ -1100,6 +1132,9 @@ namespace SkyhookBots
 				const int otherHP = pOther->GetHealth() + pOther->GetShieldHealth();
 				if (otherHP > 0 && otherHP < 85 && !pOther->IsDowned())
 					score += (85 - otherHP) * 9.0f;
+				// Virtual Squad Leader focus-fire coordination (bonus for focusing squad's primary/cracked target!)
+				if (squadFocusEdict > 0 && pOther->GetEdict() == squadFocusEdict && !pOther->IsDowned())
+					score += (pOther->GetShieldHealth() <= 0) ? 950.0f : 580.0f;
 
 				if (score > bestScore)
 				{
@@ -1122,7 +1157,15 @@ namespace SkyhookBots
 				}
 
 				if (state.hasTargetLOS && !bestLOS)
+				{
 					state.targetLostLosTime = curTime;
+					state.lastLosBreakTime = curTime;
+					Vector3D cornerLead = state.lastKnownTargetVel * 0.25f;
+					cornerLead.z = 0.0f;
+					const float clLen = cornerLead.Length2D();
+					if (clLen > 85.0f) { cornerLead.x *= (85.0f / clLen); cornerLead.y *= (85.0f / clLen); }
+					state.lastLosCornerPos = state.lastKnownTargetPos + cornerLead;
+				}
 
 				state.hasTargetLOS = bestLOS;
 				if (bestLOS)
@@ -1139,7 +1182,15 @@ namespace SkyhookBots
 				const bool isRecentAtt = (state.lastAttackerEdict == pCurrentTarget->GetEdict() && (curTime - state.lastDamagedTime) < 5.0f);
 				const bool los = HasClearCombatLOS(pBot, pCurrentTarget, isRecentAtt);
 				if (state.hasTargetLOS && !los)
+				{
 					state.targetLostLosTime = curTime;
+					state.lastLosBreakTime = curTime;
+					Vector3D cornerLead = state.lastKnownTargetVel * 0.25f;
+					cornerLead.z = 0.0f;
+					const float clLen = cornerLead.Length2D();
+					if (clLen > 85.0f) { cornerLead.x *= (85.0f / clLen); cornerLead.y *= (85.0f / clLen); }
+					state.lastLosCornerPos = state.lastKnownTargetPos + cornerLead;
+				}
 
 				state.hasTargetLOS = los;
 				if (los)

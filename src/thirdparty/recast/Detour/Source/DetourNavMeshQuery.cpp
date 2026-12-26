@@ -171,6 +171,37 @@ float dtQueryFilter::getCost(const rdVec3D* pa, const rdVec3D* pb, const dtLink*
 		}
 	}
 
+	// Tactical threat/exposure cost (Game AI Pro Ch. 25):
+	// Penalize low-ground polygons inside active enemy sightline/firefight zones so A*
+	// naturally hugs buildings and flanks around open kill-zones, while gently favoring high ground!
+	if (ctx.active && ctx.threatZoneCount > 0 && pa && pb)
+	{
+		const float baseCost = cost;
+		for (int i = 0; i < ctx.threatZoneCount; ++i)
+		{
+			const dtBotCostContext::ThreatZone& tz = ctx.threatZones[i];
+			const float dx = pb->x - tz.x;
+			const float dy = pb->y - tz.y;
+			const float distSq = dx * dx + dy * dy;
+			if (distSq < tz.radiusSq)
+			{
+				const float dist = sqrtf(distSq);
+				const float falloff = 1.0f - dist * tz.invRadius;
+				const float relZ = pb->z - tz.z;
+				if (relZ > 48.0f && tz.highGroundDiscount > 0.0f)
+				{
+					// Elevated flank/overwatch advantage (keep >= 0.70*baseCost so A* stays well-behaved)
+					const float disc = baseCost * tz.highGroundDiscount * falloff;
+					cost = (cost - disc > baseCost * 0.70f) ? (cost - disc) : (baseCost * 0.70f);
+				}
+				else if (fabsf(relZ) < 280.0f)
+				{
+					cost += tz.penalty * falloff;
+				}
+			}
+		}
+	}
+
 	return cost;
 }
 	
