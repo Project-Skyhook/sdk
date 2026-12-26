@@ -659,3 +659,9 @@ $STRUCT_END
 sBattlePassData battlePasses[eBattlePass]
 
 string{32} lastPlaylist
+
+int matchPreferences
+int currentEliteStreak
+int maxEliteStreak
+bool hasEliteAccess
+bool hasEliteForgiveness
