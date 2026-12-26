@@ -322,6 +322,8 @@ void CClient::RegisterNetMsgs(CNetChan* chan)
 {
 }
 
+static uint8_t** s_ppReplayRecorder = nullptr;
+
 //---------------------------------------------------------------------------------
 // Purpose: send a net message with replay.
 //			set 'CNetMessage::m_nGroup' to 'NoReplay' to disable replay.
@@ -336,6 +338,33 @@ bool CClient::SendNetMsgEx(CNetMessage* pMsg, bool bLocal, bool bForceReliable, 
 	{
 		// Don't copy the message into the replay buffer.
 		pMsg->m_nGroup = NetMessageGroup::NoReplay;
+	}
+	else if (pMsg && pMsg->m_nGroup != NetMessageGroup::NoReplay && s_ppReplayRecorder)
+	{
+		// Guard against OOB client slot or unallocated/null replay bitbuffer (e.g. >playlist max_players
+		// or mid-teardown in killcam-enabled modes like custom_tdm), which crashes at SendNetMsgEx+0x169.
+		uint8_t* const pReplay = *s_ppReplayRecorder;
+		if (pReplay && *pReplay)
+		{
+			const int32_t maxReplaySlots = *reinterpret_cast<const int32_t*>(pReplay + 0x04);
+			uint8_t* const pSlots = *reinterpret_cast<uint8_t* const*>(pReplay + 0x28);
+			const int32_t slot = GetUserID();
+			bool bReplaySlotValid = (pSlots != nullptr && slot >= 0 && slot < maxReplaySlots);
+			if (bReplaySlotValid)
+			{
+				const uint8_t* const pSlotBase = pSlots + static_cast<size_t>(slot) * 0x58u;
+				if (!*reinterpret_cast<void* const*>(pSlotBase + 0x20u) ||
+					!*reinterpret_cast<void* const*>(pSlotBase + 0x38u) ||
+					!*reinterpret_cast<void* const*>(pSlotBase + 0x50u))
+				{
+					bReplaySlotValid = false;
+				}
+			}
+			if (!bReplaySlotValid)
+			{
+				pMsg->m_nGroup = NetMessageGroup::NoReplay;
+			}
+		}
 	}
 
 	return CClient__SendNetMsgEx(this, pMsg, bLocal, bForceReliable, bVoice);
@@ -788,6 +817,16 @@ float CClientExtended::ConsumeMovementTimeForUserCmdProcessing(const float flTim
 void VClient::Detour(const bool bAttach) const
 {
 #ifndef CLIENT_DLL
+	if (bAttach && CClient__SendNetMsgEx && !s_ppReplayRecorder)
+	{
+		// CClient::SendNetMsgEx + 0x2A: 48 8B 05 <disp32> (mov rax, [g_pReplayRecorder])
+		const uint8_t* const fn = reinterpret_cast<const uint8_t*>(CClient__SendNetMsgEx);
+		if (fn[0x2A] == 0x48 && fn[0x2B] == 0x8B && fn[0x2C] == 0x05)
+		{
+			const int32_t disp = *reinterpret_cast<const int32_t*>(fn + 0x2D);
+			s_ppReplayRecorder = reinterpret_cast<uint8_t**>(const_cast<uint8_t*>(fn + 0x31 + disp));
+		}
+	}
 	DetourSetup(&CClient__Clear, &CClient::VClear, bAttach);
 	DetourSetup(&CClient__Connect, &CClient::VConnect, bAttach);
 	DetourSetup(&CClient__ConnectionStart, &CClient::VConnectionStart, bAttach);

@@ -270,8 +270,15 @@ namespace SkyhookBots
 				else
 					angle -= state.NextRandRange(0.0f, bounceMag);
 
-				while (angle > kPi) angle -= kTwoPi;
-				while (angle < -kPi) angle += kTwoPi;
+				if (!std::isfinite(angle))
+					angle = 0.0f;
+				else
+				{
+					angle = fmodf(angle + kPi, kTwoPi);
+					if (angle < 0.0f)
+						angle += kTwoPi;
+					angle -= kPi;
+				}
 				aim.polarAngleRad = angle;
 
 				const float span = (std::max)(1.0f, outerRadius - innerRadius);

@@ -1455,8 +1455,19 @@ namespace SkyhookBots
 									buttons |= BOT_IN_DUCK;
 								else
 									buttons &= ~BOT_IN_DUCK;
-								if (rlAct.micro[3] > 0.68f && (pPlayer->GetFlags() & BOT_FL_ONGROUND))
+
+								// Rate-limit RL evasive jumps to occasional close-quarters hipfire hops
+								// (never while ADSing at mid/long range, and never pogo-sticking on every landing!)
+								if (rlAct.micro[3] > 0.80f &&
+									(pPlayer->GetFlags() & BOT_FL_ONGROUND) &&
+									!state.isADSLocked &&
+									targetDist < 680.0f &&
+									curTime >= state.nextRLJumpTime)
+								{
+									state.evasiveJumpUntil = (std::max)(state.evasiveJumpUntil, curTime + 0.14f);
+									state.nextRLJumpTime = curTime + state.NextRandRange(2.2f, 3.8f);
 									buttons |= BOT_IN_JUMP;
+								}
 
 								// Route RL ADS intent through Schmitt-trigger hysteresis + 0.75s minimum hold
 								// and NEVER lock ADS on an empty or out-of-range weapon!
@@ -1760,8 +1771,15 @@ namespace SkyhookBots
 							state.slideJumpAtTime = curTime + 0.28f;
 							state.nextSlideTime = curTime + 1.85f;
 						}
-						if (onGround && !activeMobilityMove && rlAct.micro[3] > 0.72f && !state.cachedCliffAhead)
+						// Rate-limit RL traversal hops (only when moving fast or clearing a nearby obstacle;
+						// slide-jumps and navigator obstacle vaults already handle purposeful jumps!)
+						if (onGround && !activeMobilityMove && !state.cachedCliffAhead &&
+							rlAct.micro[3] > 0.84f && curTime >= state.nextRLJumpTime &&
+							(curSpd > 210.0f || state.cachedCenterClear < 110.0f))
+						{
+							state.nextRLJumpTime = curTime + state.NextRandRange(2.6f, 4.5f);
 							buttons |= BOT_IN_JUMP;
+						}
 
 						// Learned door open / kick interaction
 						const bool doorRecent = (state.doorDetectedTime > 0.0f && (curTime - state.doorDetectedTime) < 0.75f);

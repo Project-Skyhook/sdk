@@ -33,32 +33,38 @@ struct Ray_t
 	int m_nFlags2; // Unsure what these do yet.
 	int m_nUnk68;
 
-	Ray_t() : m_pWorldAxisTransform(nullptr) {};
+	Ray_t()
+	{
+		memset(this, 0, sizeof(Ray_t));
+	};
 	Ray_t(Vector3D const& start, Vector3D const& end, int nFlags1 = 0x3f800000, int nFlags2 = NULL) { Init(start, end, nFlags1, nFlags2); };
 
 	void Init(Vector3D const& start, Vector3D const& end, int nFlags1, int nFlags2)
 	{
-		VectorSubtract(end, start, m_Delta);
+		// Zero the entire struct first — critically including m_Start.w, m_Delta.w, and m_StartOffset.w!
+		// Engine sub_140221060 loads m_Delta via movups + 4-lane mulps/addps dot product; uninitialized
+		// stack garbage in m_Delta.w (e.g. a pointer's upper/lower dword >= 0x7F800000 -> NaN/Inf)
+		// turns rayLength into NaN/Inf and makes BVH4 traverse EVERY node & prop on the map for 2-7 seconds!
+		memset(this, 0, sizeof(Ray_t));
+
+		const bool valid =
+			std::isfinite(start.x) && std::isfinite(start.y) && std::isfinite(start.z) &&
+			std::isfinite(end.x) && std::isfinite(end.y) && std::isfinite(end.z);
+
+		if (valid)
+		{
+			VectorCopy(start, m_Start);
+			VectorSubtract(end, start, m_Delta);
+		}
+		m_Start.w = 0.0f;
+		m_Delta.w = 0.0f;
+		m_StartOffset.w = 0.0f;
+
 		m_IsSwept = (m_Delta.LengthSqr() != 0);
-
-		m_nUnk30 = NULL;
-		m_nUnk34 = NULL;
-		m_nUnk38 = NULL;
-		m_nUnk3C = NULL;
-		m_nUnk40 = NULL;
-		m_nUnk44 = NULL;
-
 		m_nFlags = nFlags1; // !TODO: Reverse these flags!
-
 		m_pWorldAxisTransform = nullptr;
 		m_IsRay = true;
-
-		m_nUnk58 = NULL;
 		m_nFlags2 = nFlags2; // !TODO: Reverse these flags!
-		m_nUnk68 = NULL;
-
-		VectorClear(m_StartOffset);
-		VectorCopy(start, m_Start);
 	}
 };
 static_assert(sizeof(Ray_t) == 0x70);

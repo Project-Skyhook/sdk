@@ -260,6 +260,7 @@ namespace SkyhookBots
 		float lastProgressTime = 0.0f;
 		int consecutiveStuckCount = 0;
 		float jumpUntilTime = 0.0f;
+		float nextRLJumpTime = 0.0f;
 		float climbUntilTime = 0.0f;
 		float slideUntilTime = 0.0f;
 		float slideJumpAtTime = 0.0f;

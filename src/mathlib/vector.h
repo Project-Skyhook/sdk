@@ -424,10 +424,11 @@ public:
 class ALIGN16 VectorAligned : public Vector3D
 {
 public:
-	inline VectorAligned(void) {};
+	inline VectorAligned(void) : w(0.0f) {};
 	inline VectorAligned(vec_t X, vec_t Y, vec_t Z)
 	{
 		Init(X, Y, Z);
+		w = 0.0f;
 	}
 
 #ifdef VECTOR_NO_SLOW_OPERATIONS
@@ -442,11 +443,13 @@ public:
 	explicit VectorAligned(const Vector3D& vOther)
 	{
 		Init(vOther.x, vOther.y, vOther.z);
+		w = 0.0f;
 	}
 
 	VectorAligned& operator=(const Vector3D& vOther)
 	{
 		Init(vOther.x, vOther.y, vOther.z);
+		w = 0.0f;
 		return *this;
 	}
 

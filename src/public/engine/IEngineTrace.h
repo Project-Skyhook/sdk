@@ -45,6 +45,9 @@ public:
 	{
 		return TRACE_EVERYTHING;
 	}
+
+	// Engine CEngineTraceServer::slot_0 reads *(uint32_t*)(filter + 0x08) and passes it to SpatialPartition.
+	int m_nCollisionGroup = 0;
 };
 
 //-----------------------------------------------------------------------------

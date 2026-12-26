@@ -942,14 +942,17 @@ namespace SkyhookBots
 		rl.prevPos = myPos;
 		rl.hasPrevPos = true;
 
-		// Combat strafe discipline: reward standing high-speed AD-strafing and gently
-		// penalize sitting slow/crab-walking crouched in open LOS gunfights
+		// Combat strafe discipline: reward grounded high-speed AD-strafing and gently
+		// penalize sitting slow/crab-walking crouched or pogo-stick jump-spamming in open LOS gunfights
 		if (pTarget && state.hasTargetLOS && state.peekState != PEEK_HOLDING_COVER)
 		{
+			const bool grounded = (pBot->GetFlags() & BOT_FL_ONGROUND) != 0;
 			if (pBot->GetDuckState() > 0 && spd < 105.0f)
 				rew -= 0.025f;
-			else if (pBot->GetDuckState() == 0 && spd > 135.0f)
+			else if (grounded && pBot->GetDuckState() == 0 && spd > 135.0f)
 				rew += 0.015f;
+			else if (!grounded && spd < 255.0f && (pTarget->GetAbsOrigin() - myPos).Length2D() > 420.0f)
+				rew -= 0.018f;
 		}
 
 		// 2. Ring Awareness & Safe Rotation Reward
