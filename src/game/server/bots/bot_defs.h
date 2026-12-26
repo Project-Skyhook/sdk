@@ -89,6 +89,7 @@ namespace SkyhookBots
 		float burstOffDuration;    // Pause between bursts at long range
 		float hitChanceScale;      // Scales base retail hit probability by difficulty
 		float coverUsageBias;      // 0..1 willingness to use cover & peeking
+		float recoilControl;       // 0..1 fraction of weapon viewpunch actively counter-pulled
 	};
 
 	inline BotDifficultyProfile_t BuildDifficultyProfile(float d)
@@ -101,7 +102,7 @@ namespace SkyhookBots
 		BotDifficultyProfile_t p{};
 		p.difficulty        = d;
 		p.reactionTimeSec   = lerp(0.45f, 0.09f, d);
-		p.aimTurnSpeedDeg   = lerp(200.0f, 580.0f, d);
+		p.aimTurnSpeedDeg   = lerp(245.0f, 620.0f, d);
 		p.leadAccuracy      = lerp(0.25f, 0.95f, d);
 		p.fireToleranceDeg  = lerp(13.5f, 5.5f, d);
 		p.strafeAgility     = lerp(0.35f, 1.0f, d);
@@ -112,6 +113,7 @@ namespace SkyhookBots
 		p.burstOffDuration  = lerp(0.40f, 0.11f, d);
 		p.hitChanceScale    = lerp(0.70f, 2.35f, d);
 		p.coverUsageBias    = lerp(0.35f, 0.95f, d);
+		p.recoilControl     = lerp(0.32f, 0.90f, d);
 		return p;
 	}
 
@@ -119,8 +121,8 @@ namespace SkyhookBots
 	constexpr int kMaxBotSlots = 128;
 	constexpr int kMaxHazardZones = 16;
 	constexpr int kMaxTrackedTargets = 8;
-	constexpr int kMaxClearHistory = 8;
-	constexpr int kMaxStuckAvoidPoints = 4;
+	constexpr int kMaxClearHistory = 16;
+	constexpr int kMaxStuckAvoidPoints = 8;
 	constexpr int kMaxDebugFeelers = 12;
 
 	struct BotDebugFeeler_t
@@ -271,12 +273,35 @@ namespace SkyhookBots
 		float geoSteerOffsetDeg = 0.0f;
 		float geoSteerCommitUntil = 0.0f;
 		float geoSteerCommitDir = 0.0f;
+		float steerDeflectSince = -1.0f;
 		float nextGeoScanTime = 0.0f;
 		float cachedSlopeZ = 0.0f;
 		float cachedCenterClear = 240.0f;
 		bool  cachedCliffAhead = false;
+		bool  cachedIndoors = false;
 		bool  sprintPulseToggle = false;
 		Vector3D smoothedSteerDir = Vector3D(1.0f, 0.0f, 0.0f);
+
+		// Google-Maps Predictive Lookahead, Pure-Pursuit Carrot & Shared Road Graph tracking
+		Vector3D lookaheadCarrotPos = Vector3D(0.0f, 0.0f, 0.0f);
+		bool  hasLookaheadCarrot = false;
+		bool  lookaheadObstacleAhead = false;
+		Vector3D lookaheadObstaclePos = Vector3D(0.0f, 0.0f, 0.0f);
+		int   lastGraphNodeIdx = -1;
+		float lastGraphRecordTime = 0.0f;
+		float lastLocomotionCallTime = -1.0f;
+		Vector3D lastMetricPos = Vector3D(0.0f, 0.0f, 0.0f);
+		bool  hasMetricPos = false;
+		bool  usingGraphPath = false;
+
+		// Bug2 stateful wall-following & multi-room building exit state (Olympus + off-mesh)
+		bool  wallFollowActive = false;
+		float wallFollowDir = 1.0f;            // +1 = wall on left (turn right around dead ends), -1 = wall on right
+		float wallFollowUntil = 0.0f;
+		float wallFollowStartGoalDist = 0.0f;
+		float wallFollowHeadingYaw = 0.0f;
+		Vector3D badGoalPos = Vector3D(0.0f, 0.0f, 0.0f);
+		float badGoalUntil = 0.0f;
 
 		// Debug feelers captured on latest predictive steering scan
 		BotDebugFeeler_t debugFeelers[kMaxDebugFeelers];
@@ -334,6 +359,15 @@ namespace SkyhookBots
 		float reloadCooldownUntil = 0.0f;
 		float weaponSwapCooldownUntil = 0.0f;
 		float firePulsePhase = 0.0f;
+		bool  isADSLocked = false;
+		float adsLockUntil = 0.0f;
+		Vector3D recoilComp = Vector3D(0.0f, 0.0f, 0.0f);
+
+		// Zipline & world mobility anti-spam / mount-timeout state
+		bool  wasZiplining = false;
+		float ziplineStartTime = -1.0f;
+		float ziplineCooldownUntil = 0.0f;
+		float mobMountStartTime = -1.0f;
 
 		// Script-driven overrides (Survival looting, healing, revives, abilities, modes)
 		BotScriptOrder_t scriptOrder;
@@ -427,9 +461,11 @@ namespace SkyhookBots
 	// Angle math helpers
 	inline float NormalizeAngle(float deg)
 	{
-		while (deg > 180.0f) deg -= 360.0f;
-		while (deg < -180.0f) deg += 360.0f;
-		return deg;
+		if (!std::isfinite(deg))
+			return 0.0f;
+		deg = fmodf(deg + 180.0f, 360.0f);
+		if (deg < 0.0f) deg += 360.0f;
+		return deg - 180.0f;
 	}
 
 	inline QAngle VectorToAngles(const Vector3D& delta)

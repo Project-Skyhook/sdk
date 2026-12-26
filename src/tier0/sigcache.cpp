@@ -56,6 +56,7 @@ void CSigCache::AddEntry(const void* pPattern, const size_t nPatternLen, const u
 
 	const u64 hash = MurmurHash64A(pPattern, nPatternLen, SIGDB_MURMUR_SEED);
 	(*m_Cache.mutable_smap())[hash] = nRVA;
+	m_bDirty = true;
 }
 
 //-----------------------------------------------------------------------------
@@ -138,9 +139,9 @@ bool CSigCache::ReadCache(const char* const szCacheFile)
 //-----------------------------------------------------------------------------
 bool CSigCache::WriteCache(const char* const szCacheFile) const
 {
-	if (m_bDisabled || m_bInitialized)
+	if (m_bDisabled || (m_bInitialized && !m_bDirty))
 	{
-		// Only write when we don't have anything valid on the disk.
+		// Only write when cache was missing or new signatures were added during init.
 		return false;
 	}
 

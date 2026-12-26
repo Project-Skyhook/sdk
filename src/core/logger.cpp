@@ -15,8 +15,39 @@
 #ifndef _TOOLS
 #include "vscript/languages/squirrel_re/include/sqstdaux.h"
 #endif // !_TOOLS
-static const boost::regex s_AnsiRowRegex(R"(\x1b\[[\d;]+m)");
 static std::mutex s_LogMutex;
+
+// Fast in-place ANSI SGR sequence stripper (\x1b[[\d;]+m) avoiding boost::regex_replace on every log line.
+static void StripAnsiCodesInPlace(string& s)
+{
+	size_t esc = s.find('\x1b');
+	if (esc == string::npos)
+		return;
+
+	size_t writePos = esc;
+	const size_t len = s.size();
+	size_t readPos = esc;
+
+	while (readPos < len)
+	{
+		if (s[readPos] == '\x1b' && (readPos + 1) < len && s[readPos + 1] == '[')
+		{
+			size_t p = readPos + 2;
+			while (p < len && ((s[p] >= '0' && s[p] <= '9') || s[p] == ';'))
+				++p;
+
+			if (p < len && s[p] == 'm' && p > readPos + 2)
+			{
+				readPos = p + 1;
+				continue;
+			}
+		}
+
+		s[writePos++] = s[readPos++];
+	}
+
+	s.resize(writePos);
+}
 
 #if !defined (DEDICATED) && !defined (_TOOLS)
 ImVec4 CheckForWarnings(LogType_t type, eDLL_T context, const ImVec4& defaultCol)
@@ -320,7 +351,7 @@ void EngineLoggerSink(LogType_t logType, LogLevel_t logLevel, eDLL_T context,
 			}
 
 			// Remove anything else that was passed in as a format argument.
-			message = boost::regex_replace(message, s_AnsiRowRegex, "");
+			StripAnsiCodesInPlace(message);
 		}
 	}
 
@@ -329,8 +360,25 @@ void EngineLoggerSink(LogType_t logType, LogLevel_t logLevel, eDLL_T context,
 		Plat_DebugString(message.c_str());
 
 #ifndef _TOOLS
-	// Output is always logged to the file.
-	std::shared_ptr<spdlog::logger> ntlogger = spdlog::get(pszLogger); // <-- Obtain by 'pszLogger'.
+	// Output is always logged to the file. Cache the logger lookup under s_LogMutex
+	// to avoid spdlog registry mutex + std::string hash lookup on every single log line.
+	static const char* s_pLastLoggerName = nullptr;
+	static std::shared_ptr<spdlog::logger> s_pLastLogger;
+
+	std::shared_ptr<spdlog::logger> ntlogger;
+	if (pszLogger && s_pLastLogger && (pszLogger == s_pLastLoggerName || strcmp(pszLogger, s_pLastLoggerName) == 0))
+	{
+		ntlogger = s_pLastLogger;
+	}
+	else
+	{
+		ntlogger = spdlog::get(pszLogger);
+		if (ntlogger)
+		{
+			s_pLastLoggerName = ntlogger->name().c_str();
+			s_pLastLogger = ntlogger;
+		}
+	}
 	assert(ntlogger.get() != nullptr);
 
 	if (ntlogger)

@@ -343,6 +343,9 @@ inline bool(*CClient__ProcessStringCmd)(CClient* pClient, NET_StringCmd* pMsg);
 inline bool(*CClient__ProcessSetConVar)(CClient* pClient, NET_SetConVar* pMsg);
 inline bool(*CClient__ProcessVoiceData)(CClient* pClient, CLC_VoiceData* pMsg);
 inline bool(*CClient__ProcessDurangoVoiceData)(CClient* pClient, CLC_DurangoVoiceData* pMsg);
+#ifdef DEDICATED
+inline void(*v_SnapshotDelta_Free)(uint8_t* pDelta) = nullptr;
+#endif // DEDICATED
 
 ///////////////////////////////////////////////////////////////////////////////
 class VClient : public IDetour
@@ -362,6 +365,9 @@ class VClient : public IDetour
 		LogFunAdr("CClient::ProcessSetConVar", CClient__ProcessSetConVar);
 		LogFunAdr("CClient::ProcessVoiceData", CClient__ProcessVoiceData);
 		LogFunAdr("CClient::ProcessDurangoVoiceData", CClient__ProcessDurangoVoiceData);
+#ifdef DEDICATED
+		LogFunAdr("SnapshotDelta_s::Free", v_SnapshotDelta_Free);
+#endif // DEDICATED
 	}
 	virtual void GetFun(void) const
 	{
@@ -379,6 +385,9 @@ class VClient : public IDetour
 		Module_FindPattern(g_GameDll, "48 8B C4 48 89 58 10 48 89 70 18 57 48 81 EC ?? ?? ?? ?? 0F 29 70 E8 8B F2").GetPtr(CClient__SetSignonState);
 		Module_FindPattern(g_GameDll, "48 89 5C 24 ?? 57 B8 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 2B E0 44 8B 42 20").GetPtr(CClient__ProcessVoiceData);
 		Module_FindPattern(g_GameDll, "40 53 57 B8 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 2B E0 44 8B 42 20").GetPtr(CClient__ProcessDurangoVoiceData);
+#ifdef DEDICATED
+		Module_FindPattern(g_GameDll, "40 53 48 83 EC 20 48 8B 91 80 C0 01 00 48 8B D9 48 85 D2 74 0D 48 8D 0D").GetPtr(v_SnapshotDelta_Free);
+#endif // DEDICATED
 	}
 	virtual void GetVar(void) const { }
 	virtual void GetCon(void) const { }

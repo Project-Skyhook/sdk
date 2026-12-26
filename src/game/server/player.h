@@ -213,6 +213,7 @@ public:
 	inline int     GetBleedoutState(void) const { return m_bleedoutState; }
 	inline bool    IsDowned(void) const { return m_bleedoutState != 0; }
 	inline bool    IsSkydiving(void) const { return (m_freefallState != 0) || m_skydiveIsDiving; }
+	inline bool    IsZiplining(void) const { return m_ziplineState != 0; }
 	inline bool    IsSkydiveFollowing(void) const { return m_skydiveFollowing; }
 	inline float   GetSkydiveSpeed(void) const { return m_skydiveSpeed; }
 	inline bool    IsSprinting(void) const { return m_fIsSprinting; }
@@ -221,6 +222,7 @@ public:
 	inline bool    IsSlideLongJumpAllowed(void) const { return m_slideLongJumpAllowed; }
 	inline int     GetButtons(void) const { return m_nButtons; }
 	inline const CUserCmd& GetLastUserCommand(void) const { return m_LastCmd; }
+	inline const Vector3D& GetWeaponPunchAngles(void) const { return m_currentFrameLocalPlayer.m_vecPunchWeapon_Angle; }
 	const EHANDLE& GetThirdPersonEnt() const { return m_hThirdPersonEnt; }
 	const EHANDLE* GetViewModels() const { return m_hViewModels; }
 private:

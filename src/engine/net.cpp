@@ -231,7 +231,9 @@ static bool NET_ReceiveSteamDatagram(int iSocket, netpacket_s* pInpacket)
 			if (lzssMagic != LZSS_ID || uncompressedSize == 0 || uncompressedSize > static_cast<uint32_t>(kMaxPacketBuf))
 				continue;
 
-			std::vector<uint8_t> decompressed(uncompressedSize);
+			thread_local std::vector<uint8_t> decompressed;
+			if (decompressed.size() < uncompressedSize)
+				decompressed.resize(uncompressedSize);
 			size_t decompLen = uncompressedSize;
 			if (!NET_BufferToBufferDecompress(pInpacket->pData + 4, static_cast<size_t>(pInpacket->size - 4), decompressed.data(), &decompLen))
 				continue;

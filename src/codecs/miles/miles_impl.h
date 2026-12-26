@@ -40,6 +40,12 @@ inline s32(*v_CSOM_MilesAsync_FileStatus)(MilesAsyncRead* const request, const u
 inline s32(*v_CSOM_MilesAsync_FileCancel)(MilesAsyncRead* const request);
 
 inline void(*v_CSOM_AddEventToQueue)(const char* eventName);
+inline void(*v_CSOM_BuildEventSuffixMasks)(void) = nullptr;
+inline uint64_t* g_pMilesEventCount = nullptr;
+inline uint8_t** g_ppMilesEventEntries = nullptr;
+inline uint64_t* g_pMilesSuffixCount = nullptr;
+inline const char* g_pMilesSuffixTable = nullptr;
+inline const uint32_t* g_pMilesBucketHeads = nullptr;
 
 struct CSOM_GlobalState_s
 {
@@ -93,6 +99,7 @@ class MilesCore : public IDetour
 		LogFunAdr("CSOM_MilesAsync_FileStatus", v_CSOM_MilesAsync_FileStatus);
 		LogFunAdr("CSOM_MilesAsync_FileCancel", v_CSOM_MilesAsync_FileCancel);
 		LogFunAdr("CSOM_AddEventToQueue", v_CSOM_AddEventToQueue);
+		LogFunAdr("CSOM_BuildEventSuffixMasks", v_CSOM_BuildEventSuffixMasks);
 		LogVarAdr("g_milesGlobals", g_milesGlobals);
 	}
 	virtual void GetFun(void) const
@@ -105,6 +112,7 @@ class MilesCore : public IDetour
 		Module_FindPattern(g_GameDll, "48 89 5C 24 ?? 57 48 83 EC ?? 8B B9 ?? ?? ?? ?? 48 8B D9 83 FF").GetPtr(v_CSOM_MilesAsync_FileStatus);
 		Module_FindPattern(g_GameDll, "40 53 48 83 EC ?? 8B 81 ?? ?? ?? ?? 48 8B D9 83 F8 ?? 75 ?? B8").GetPtr(v_CSOM_MilesAsync_FileCancel);
 		Module_FindPattern(g_GameDll, "0F B6 11 4C 8B C1").GetPtr(v_CSOM_AddEventToQueue);
+		Module_FindPattern(g_GameDll, "48 8B C4 55 48 83 EC 40 BD 01 00 00 00 48 3B 2D").GetPtr(v_CSOM_BuildEventSuffixMasks);
 		
 		g_RadAudioSystemDll.GetExportedSymbol("MilesAllocEx").GetPtr(v_MilesAllocEx);
 		g_RadAudioSystemDll.GetExportedSymbol("MilesQueueEventRun").GetPtr(v_MilesQueueEventRun);
@@ -115,6 +123,15 @@ class MilesCore : public IDetour
 	virtual void GetVar(void) const
 	{
 		g_milesGlobals = CMemory(v_CSOM_Initialize).FindPatternSelf("48 8D", CMemory::Direction::DOWN, 0x50).ResolveRelativeAddressSelf(0x3, 0x7).RCast<CSOM_GlobalState_s*>();
+		if (v_CSOM_BuildEventSuffixMasks)
+		{
+			CMemory fn(v_CSOM_BuildEventSuffixMasks);
+			g_pMilesEventCount    = fn.Offset(0x0D).ResolveRelativeAddressSelf(0x3, 0x7).RCast<uint64_t*>();
+			g_ppMilesEventEntries = fn.Offset(0x1F).ResolveRelativeAddressSelf(0x3, 0x7).RCast<uint8_t**>();
+			g_pMilesSuffixCount   = fn.Offset(0x8D).ResolveRelativeAddressSelf(0x3, 0x7).RCast<uint64_t*>();
+			g_pMilesSuffixTable   = fn.Offset(0xA8).ResolveRelativeAddressSelf(0x3, 0x7).RCast<const char*>();
+			g_pMilesBucketHeads   = fn.Offset(0xAF).ResolveRelativeAddressSelf(0x3, 0x7).RCast<const uint32_t*>();
+		}
 	}
 	virtual void GetCon(void) const { }
 	virtual void Detour(const bool bAttach) const;

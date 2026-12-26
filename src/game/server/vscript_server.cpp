@@ -1006,6 +1006,148 @@ static SQRESULT ServerScript_SkyhookBot_SetMeleeOnly(HSQUIRRELVM v)
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
+static SQRESULT ServerScript_SkyhookBot_IsRLTraining(HSQUIRRELVM v)
+{
+    sq_pushbool(v, g_BotRLBridge.IsTrainingActive() ? SQTrue : SQFalse);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_RLNotifyDamageDealt(HSQUIRRELVM v)
+{
+    SQInteger attackerEntIndex = 0;
+    SQFloat damage = 0.0f;
+    SQBool crackedShield = SQFalse;
+    SQBool knocked = SQFalse;
+    SQBool killed = SQFalse;
+    sq_getinteger(v, 2, &attackerEntIndex);
+    sq_getfloat(v, 3, &damage);
+    sq_getbool(v, 4, &crackedShield);
+    sq_getbool(v, 5, &knocked);
+    sq_getbool(v, 6, &killed);
+    g_BotRLBridge.OnBotDealtDamage(static_cast<int>(attackerEntIndex), static_cast<float>(damage),
+        crackedShield != 0, knocked != 0, killed != 0);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_RLNotifyDeath(HSQUIRRELVM v)
+{
+    SQInteger victimEntIndex = 0;
+    SQInteger placement = 0;
+    SQInteger totalSquads = 0;
+    sq_getinteger(v, 2, &victimEntIndex);
+    sq_getinteger(v, 3, &placement);
+    sq_getinteger(v, 4, &totalSquads);
+    const float curTime = gpGlobals ? gpGlobals->curTime : 0.0f;
+    g_BotRLBridge.OnBotDied(static_cast<int>(victimEntIndex), static_cast<int>(placement), static_cast<int>(totalSquads), curTime);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_RLNotifyMatchEnd(HSQUIRRELVM v)
+{
+    SQInteger winningTeam = 0;
+    sq_getinteger(v, 2, &winningTeam);
+    const float curTime = gpGlobals ? gpGlobals->curTime : 0.0f;
+    if (winningTeam > 0 && g_pServer)
+    {
+        const int maxClients = g_pServer->GetMaxClients();
+        for (int i = 0; i < maxClients; ++i)
+        {
+            CClient* pCl = g_pServer->GetClient(i);
+            if (!pCl || !pCl->IsActive() || !pCl->IsFakeClient())
+                continue;
+            CPlayer* pPl = UTIL_PlayerByIndex(pCl->GetHandle());
+            if (pPl && pPl->GetTeamNum() == static_cast<int>(winningTeam))
+                g_BotRLBridge.OnBotMatchWin(pPl->GetEdict(), curTime);
+        }
+    }
+    g_BotRLBridge.OnMatchEnded(curTime);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_RLSyncContext(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    SQFloat ammoFrac = 0.0f;
+    SQFloat gearQuality = 0.0f;
+    SQBool hasMeds = SQFalse;
+    SQBool hasOrdnance = SQFalse;
+    SQBool tacticalReady = SQFalse;
+    SQBool ultimateReady = SQFalse;
+    SQBool allyDowned = SQFalse;
+    SQBool hasThirdParty = SQFalse;
+    const SQVector3D* thirdPartyPos = nullptr;
+    sq_getinteger(v, 2, &entIndex);
+    sq_getfloat(v, 3, &ammoFrac);
+    sq_getfloat(v, 4, &gearQuality);
+    sq_getbool(v, 5, &hasMeds);
+    sq_getbool(v, 6, &hasOrdnance);
+    sq_getbool(v, 7, &tacticalReady);
+    sq_getbool(v, 8, &ultimateReady);
+    sq_getbool(v, 9, &allyDowned);
+    sq_getbool(v, 10, &hasThirdParty);
+    sq_getvector(v, 11, &thirdPartyPos);
+    const Vector3D tp = thirdPartyPos ? Vector3D(thirdPartyPos->x, thirdPartyPos->y, thirdPartyPos->z) : Vector3D(0.0f, 0.0f, 0.0f);
+    const float curTime = gpGlobals ? gpGlobals->curTime : 0.0f;
+    g_BotRLBridge.SyncScriptContext(static_cast<int>(entIndex), static_cast<float>(ammoFrac), static_cast<float>(gearQuality),
+        hasMeds != 0, hasOrdnance != 0, tacticalReady != 0, ultimateReady != 0, allyDowned != 0, hasThirdParty != 0, tp, curTime);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_RLNotifyLoot(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    SQFloat bonus = 0.0f;
+    sq_getinteger(v, 2, &entIndex);
+    sq_getfloat(v, 3, &bonus);
+    g_BotRLBridge.OnBotLootEvent(static_cast<int>(entIndex), static_cast<float>(bonus));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_RLSyncWorldTactics(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    SQBool allyDowned = SQFalse;
+    const SQVector3D* downedPos = nullptr;
+    SQBool downedSafe = SQFalse;
+    SQFloat bleedFrac = 0.0f;
+    SQBool isReviving = SQFalse;
+    SQInteger mobType = 0;
+    const SQVector3D* mobEntry = nullptr;
+    const SQVector3D* mobExit = nullptr;
+    SQFloat mobGain = 0.0f;
+
+    sq_getinteger(v, 2, &entIndex);
+    sq_getbool(v, 3, &allyDowned);
+    sq_getvector(v, 4, &downedPos);
+    sq_getbool(v, 5, &downedSafe);
+    sq_getfloat(v, 6, &bleedFrac);
+    sq_getbool(v, 7, &isReviving);
+    sq_getinteger(v, 8, &mobType);
+    sq_getvector(v, 9, &mobEntry);
+    sq_getvector(v, 10, &mobExit);
+    sq_getfloat(v, 11, &mobGain);
+
+    const Vector3D dPos = downedPos ? Vector3D(downedPos->x, downedPos->y, downedPos->z) : Vector3D(0.0f, 0.0f, 0.0f);
+    const Vector3D mIn  = mobEntry  ? Vector3D(mobEntry->x,  mobEntry->y,  mobEntry->z)  : Vector3D(0.0f, 0.0f, 0.0f);
+    const Vector3D mOut = mobExit   ? Vector3D(mobExit->x,   mobExit->y,   mobExit->z)   : Vector3D(0.0f, 0.0f, 0.0f);
+    const float curTime = gpGlobals ? gpGlobals->curTime : 0.0f;
+
+    g_BotRLBridge.SyncWorldTacticsContext(static_cast<int>(entIndex),
+        allyDowned != 0, dPos, downedSafe != 0, static_cast<float>(bleedFrac), isReviving != 0,
+        static_cast<int>(mobType), mIn, mOut, static_cast<float>(mobGain), curTime);
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT ServerScript_SkyhookBot_RLNotifyEvent(HSQUIRRELVM v)
+{
+    SQInteger entIndex = 0;
+    SQFloat rewardDelta = 0.0f;
+    sq_getinteger(v, 2, &entIndex);
+    sq_getfloat(v, 3, &rewardDelta);
+    g_BotRLBridge.OnBotTacticalEvent(static_cast<int>(entIndex), static_cast<float>(rewardDelta));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: Cloudflare D1 Stats, Persistence & Steam Party Server natives
 //-----------------------------------------------------------------------------
@@ -1556,6 +1698,14 @@ void Script_RegisterCoreServerFunctions(CSquirrelVM* s)
     DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_SetDebugLabel, "Sets the live script task label shown in the bot's 3D debug overlay", "void", "int entIndex, string label", false);
     DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_SetSquadRole, "Assigns squad formation role (0=point, 1=left flank, 2=right flank)", "void", "int entIndex, int roleIndex", false);
     DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_SetMeleeOnly, "Enables aggressive melee-only rush mode (Shadow Royale shadows / Gun Game knife tier)", "void", "int entIndex, bool meleeOnly", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_IsRLTraining, "Returns true when Survival RL training mode (bot_rl_train 1) is active", "bool", "", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_RLNotifyDamageDealt, "Feeds combat damage/crack/knock/kill rewards to the Survival RL bridge", "void", "int attackerEntIndex, float damage, bool crackedShield, bool knocked, bool killed", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_RLNotifyDeath, "Feeds terminal death & placement rewards to the Survival RL bridge", "void", "int victimEntIndex, int placement, int totalSquads", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_RLNotifyMatchEnd, "Feeds Champion win rewards and flushes terminal RL episodes on Survival match end", "void", "int winningTeam", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_RLSyncContext, "Syncs ammo, attachment/gear quality, meds, ordnance, ability readiness, and third-party firefight hotspot to RL", "void", "int entIndex, float ammoFrac, float gearQuality, bool hasMeds, bool hasOrdnance, bool tacticalReady, bool ultimateReady, bool allyDowned, bool hasThirdParty, vector thirdPartyPos", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_RLNotifyLoot, "Feeds Survival loot/attachment/bin upgrade reward to the RL bridge", "void", "int entIndex, float rewardBonus", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_RLSyncWorldTactics, "Syncs combat revive safety/urgency and nearby zipline/zip-tower/jumppad/portal mobility features to RL", "void", "int entIndex, bool allyDowned, vector downedAllyPos, bool downedAllySafe, float downedAllyBleedFrac, bool isReviving, int mobilityType, vector mobilityEntryPos, vector mobilityExitPos, float mobilityGoalGain", false);
+    DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookBot_RLNotifyEvent, "Feeds tactical RL reward events (revive complete/interrupted, zipline/zip-tower/jumppad/portal usage)", "void", "int entIndex, float rewardDelta", false);
 
     // Skyhook Cloudflare D1 Stats, Persistence & Steam Party Squad Grouping
     DEFINE_SERVER_SCRIPTFUNC_NAMED(s, SkyhookStats_GetPlayerSteamID, "Gets the 17-digit SteamID64 for player entIndex from CClient::GetNucleusID()", "string", "int entIndex", false);

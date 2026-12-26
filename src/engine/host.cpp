@@ -12,6 +12,9 @@
 #include "engine/debugoverlay.h"
 #ifndef CLIENT_DLL
 #include "server/server.h"
+#include "engine/host_state.h"
+#include "tier1/cvar.h"
+#include <chrono>
 #endif // !CLIENT_DLL
 #ifndef DEDICATED
 #include "client/clientstate.h"
@@ -22,6 +25,15 @@
 #endif // !DEDICATED
 
 CCommonHostState* g_pCommonHostState = nullptr;
+
+#ifdef DEDICATED
+ConVar bot_rl_fastforward("bot_rl_fastforward", "1", FCVAR_RELEASE,
+	"Headless Survival RL fast-forward tick multiplier (1=realtime, 2..32=run N exact 20Hz physics ticks per frame when 0 humans connected).",
+	true, 1.0f, true, 32.0f);
+ConVar bot_rl_ff_budget_ms("bot_rl_ff_budget_ms", "45.0", FCVAR_RELEASE,
+	"Max wall-clock milliseconds spent per fast-forward frame burst so console/UDP never starve.",
+	true, 5.0f, true, 250.0f);
+#endif // DEDICATED
 
 void CCommonHostState::SetWorldModel(model_t* pModel)
 {
@@ -67,15 +79,18 @@ Runs all active servers
 */
 void _Host_RunFrame(void* unused, const float deltaTime)
 {
-	for (IFrameTask* const& task : g_TaskQueueList)
+	if (!g_TaskQueueList.empty())
 	{
-		task->RunFrame();
-	}
-
-	g_TaskQueueList.erase(std::remove_if(g_TaskQueueList.begin(), g_TaskQueueList.end(), [](const IFrameTask* task)
+		for (IFrameTask* const& task : g_TaskQueueList)
 		{
-			return task->IsFinished();
-		}), g_TaskQueueList.end());
+			task->RunFrame();
+		}
+
+		g_TaskQueueList.erase(std::remove_if(g_TaskQueueList.begin(), g_TaskQueueList.end(), [](const IFrameTask* task)
+			{
+				return task->IsFinished();
+			}), g_TaskQueueList.end());
+	}
 
 #ifndef DEDICATED
 	g_TextOverlay.ShouldDraw(deltaTime);
@@ -83,6 +98,34 @@ void _Host_RunFrame(void* unused, const float deltaTime)
 
 #ifdef DEDICATED
 	DebugOverlay_HandleDecayed();
+
+	const int ffSteps = bot_rl_fastforward.GetInt();
+	if (ffSteps > 1 && g_pServer && g_pServer->IsActive() &&
+		g_pServer->GetNumHumanPlayers() == 0 &&
+		g_pHostState && g_pHostState->m_iCurrentState == HostStates_t::HS_RUN)
+	{
+		// Step exact 20Hz physics ticks back-to-back within the wall-clock budget (zero dt stretching!)
+		const float exactTickDt = 0.05f;
+		const double budgetMs = static_cast<double>(bot_rl_ff_budget_ms.GetFloat());
+		const auto tStart = std::chrono::steady_clock::now();
+
+		v_Host_RunFrame(unused, exactTickDt);
+
+		for (int step = 1; step < ffSteps; ++step)
+		{
+			if (!g_pServer->IsActive() || g_pServer->GetNumHumanPlayers() > 0 ||
+				g_pHostState->m_iCurrentState != HostStates_t::HS_RUN)
+				break;
+
+			const double elapsedMs = std::chrono::duration<double, std::milli>(
+				std::chrono::steady_clock::now() - tStart).count();
+			if (elapsedMs >= budgetMs)
+				break;
+
+			v_Host_RunFrame(unused, exactTickDt);
+		}
+		return;
+	}
 #endif // DEDICATED
 
 	v_Host_RunFrame(unused, deltaTime);

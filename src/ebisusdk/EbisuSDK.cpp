@@ -372,6 +372,10 @@ void HEbisuSDK_Shutdown()
 	}
 }
 
+static ConVar cl_opt_steam_callbacks_hz("cl_opt_steam_callbacks_hz", "60", FCVAR_RELEASE,
+	"Max frequency (Hz) to pump SteamAPI_RunCallbacks on the client main thread during normal gameplay (0 = every frame).",
+	true, 0.f, true, 300.f);
+
 //-----------------------------------------------------------------------------
 // Purpose: runs the platform state machine every frame (pumps Steam callbacks)
 //-----------------------------------------------------------------------------
@@ -379,6 +383,23 @@ void HEbisuSDK_RunFrame()
 {
 	if (!IsDedicated())
 	{
+		const float hz = cl_opt_steam_callbacks_hz.GetFloat();
+		if (hz > 0.0f && !g_HostMigration.IsMigrating())
+		{
+			static LARGE_INTEGER s_freq = []() { LARGE_INTEGER f{}; QueryPerformanceFrequency(&f); return f; }();
+			static LONGLONG s_lastQpc = 0;
+
+			LARGE_INTEGER now{};
+			QueryPerformanceCounter(&now);
+			const LONGLONG minInterval = (s_freq.QuadPart > 0)
+				? static_cast<LONGLONG>(static_cast<double>(s_freq.QuadPart) / static_cast<double>(hz))
+				: 0;
+			if (minInterval > 0 && (now.QuadPart - s_lastQpc) < minInterval)
+				return;
+
+			s_lastQpc = now.QuadPart;
+		}
+
 		SteamPlatform::RunCallbacks();
 	}
 }

@@ -12,6 +12,9 @@
 #include "mathlib/bitvec.h"
 #include "tier1/cvar.h"
 #include "tier1/strtools.h"
+#ifdef DEDICATED
+#include "tier0/tslist.h"
+#endif // DEDICATED
 #include "engine/server/server.h"
 #include "engine/client/client.h"
 #ifndef CLIENT_DLL
@@ -338,6 +341,25 @@ bool CClient::SendNetMsgEx(CNetMessage* pMsg, bool bLocal, bool bForceReliable, 
 	return CClient__SendNetMsgEx(this, pMsg, bLocal, bForceReliable, bVoice);
 }
 
+#ifdef DEDICATED
+static void Hk_SnapshotDelta_Free(uint8_t* pDelta)
+{
+	if (!pDelta)
+		return;
+
+	void** const pBufs = reinterpret_cast<void**>(pDelta + 0x1C080);
+	for (int i = 0; i < 4; ++i)
+	{
+		if (pBufs[i])
+		{
+			SV_FreeSnapshotBuffer(pBufs[i]);
+			pBufs[i] = nullptr;
+		}
+	}
+	*reinterpret_cast<uint32_t*>(pDelta) = 0;
+}
+#endif // DEDICATED
+
 //---------------------------------------------------------------------------------
 // Purpose: send a snapshot
 // Input  : *pClient - 
@@ -347,6 +369,58 @@ bool CClient::SendNetMsgEx(CNetMessage* pMsg, bool bLocal, bool bForceReliable, 
 //---------------------------------------------------------------------------------
 void* CClient::VSendSnapshot(CClient* pClient, CClientFrame* pFrame, int nTick, int nTickAck)
 {
+#ifdef DEDICATED
+	// Pre-allocate SnapshotDelta_s backing buffers (+0x1C080..+0x1C098, 24 MB/client in huge MP)
+	// using on-demand OS page commit so real human players (and stressbots) only commit the
+	// ~1-3 MB they actually touch while keeping 100% 1:1 capacity and layout.
+	if (sv_opt_demand_commit_snapshots.GetBool() && pClient && g_ppFrameSnapshotManager && *g_ppFrameSnapshotManager)
+	{
+		CServer* const pServer = pClient->GetServer();
+		const int32_t slot = static_cast<int32_t>(pClient->GetUserID());
+		if (pServer && slot >= 0 && slot < MAX_PLAYERS)
+		{
+			uint8_t* const pClientSnapshotsBase = *reinterpret_cast<uint8_t**>(
+				reinterpret_cast<uint8_t*>(pServer) + 0x2526400u);
+			if (pClientSnapshotsBase)
+			{
+				uint8_t* const pSlotEntry = pClientSnapshotsBase + static_cast<size_t>(slot) * 0xC0008u;
+				uint8_t* const pDelta = *reinterpret_cast<uint8_t**>(pSlotEntry + 0xC0000u);
+				if (pDelta)
+				{
+					const uint32_t* const fsm = *g_ppFrameSnapshotManager;
+					const uint32_t maxDwords = fsm[4];
+					const uint32_t maxProps = fsm[3] + 0x4000u;
+
+					uint32_t* const pDeltaHdr = reinterpret_cast<uint32_t*>(pDelta);
+					if (pDeltaHdr[0] != maxProps || pDeltaHdr[1] != maxDwords)
+					{
+						Hk_SnapshotDelta_Free(pDelta);
+						pDeltaHdr[0] = maxProps;
+						pDeltaHdr[1] = maxDwords;
+
+						const size_t propsBytes = static_cast<size_t>(maxProps) * 2u;
+						const size_t dwordsBytes = static_cast<size_t>(maxDwords) * 4u;
+						constexpr size_t kThreshold = 256u * 1024u;
+
+						auto allocDeltaBuf = [&](size_t bytes, size_t align) -> void*
+						{
+							void* p = (bytes >= kThreshold) ? SV_DemandCommitAlloc(bytes) : nullptr;
+							if (!p)
+								p = AlignedMemAlloc()->Alloc(bytes, align);
+							return p;
+						};
+
+						void** const pBufs = reinterpret_cast<void**>(pDelta + 0x1C080);
+						pBufs[0] = allocDeltaBuf(propsBytes, 2);
+						pBufs[1] = allocDeltaBuf(dwordsBytes, 4);
+						pBufs[2] = allocDeltaBuf(dwordsBytes, 4);
+						pBufs[3] = allocDeltaBuf(propsBytes, 2);
+					}
+				}
+			}
+		}
+	}
+#endif // DEDICATED
 	return CClient__SendSnapshot(pClient, pFrame, nTick, nTickAck);
 }
 
@@ -719,7 +793,11 @@ void VClient::Detour(const bool bAttach) const
 	DetourSetup(&CClient__ConnectionStart, &CClient::VConnectionStart, bAttach);
 	DetourSetup(&CClient__ActivatePlayer, &CClient::VActivatePlayer, bAttach);
 	DetourSetup(&CClient__SendNetMsgEx, &CClient::VSendNetMsgEx, bAttach);
-	//DetourSetup(&CClient__SendSnapshot, &CClient::VSendSnapshot, bAttach);
+#ifdef DEDICATED
+	if (v_SnapshotDelta_Free)
+		DetourSetup(&v_SnapshotDelta_Free, &Hk_SnapshotDelta_Free, bAttach);
+	DetourSetup(&CClient__SendSnapshot, &CClient::VSendSnapshot, bAttach);
+#endif // DEDICATED
 	DetourSetup(&CClient__WriteDataBlock, &CClient::WriteDataBlock, bAttach);
 
 	DetourSetup(&CClient__ProcessStringCmd, &CClient::VProcessStringCmd, bAttach);

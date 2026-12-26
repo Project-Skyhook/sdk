@@ -119,6 +119,7 @@ private:
 	std::atomic<bool> m_bUserRequestedDisconnect{ false };
 	std::atomic<bool> m_bSelfTestMode{ false };
 	std::atomic<bool> m_bClientInActiveMatch{ false };
+	std::atomic<bool> m_bCaptureEligible{ false };
 
 	// Current match session info (populated while playing on a Steam listen server)
 	bool m_bInMigratableMatch = false;

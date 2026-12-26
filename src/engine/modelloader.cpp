@@ -242,11 +242,8 @@ bool IsLumpTypeForServer(int lumpType)
 	case LUMP_GAME_LUMP:
 	case LUMP_LEAF_WATER_DATA:
 	case LUMP_PAKFILE:
-	case LUMP_WORLD_LIGHTS:
-	case LUMP_WORLD_LIGHT_PARENT_INFOS:
 	case LUMP_MESHES:
 	case LUMP_MATERIAL_SORT:
-	case LUMP_TWEAK_LIGHTS:
 	case LUMP_LEVEL_INFO:
 		// Used on the server at [r5apex_ds + E05940] for sky_camera entity.
 		// If this lump isn't loaded, the engine will freeze in a loop in a

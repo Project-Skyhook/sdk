@@ -428,6 +428,7 @@ void ConVar_InitShipped(void)
 	mat_letterbox_aspect_threshold->SetValue("1");
 #endif // !DEDICATED
 	fps_max->AddFlags(FCVAR_ARCHIVE);
+	fps_max->SetMax(1000.0f);
 	fps_max_vsync->RemoveFlags(FCVAR_DEVELOPMENTONLY);
 
 	base_tickinterval_sp->RemoveFlags(FCVAR_DEVELOPMENTONLY);

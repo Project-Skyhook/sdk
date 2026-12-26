@@ -21,9 +21,9 @@
 #include <algorithm>
 
 // AutoPlayer Aim & Polar Miss-Arc ConVars
-ConVar autoplayer_aim_offset_distance("autoplayer_aim_offset_distance", "29.52757263", FCVAR_RELEASE,
-	"Inner aim offset radius in units (~0.75m) driving natural miss arcs.");
-ConVar autoplayer_aim_outer_dist_factor("autoplayer_aim_outer_dist_factor", "4.0", FCVAR_RELEASE,
+ConVar autoplayer_aim_offset_distance("autoplayer_aim_offset_distance", "19.5", FCVAR_RELEASE,
+	"Inner aim offset radius in units (~0.50m) driving natural miss arcs.");
+ConVar autoplayer_aim_outer_dist_factor("autoplayer_aim_outer_dist_factor", "2.6", FCVAR_RELEASE,
 	"Multiplies inner aim offset distance to form the outer miss arc radius.");
 ConVar autoplayer_aim_approach_factor("autoplayer_aim_approach_factor", "0.2", FCVAR_RELEASE,
 	"Rate at which aim error converges toward the inner aim arc (0..1).");
@@ -324,13 +324,14 @@ namespace SkyhookBots
 			V_stristr(weaponName, "peacekeeper") || V_stristr(weaponName, "eva") ||
 			V_stristr(weaponName, "mozambique"))
 		{
-			r.minDist = 85.0f;
-			r.optimalDist = 240.0f;
-			r.maxDist = 920.0f;
+			const bool tightSpread = (V_stristr(weaponName, "mastiff") != nullptr || V_stristr(weaponName, "peacekeeper") != nullptr);
+			r.minDist = 80.0f;
+			r.optimalDist = tightSpread ? 230.0f : 185.0f;
+			r.maxDist = tightSpread ? 780.0f : 580.0f; // Realistic Apex shotgun reach (~14.5m EVA/Mozam, ~19.5m PK/Mastiff)
 			r.projectileSpeed = 18000.0f;
 			r.gravityScale = 0.25f;
 			r.semiAuto = (V_stristr(weaponName, "eva") == nullptr);
-			r.prefersADS = (V_stristr(weaponName, "mastiff") != nullptr || V_stristr(weaponName, "peacekeeper") != nullptr);
+			r.prefersADS = tightSpread;
 			return r;
 		}
 
@@ -372,7 +373,7 @@ namespace SkyhookBots
 		{
 			r.minDist = 125.0f;
 			r.optimalDist = 420.0f;
-			r.maxDist = 1950.0f;
+			r.maxDist = 1750.0f;
 			r.projectileSpeed = 21500.0f;
 			r.gravityScale = 0.65f;
 			r.semiAuto = false;
@@ -427,8 +428,135 @@ namespace SkyhookBots
 
 		Ray_t ray(fromPos, toPos);
 		trace_t tr{};
-		g_pEngineTraceServer->TraceRay(ray, TRACE_MASK_SHOT_BRUSHONLY, &tr);
-		return tr.fraction >= 0.96f;
+
+		// Pass 1: Static BSP world + static props ONLY (CM_BoxTrace).
+		// Fast-rejects ~90% of occluded combat LOS checks without touching SpatialPartition BVH!
+		class CLosWorldOnlyFilter : public CTraceFilter
+		{
+		public:
+			bool ShouldHitEntity(IHandleEntity* const, const int) override { return false; }
+			TraceType_t GetTraceType() const override { return TRACE_WORLD_ONLY; }
+			bool ShouldBlockTrace(trace_t* const) override { return true; }
+		};
+		CLosWorldOnlyFilter worldFilter;
+		g_pEngineTraceServer->TraceRayFiltered(ray, TRACE_MASK_SHOT, &worldFilter, &tr);
+		if (tr.fraction < 0.96f)
+			return false;
+
+		// Pass 2: Static world is clear — test dynamic entities ONLY (skips CM_BoxTrace;
+		// checks closed doors, supply bins & dynamic cover props while ignoring players).
+		class CLosEntitiesOnlyPlayerIgnoreFilter : public CTraceFilter
+		{
+		public:
+			bool ShouldHitEntity(IHandleEntity* const pEntity, const int /*contentsMask*/) override
+			{
+				if (!pEntity || !g_ServerGlobalVariables)
+					return false;
+				const int idx = reinterpret_cast<const CBaseEntity*>(pEntity)->GetEntIndex();
+				return !(idx >= 1 && idx <= g_ServerGlobalVariables->maxClients);
+			}
+			TraceType_t GetTraceType() const override { return TRACE_ENTITIES_ONLY; }
+			bool ShouldBlockTrace(trace_t* const /*pTrace*/) override { return true; }
+		};
+		CLosEntitiesOnlyPlayerIgnoreFilter entFilter;
+		trace_t trEnt{};
+		g_pEngineTraceServer->TraceRayFiltered(ray, TRACE_MASK_SHOT, &entFilter, &trEnt);
+		return trEnt.fraction >= 0.96f;
+	}
+
+	// Clear-shot LOS verifier:
+	//   1. Checks weapon muzzle/barrel clearance (prevents mag-dumping into rock lips/railings right in front of chest)
+	//   2. Beyond 950u (unless returning fire on a recent attacker), requires at least 2 of 3 target body
+	//      points (chest, head, shoulder) clearly visible so bots don't pick pointless pixel-gap fights!
+	bool CBotCombat::HasClearCombatLOS(const CPlayer* pBot, const CPlayer* pTarget, bool allowTightPeek)
+	{
+		if (!pBot || !pTarget)
+			return false;
+		if (!g_pEngineTraceServer)
+			return true;
+
+		const Vector3D botEye = GetEyePosition(pBot);
+		const Vector3D tgtOrg = pTarget->GetAbsOrigin();
+		const Vector3D tgtEye = GetEyePosition(pTarget);
+		const Vector3D chestPt = pTarget->IsDowned()
+			? (tgtOrg + Vector3D(0.0f, 0.0f, 20.0f))
+			: Vector3D(tgtOrg.x, tgtOrg.y, tgtOrg.z + (tgtEye.z - tgtOrg.z) * 0.70f);
+		const Vector3D headPt = pTarget->IsDowned()
+			? (tgtOrg + Vector3D(0.0f, 0.0f, 24.0f))
+			: (tgtEye - Vector3D(0.0f, 0.0f, 3.0f));
+
+		const Vector3D delta = chestPt - botEye;
+		const float dist = delta.Length();
+
+		// Fast primary reject: must see either chest or head
+		const bool chestOk = HasLineOfSight(botEye, chestPt);
+		const bool headOk  = chestOk ? true : HasLineOfSight(botEye, headPt);
+		if (!chestOk && !headOk)
+			return false;
+
+		// Build lateral right vector for muzzle & shoulder checks
+		Vector3D right{}, up{};
+		BuildAimBasis(delta, right, up);
+
+		// Verify actual weapon muzzle/barrel clearance (offset slightly down & right of eyes)
+		const Vector3D muzzlePt = botEye + right * 7.0f - up * 6.0f;
+		const Vector3D primaryAim = chestOk ? chestPt : headPt;
+		const bool muzzleClear = HasLineOfSight(muzzlePt, primaryAim);
+		if (!muzzleClear && dist > 260.0f)
+			return false;
+
+		// Close-quarters or actively returning fire: 1 clean point + clear barrel is enough
+		if (dist < 950.0f || allowTightPeek || pTarget->IsDowned())
+			return true;
+
+		// Mid/long-range engagement quality gate: require at least 2 of 3 body points clearly exposed
+		// (stops bots from opening fire through tiny fence slats, tree branches, or rock cracks!)
+		int visiblePts = (chestOk ? 1 : 0);
+		if (chestOk && HasLineOfSight(botEye, headPt))
+			++visiblePts;
+		else if (!chestOk && headOk)
+			++visiblePts;
+
+		if (visiblePts >= 2)
+			return true;
+
+		const Vector3D shoulderL = chestPt - right * 11.0f;
+		const Vector3D shoulderR = chestPt + right * 11.0f;
+		if (HasLineOfSight(botEye, shoulderL) || HasLineOfSight(botEye, shoulderR))
+			++visiblePts;
+
+		return (visiblePts >= 2);
+	}
+
+	float CBotCombat::GetBestWeaponMaxRange(const CPlayer* pPlayer, bool infiniteAmmo)
+	{
+		if (!pPlayer)
+			return 0.0f;
+
+		float bestMax = 0.0f;
+		for (int s = 0; s < 2; ++s)
+		{
+			CWeaponX* pWep = GetPrimaryWeapon(pPlayer, s);
+			if (!IsFirearmWeapon(pWep, pPlayer))
+				continue;
+			const WeaponCombatRange_t wc = ClassifyWeapon(GetWeaponNameSafe(pPlayer, pWep));
+			const bool hasAmmo = infiniteAmmo || pWep->GetAmmoInClip() > 0 ||
+				pWep->GetAmmoInStockpile() > 0 || pWep->IsInReload() || wc.overheatNoClip;
+			if (hasAmmo && wc.maxDist > bestMax)
+				bestMax = wc.maxDist;
+		}
+		if (bestMax <= 0.0f)
+		{
+			CWeaponX* pAct = GetActiveWeapon(pPlayer);
+			if (IsFirearmWeapon(pAct, pPlayer))
+			{
+				const WeaponCombatRange_t wc = ClassifyWeapon(GetWeaponNameSafe(pPlayer, pAct));
+				if (infiniteAmmo || pAct->GetAmmoInClip() > 0 || pAct->GetAmmoInStockpile() > 0 ||
+					pAct->IsInReload() || wc.overheatNoClip)
+					bestMax = wc.maxDist;
+			}
+		}
+		return bestMax;
 	}
 
 	CWeaponX* CBotCombat::GetActiveWeapon(const CPlayer* pPlayer)
@@ -837,6 +965,9 @@ namespace SkyhookBots
 		if (canScanThisTick && curTime >= state.nextTargetScanTime)
 		{
 			state.nextTargetScanTime = curTime + 0.13f + state.rngSeed * 0.05f;
+			const Vector3D botPos = pBot->GetAbsOrigin();
+			constexpr float kMaxAwarenessRangeSq = kMaxAwarenessRange * kMaxAwarenessRange;
+			constexpr float kStandingThreatRangeSq = 1600.0f * 1600.0f;
 
 			// First pass: check if ANY standing enemy is an immediate threat (prevents thirsting downed foes mid-fight!)
 			bool hasStandingThreatNearby = false;
@@ -849,7 +980,7 @@ namespace SkyhookBots
 					continue;
 				if (pOther->GetTeamNum() == botTeam || pOther->GetTeamNum() <= 0 || pOther->IsSkydiving())
 					continue;
-				if ((pOther->GetAbsOrigin() - pBot->GetAbsOrigin()).Length() < 1600.0f)
+				if ((pOther->GetAbsOrigin() - botPos).LengthSqr() < kStandingThreatRangeSq)
 				{
 					hasStandingThreatNearby = true;
 					break;
@@ -878,9 +1009,10 @@ namespace SkyhookBots
 					continue;
 
 				const Vector3D otherPos = pOther->GetAbsOrigin();
-				const float dist = (otherPos - pBot->GetAbsOrigin()).Length();
-				if (dist > kMaxAwarenessRange)
+				const float distSq = (otherPos - botPos).LengthSqr();
+				if (distSq > kMaxAwarenessRangeSq)
 					continue;
+				const float dist = sqrtf(distSq);
 
 				const Vector3D aimPt = GetAimPoint(pOther, 0.25f);
 				const QAngle toAngles = VectorToAngles(aimPt - botEye);
@@ -904,7 +1036,7 @@ namespace SkyhookBots
 				if (!isRecentAttacker && !isCurrent && !pTracked && dist > rearAwareDist && fovDelta > 118.0f)
 					continue;
 
-				const bool los = HasLineOfSight(botEye, aimPt);
+				const bool los = HasClearCombatLOS(pBot, pOther, isRecentAttacker);
 				const bool closeAudioSense = arenaMode ? (dist < 1050.0f) : (dist < 900.0f);
 				if (!los && !isRecentAttacker && !isCurrent && !closeAudioSense && !pTracked)
 					continue;
@@ -997,7 +1129,8 @@ namespace SkyhookBots
 			}
 			else if (pCurrentTarget)
 			{
-				const bool los = HasLineOfSight(botEye, GetAimPoint(pCurrentTarget, 0.25f));
+				const bool isRecentAtt = (state.lastAttackerEdict == pCurrentTarget->GetEdict() && (curTime - state.lastDamagedTime) < 5.0f);
+				const bool los = HasClearCombatLOS(pBot, pCurrentTarget, isRecentAtt);
 				if (state.hasTargetLOS && !los)
 					state.targetLostLosTime = curTime;
 
@@ -1164,24 +1297,51 @@ namespace SkyhookBots
 		const QAngle exactAngles = VectorToAngles(aimDir);
 		outDesiredAngles = VectorToAngles(finalAimTarget - botEye);
 
-		// Weapon management: draw firearm if holstered, swap to loaded backup when empty, reload when dry
+		// Weapon management: draw best range-matched firearm, swap when out-of-range or empty, reload when dry
 		const bool activeHasClip = activeIsFirearm && (pActive->GetAmmoInClip() > 0 ||
 			(wc.overheatNoClip && (infiniteAmmo || pActive->GetAmmoInStockpile() > 0)));
 		const bool activeEmpty = !activeIsFirearm || (!activeHasClip && !pActive->IsInReload());
 
+		auto scoreWeaponForDist = [&](CWeaponX* pWep, float d) -> float
+		{
+			if (!IsFirearmWeapon(pWep, pBot))
+				return -1e9f;
+			const WeaponCombatRange_t w = ClassifyWeapon(GetWeaponNameSafe(pBot, pWep));
+			const bool hasClip = (pWep->GetAmmoInClip() > 0) || (w.overheatNoClip && (infiniteAmmo || pWep->GetAmmoInStockpile() > 0));
+			const bool hasReserve = infiniteAmmo || pWep->GetAmmoInStockpile() > 0 || w.overheatNoClip;
+			if (!hasClip && !hasReserve && !pWep->IsInReload())
+				return -1e9f;
+
+			float sc = hasClip ? 100.0f : 35.0f;
+			if (d <= w.maxDist)
+			{
+				// Prefer weapons whose optimal bracket matches the engagement distance
+				const float err = fabsf(d - w.optimalDist) / (std::max)(200.0f, w.maxDist);
+				sc += (1.0f - Clamp(err, 0.0f, 1.0f)) * 80.0f;
+				if (d < w.minDist)
+					sc -= 35.0f;
+			}
+			else
+			{
+				// Heavily penalize weapons completely out of effective range (e.g. shotgun at 1500u!)
+				sc -= 140.0f + (d - w.maxDist) * 0.05f;
+			}
+			return sc;
+		};
+
 		if (!activeIsFirearm && curTime >= state.weaponSwapCooldownUntil)
 		{
+			int bestSlot = -1;
+			float bestSc = -1e8f;
 			for (int s = 0; s < 2; ++s)
 			{
-				CWeaponX* pPrim = GetPrimaryWeapon(pBot, s);
-				const WeaponCombatRange_t pwc = ClassifyWeapon(GetWeaponNameSafe(pBot, pPrim));
-				if (IsFirearmWeapon(pPrim, pBot) &&
-					(infiniteAmmo || pPrim->GetAmmoInClip() > 0 || pPrim->GetAmmoInStockpile() > 0 || pwc.overheatNoClip))
-				{
-					outWeaponSlot = static_cast<WeaponInventorySlot_t>(s);
-					state.weaponSwapCooldownUntil = curTime + 0.65f;
-					break;
-				}
+				const float sc = scoreWeaponForDist(GetPrimaryWeapon(pBot, s), dist);
+				if (sc > bestSc) { bestSc = sc; bestSlot = s; }
+			}
+			if (bestSlot >= 0)
+			{
+				outWeaponSlot = static_cast<WeaponInventorySlot_t>(bestSlot);
+				state.weaponSwapCooldownUntil = curTime + 0.65f;
 			}
 		}
 		else if (activeEmpty && pActive && !pActive->IsInReload())
@@ -1189,18 +1349,24 @@ namespace SkyhookBots
 			bool swapped = false;
 			if (curTime >= state.weaponSwapCooldownUntil)
 			{
+				int bestSlot = -1;
+				float bestSc = -1e8f;
 				for (int s = 0; s < 2; ++s)
 				{
 					CWeaponX* pPrim = GetPrimaryWeapon(pBot, s);
+					if (!pPrim || pPrim == pActive) continue;
 					const WeaponCombatRange_t pwc = ClassifyWeapon(GetWeaponNameSafe(pBot, pPrim));
-					if (pPrim && pPrim != pActive && IsFirearmWeapon(pPrim, pBot) &&
-						(pPrim->GetAmmoInClip() > 0 || (pwc.overheatNoClip && infiniteAmmo)))
+					if (pPrim->GetAmmoInClip() > 0 || (pwc.overheatNoClip && infiniteAmmo))
 					{
-						outWeaponSlot = static_cast<WeaponInventorySlot_t>(s);
-						state.weaponSwapCooldownUntil = curTime + 0.95f;
-						swapped = true;
-						break;
+						const float sc = scoreWeaponForDist(pPrim, dist);
+						if (sc > bestSc) { bestSc = sc; bestSlot = s; }
 					}
+				}
+				if (bestSlot >= 0)
+				{
+					outWeaponSlot = static_cast<WeaponInventorySlot_t>(bestSlot);
+					state.weaponSwapCooldownUntil = curTime + 0.95f;
+					swapped = true;
 				}
 			}
 
@@ -1208,6 +1374,24 @@ namespace SkyhookBots
 			{
 				outButtons |= BOT_IN_RELOAD;
 				state.reloadCooldownUntil = curTime + (infiniteAmmo || pActive->GetAmmoInStockpile() > 0 ? 0.9f : 1.5f);
+			}
+		}
+		else if (activeIsFirearm && !pActive->IsInReload() && curTime >= state.weaponSwapCooldownUntil)
+		{
+			// Proactive Range-Matched Swap: e.g. holding Shotgun at 1400u with an R-301 in slot 2,
+			// or holding a Sniper at 220u with an SMG/Shotgun in slot 2!
+			const float curSc = scoreWeaponForDist(pActive, dist);
+			for (int s = 0; s < 2; ++s)
+			{
+				CWeaponX* pPrim = GetPrimaryWeapon(pBot, s);
+				if (!pPrim || pPrim == pActive) continue;
+				const float altSc = scoreWeaponForDist(pPrim, dist);
+				if (altSc > curSc + 45.0f)
+				{
+					outWeaponSlot = static_cast<WeaponInventorySlot_t>(s);
+					state.weaponSwapCooldownUntil = curTime + 1.35f;
+					break;
+				}
 			}
 		}
 
@@ -1326,10 +1510,18 @@ namespace SkyhookBots
 
 		if (dist < 1200.0f && curTime >= state.nextCrouchCheckTime)
 		{
-			state.nextCrouchCheckTime = curTime + 0.36f;
-			const float crouchBonus = underHeavyFire ? 0.25f : 0.0f;
-			if (state.NextRand01() < (diff.crouchDodgeChance + crouchBonus))
-				state.crouchUntilTime = curTime + state.NextRandRange(0.18f, 0.32f);
+			const float crouchBonus = underHeavyFire ? 0.14f : 0.0f;
+			if (state.NextRand01() < (diff.crouchDodgeChance * 0.75f + crouchBonus))
+			{
+				const float dipDur = state.NextRandRange(0.16f, 0.25f);
+				state.crouchUntilTime = curTime + dipDur;
+				// Mandatory standing AD-strafe window between dips so bots never stay crouched
+				state.nextCrouchCheckTime = state.crouchUntilTime + state.NextRandRange(0.68f, 1.30f);
+			}
+			else
+			{
+				state.nextCrouchCheckTime = curTime + 0.45f;
+			}
 		}
 		if (curTime < state.crouchUntilTime)
 			outButtons |= BOT_IN_DUCK;
@@ -1343,18 +1535,38 @@ namespace SkyhookBots
 		if (curTime < state.evasiveJumpUntil)
 			outButtons |= BOT_IN_JUMP;
 
-		// ADS discipline
-		const float adsThreshold = wc.prefersADS ? 300.0f : 560.0f;
-		if (state.hasTargetLOS && !reloading && dist > adsThreshold && curTime >= state.evasiveJumpUntil)
+		// Effective-Range Trigger & ADS Discipline:
+		// NEVER ADS or fire an empty gun, or fire shotguns/SMGs across the map outside their effective range!
+		const float effectiveFireMax = wc.maxDist * (underHeavyFire ? 1.15f : 1.0f);
+		const bool canFireActive = activeIsFirearm && !reloading && activeHasClip && (dist <= effectiveFireMax);
+
+		// ADS discipline with Schmitt-trigger hysteresis + 0.75s minimum hold so bots NEVER spam ADS/hipfire
+		// and NEVER stare down the sights of an empty or out-of-range weapon!
+		const float adsEnterDist = wc.prefersADS ? 290.0f : 520.0f;
+		const float adsExitDist  = wc.prefersADS ? 210.0f : 380.0f;
+		if (!state.hasTargetLOS || !canFireActive || curTime < state.evasiveJumpUntil || dist < 175.0f)
 		{
-			outButtons |= BOT_IN_ZOOM;
+			state.isADSLocked = false;
+		}
+		else if (!state.isADSLocked && dist > adsEnterDist)
+		{
+			state.isADSLocked = true;
+			state.adsLockUntil = curTime + 0.75f;
+		}
+		else if (state.isADSLocked && curTime >= state.adsLockUntil && dist < adsExitDist)
+		{
+			state.isADSLocked = false;
 		}
 
-		// Trigger discipline
-		if (state.hasTargetLOS && activeIsFirearm && !reloading && activeHasClip)
+		if (state.isADSLocked)
+			outButtons |= BOT_IN_ZOOM;
+
+		if (state.hasTargetLOS && canFireActive)
 		{
 			const bool reactionElapsed = (curTime - state.targetAcquiredTime) >= diff.reactionTimeSec;
-			const float aimErr = AngleDiffDeg(state.viewAngles, exactAngles);
+			const float aimErr = (std::min)(
+				AngleDiffDeg(state.viewAngles, exactAngles),
+				AngleDiffDeg(state.viewAngles, outDesiredAngles));
 			const float allowedErr = shouldHit ? diff.fireToleranceDeg : (diff.fireToleranceDeg * 1.85f);
 
 			if (reactionElapsed && aimErr <= allowedErr)
@@ -1371,7 +1583,7 @@ namespace SkyhookBots
 
 				if (burstAllow)
 				{
-					if (!wc.semiAuto || ((state.commandNumber & 1) == 0))
+					if (!wc.semiAuto || ((state.commandNumber & 3) < 2))
 						outButtons |= BOT_IN_ATTACK;
 				}
 			}

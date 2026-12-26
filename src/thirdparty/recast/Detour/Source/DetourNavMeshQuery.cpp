@@ -57,6 +57,13 @@
 ///
 /// @see dtNavMeshQuery
 
+static thread_local dtBotCostContext s_botCostCtx;
+
+dtBotCostContext& dtGetThreadBotCostContext()
+{
+	return s_botCostCtx;
+}
+
 dtQueryFilter::dtQueryFilter() :
 	m_includeFlags(0xffff),
 	m_excludeFlags(0),
@@ -107,10 +114,64 @@ float dtQueryFilter::getCost(const rdVec3D* pa, const rdVec3D* pb, const dtLink*
 									const dtPolyRef /*curRef*/, const dtMeshTile* /*curTile*/, const dtPoly* /*curPoly*/,
 									const dtPolyRef /*nextRef*/, const dtMeshTile* /*nextTile*/, const dtPoly* /*nextPoly*/) const
 {
+	const dtBotCostContext& ctx = s_botCostCtx;
+	float cost = 0.0f;
 	if (link && link->hasTraverseType())
-		return m_traverseCost[link->getTraverseType()];
+	{
+		if (ctx.active && pa && pb)
+		{
+			const float dz = pb->z - pa->z;
+			if (ctx.maxClimbHeight > 0.0f && dz > ctx.maxClimbHeight)
+				cost = 50000.0f; // Effectively bans unclimbable >96u upward rock/cliff traverse links!
+			else if (ctx.dropDownCost > 0.0f && dz < -24.0f)
+				cost = ctx.dropDownCost; // Fast zero-fall-damage drop-down (Cage/Watchtower floor holes, roofs)
+			else if (ctx.upwardClimbCost > 0.0f && dz > 28.0f)
+				cost = ctx.upwardClimbCost; // Prefer walking around ramps/passes over climbing rocks
+			else
+				cost = m_traverseCost[link->getTraverseType()];
+		}
+		else
+		{
+			cost = m_traverseCost[link->getTraverseType()];
+		}
+	}
+	else
+	{
+		cost = rdVdist(pa, pb);
+	}
 
-	return rdVdist(pa, pb);
+	// Dynamic Google-Maps closed-road / stuck-rock penalty zones (active only during bot queries)
+	if (ctx.active && ctx.penaltyZoneCount > 0 && pa && pb)
+	{
+		const float mx = (pa->x + pb->x) * 0.5f;
+		const float my = (pa->y + pb->y) * 0.5f;
+		const float mz = (pa->z + pb->z) * 0.5f;
+		for (int i = 0; i < ctx.penaltyZoneCount; ++i)
+		{
+			const dtBotCostContext::PenaltyZone& z = ctx.penaltyZones[i];
+			const float dzEnd = fabsf(pb->z - z.z);
+			if (dzEnd < 180.0f)
+			{
+				const float dx = pb->x - z.x;
+				const float dy = pb->y - z.y;
+				if ((dx * dx + dy * dy) < z.radiusSq)
+				{
+					cost += z.penalty;
+					continue;
+				}
+			}
+			const float dzMid = fabsf(mz - z.z);
+			if (dzMid < 180.0f)
+			{
+				const float dx = mx - z.x;
+				const float dy = my - z.y;
+				if ((dx * dx + dy * dy) < z.radiusSq)
+					cost += z.penalty;
+			}
+		}
+	}
+
+	return cost;
 }
 	
 static const float H_SCALE = 0.999f; // Search heuristic scale.

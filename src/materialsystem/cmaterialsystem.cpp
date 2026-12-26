@@ -136,10 +136,10 @@ void* CMaterialSystem::SwapBuffers(CMaterialSystem* pMatSys)
 {
 	CImguiSystem* const imguiSystem = ImguiSystem();
 
-	// See https://github.com/ocornut/imgui/issues/7615, looking for status msg
-	// DXGI_STATUS_OCCLUDED isn't compatible with DXGI_SWAP_EFFECT_FLIP_DISCARD.
-	// This engine however does not use the flip model.
-	if (imguiSystem->IsInitialized() && D3D11SwapChain()->Present(0, DXGI_PRESENT_TEST) != DXGI_STATUS_OCCLUDED)
+	// Avoid calling D3D11SwapChain()->Present(0, DXGI_PRESENT_TEST) from the main thread
+	// every frame: that acquires the DXGI swapchain lock while the render thread is presenting
+	// and hurts FPS/1% lows. CImguiSystem::UpdateOcclusionStatus() already checks IsIconic().
+	if (imguiSystem->IsInitialized())
 	{
 		imguiSystem->SampleFrame();
 		imguiSystem->SwapBuffers();
@@ -252,7 +252,10 @@ void VMaterialSystem::Detour(const bool bAttach) const
 	DetourSetup(&CMaterialSystem__CreditModelTextures, &CMaterialSystem::CreditModelTextures, bAttach);
 	DetourSetup(&CMaterialSystem__UpdateStreamCamera, &CMaterialSystem::UpdateStreamCamera, bAttach);
 
-	DetourSetup(&v_DispatchDrawCall, &DispatchDrawCall, bAttach);
+	// DispatchDrawCall runs thousands of times per frame on the render thread; only attach the
+	// null-rendercontext crash guard when explicitly requested for malformed custom BSP debugging.
+	if (CommandLine()->CheckParm("-mat_guard_null_rc"))
+		DetourSetup(&v_DispatchDrawCall, &DispatchDrawCall, bAttach);
 	DetourSetup(&v_SpinPresent, &SpinPresent, bAttach);
 #endif // !MATERIALSYSTEM_NODX
 }

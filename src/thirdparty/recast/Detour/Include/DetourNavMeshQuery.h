@@ -32,6 +32,46 @@
 
 /// Defines polygon filtering and traversal costs for navigation mesh query operations.
 /// @ingroup detour
+struct dtBotCostContext
+{
+	static const int DT_MAX_PENALTY_ZONES = 16;
+	struct PenaltyZone
+	{
+		float x, y, z;
+		float radiusSq;
+		float penalty;
+	};
+
+	bool active = false;
+	float maxClimbHeight = 0.0f;
+	float dropDownCost = 0.0f;
+	float upwardClimbCost = 0.0f;
+	PenaltyZone penaltyZones[DT_MAX_PENALTY_ZONES] = {};
+	int penaltyZoneCount = 0;
+
+	inline void clear()
+	{
+		active = false;
+		penaltyZoneCount = 0;
+	}
+
+	inline void addPenaltyZone(float x, float y, float z, float radius, float penalty)
+	{
+		if (penaltyZoneCount >= DT_MAX_PENALTY_ZONES || radius <= 1.0f || penalty <= 0.0f)
+			return;
+		PenaltyZone& slot = penaltyZones[penaltyZoneCount++];
+		slot.x = x;
+		slot.y = y;
+		slot.z = z;
+		slot.radiusSq = radius * radius;
+		slot.penalty = penalty;
+	}
+};
+
+dtBotCostContext& dtGetThreadBotCostContext();
+
+/// Defines polygon filtering and traversal costs for navigation mesh query operations.
+/// @ingroup detour
 class dtQueryFilter
 {
 	float m_traverseCost[DT_MAX_TRAVERSE_TYPES];	///< Cost per traverse type. (Used by default implementation.)

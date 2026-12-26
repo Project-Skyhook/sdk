@@ -439,9 +439,12 @@ static void DebugOverlay_DrawOverlay(const OverlayBase_t* const pOverlay)
 //------------------------------------------------------------------------------
 static void DebugOverlay_DrawAllOverlays(const bool bDraw)
 {
+    const bool bOverlayEnabled = (bDraw && enable_debug_overlays->GetBool());
+    if (!bOverlayEnabled && !*s_pOverlays && !*s_pOverlayText)
+        return;
+
     AUTO_LOCK(*s_OverlayMutex);
 
-    const bool bOverlayEnabled = (bDraw && enable_debug_overlays->GetBool());
     OverlayBase_t* pCurrOverlay = *s_pOverlays;
     OverlayBase_t* pPrevOverlay = nullptr;
     OverlayBase_t* pNextOverlay = nullptr;

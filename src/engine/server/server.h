@@ -139,6 +139,12 @@ extern ConVar sv_globalBanlist;
 extern ConVar sv_banlistRefreshRate;
 extern ConVar sv_tickrate;
 extern ConVar sv_match_join_locked;
+#ifdef DEDICATED
+extern ConVar sv_opt_demand_commit_snapshots;
+extern uint32_t** g_ppFrameSnapshotManager;
+void* SV_DemandCommitAlloc(size_t sizeBytes);
+void SV_FreeSnapshotBuffer(void* ptr);
+#endif // DEDICATED
 
 /* ==== CSERVER ========================================================================================================================================================= */
 inline void(*CServer__RunFrame)(CServer* pServer);
@@ -146,6 +152,35 @@ inline CClient*(*CServer__ConnectClient)(CServer* pServer, user_creds_s* pCreds)
 inline void (*CServer__BroadcastMessage)(CServer* pServer, CNetMessage* const msg, const bool onlyActive, const bool reliable);
 inline bool(*CServer__SpawnServer)(CServer* pServer, const char* pszMapName, const char* pszMapGroupName);
 inline bool (*CServer__ProcessConnectionlessPacket)(CServer* pServer, netpacket_t* msg);
+#ifndef CLIENT_DLL
+inline int32_t(*v_SV_ComputeEntityPropDelta)(
+	uint32_t* outDelta,
+	int32_t newEntIdx,
+	int32_t oldEntIdx,
+	const void* newSnap,
+	const void* oldSnap,
+	int32_t newClientSlot,
+	int32_t oldClientSlot,
+	uint64_t a8,
+	uint64_t a9,
+	const uint8_t* filterTableBase) = nullptr;
+inline void(*v_Http_PollRequests)(void) = nullptr;
+inline uint64_t(*v_SV_EmitImportantSound)(
+	uint64_t soundNameHash,
+	void* pTargetEnt,
+	float seekTime,
+	float duration,
+	void* pRecipientFilter) = nullptr;
+inline void(*v_UTIL_Remove)(void* pServerNetworkable) = nullptr;
+inline const uint8_t* g_pSoundDigestBase = nullptr;
+#endif // !CLIENT_DLL
+#ifdef DEDICATED
+inline uint64_t(*v_SnapshotPool_Alloc)(uint64_t* pool, int32_t numSnapshots, int32_t maxProps, int32_t maxPropDwords) = nullptr;
+inline void(*v_SnapshotPool_Free)(uint64_t* pool) = nullptr;
+inline void(*v_CServer_SendClientMessages)(CServer* pServer, bool bSendSnapshots) = nullptr;
+inline void(*v_SnapshotEntry_Clear)(uint64_t* pSnapshotDesc) = nullptr;
+inline void** g_ppServerGameEnts = nullptr;
+#endif // DEDICATED
 
 ///////////////////////////////////////////////////////////////////////////////
 class VServer : public IDetour
@@ -158,6 +193,19 @@ class VServer : public IDetour
 		LogFunAdr("CServer::BroadcastMessage", CServer__BroadcastMessage);
 		LogFunAdr("CServer::SpawnServer", CServer__SpawnServer);
 		LogFunAdr("CServer::ProcessConnectionlessPacket", CServer__ProcessConnectionlessPacket);
+		LogFunAdr("SV_ComputeEntityPropDelta", v_SV_ComputeEntityPropDelta);
+		LogFunAdr("Http_PollRequests", v_Http_PollRequests);
+		LogFunAdr("SV_EmitImportantSound", v_SV_EmitImportantSound);
+		LogFunAdr("UTIL_Remove", v_UTIL_Remove);
+		LogVarAdr("g_pSoundDigestBase", g_pSoundDigestBase);
+#ifdef DEDICATED
+		LogFunAdr("CSnapshotPool::Alloc", v_SnapshotPool_Alloc);
+		LogFunAdr("CSnapshotPool::Free", v_SnapshotPool_Free);
+		LogFunAdr("CServer::SendClientMessages", v_CServer_SendClientMessages);
+		LogFunAdr("CSnapshotEntry::Clear", v_SnapshotEntry_Clear);
+		LogVarAdr("g_ppFrameSnapshotManager", g_ppFrameSnapshotManager);
+		LogVarAdr("g_ppServerGameEnts", g_ppServerGameEnts);
+#endif // DEDICATED
 		LogVarAdr("g_Server", g_pServer);
 #endif // !CLIENT_DLL
 	}
@@ -170,12 +218,27 @@ class VServer : public IDetour
 		Module_FindPattern(g_GameDll, "4C 8B DC 45 88 43 18 56").GetPtr(CServer__BroadcastMessage);
 		Module_FindPattern(g_GameDll, "48 8B C4 53 55 56 57 41 54 41 55 41 57").GetPtr(CServer__SpawnServer);
 		Module_FindPattern(g_GameDll, "48 89 54 24 ? 48 89 4C 24 ? 55 53 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 ? ? ? ? 48 81 EC ? ? ? ? 0F 10 52").GetPtr(CServer__ProcessConnectionlessPacket);
+		Module_FindPattern(g_GameDll, "48 8B C4 48 89 58 08 48 89 68 10 48 89 70 18 57 41 54 41 55 41 56 41 57 48 83 EC 50 C7 40 C8 EE FF EE FF").GetPtr(v_SV_ComputeEntityPropDelta);
+		Module_FindPattern(g_GameDll, "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 FF 15 ?? ?? ?? ?? 3B 05 ?? ?? ?? ?? 75 23 65 48 8B 04 25 58 00 00 00 BA 0C 00 00 00").GetPtr(v_Http_PollRequests);
+		Module_FindPattern(g_GameDll, "4C 8B DC 49 89 53 10 55 57 41 55 49 8D 6B D8 48 81 EC 10 01 00 00 48 8B 05").GetPtr(v_SV_EmitImportantSound);
+		Module_FindPattern(g_GameDll, "48 85 C9 0F 84 4A 01 00 00 57 48 83 EC 20 4C 8B 49 08 48 8B F9").GetPtr(v_UTIL_Remove);
+#ifdef DEDICATED
+		Module_FindPattern(g_GameDll, "40 53 55 57 41 55 48 83 EC 28 4D 63 E9 48 8B D9 49 63 E8 85 D2 0F 8E").GetPtr(v_SnapshotPool_Alloc);
+		Module_FindPattern(g_GameDll, "48 89 5C 24 18 55 48 83 EC 20 33 ED 48 8B D9 39 29 0F 8E").GetPtr(v_SnapshotPool_Free);
+		Module_FindPattern(g_GameDll, "40 55 56 41 55 41 56 41 57 B8 B0 10 00 00 E8 ?? ?? ?? ?? 48 2B E0 0F 29 B4 24 90 10 00 00").GetPtr(v_CServer_SendClientMessages);
+		Module_FindPattern(g_GameDll, "40 53 48 83 EC 20 33 D2 48 8B 41 08 48 8B D9 C7 00 FF FF FF FF 48 8B 41 08 C7 40 04 FF FF FF FF").GetPtr(v_SnapshotEntry_Clear);
+#endif // DEDICATED
 #endif // !CLIENT_DLL
 	}
 	virtual void GetVar(void) const
 	{
 #ifndef CLIENT_DLL
 		g_pServer = Module_FindPattern(g_GameDll, "48 89 5C 24 ?? 57 48 83 EC 20 48 0F BF D1").FindPatternSelf("48 8D 3D").ResolveRelativeAddressSelf(0x3, 0x7).RCast<CServer*>();
+		g_pSoundDigestBase = Module_FindPattern(g_GameDll, "49 8B C2 4C 8D 0D ?? ?? ?? ?? 25 FF 1F 00 00 41 8B 84 81 10 A3 24 00").OffsetSelf(0x3).ResolveRelativeAddressSelf(0x3, 0x7).RCast<const uint8_t*>();
+#ifdef DEDICATED
+		g_ppFrameSnapshotManager = Module_FindPattern(g_GameDll, "48 8B 0D ?? ?? ?? ?? 48 89 7D 90 45 85 ED").ResolveRelativeAddressSelf(0x3, 0x7).RCast<uint32_t**>();
+		g_ppServerGameEnts = Module_FindPattern(g_GameDll, "40 84 ED 74 49 48 8B 0D").OffsetSelf(0x5).ResolveRelativeAddressSelf(0x3, 0x7).RCast<void**>();
+#endif // DEDICATED
 #endif // !CLIENT_DLL
 	}
 	virtual void GetCon(void) const { }

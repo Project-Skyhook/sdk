@@ -680,6 +680,18 @@ static bool Pak_ProcessAssets(PakLoadedInfo_s* const loadedInfo)
     if (!JT_IsJobDone(pak->memoryData.assetLoadJobGroupId))
         return false;
 
+    // O(1) duplicate tracker lookup instead of O(N^2) linear scan over pakTracker->loadedAssetIndices
+    std::unordered_set<int> trackedSet;
+    bool useTrackedSet = false;
+    if (g_pakGlobals->pakTracker && g_pakGlobals->pakTracker->numPaksTracked > 64)
+    {
+        trackedSet.reserve(g_pakGlobals->pakTracker->numPaksTracked + pak->GetHeader().assetCount);
+        const int* existing = g_pakGlobals->pakTracker->loadedAssetIndices;
+        for (uint32_t k = 0; k < g_pakGlobals->pakTracker->numPaksTracked; ++k)
+            trackedSet.insert(existing[k]);
+        useTrackedSet = true;
+    }
+
     uint32_t i = 0;
     PakAsset_s* pAsset = nullptr;
 
@@ -700,21 +712,38 @@ static bool Pak_ProcessAssets(PakLoadedInfo_s* const loadedInfo)
 
                 if (pakTracker)
                 {
-                    if (pakTracker->numPaksTracked)
+                    if (useTrackedSet)
                     {
-                        int* trackerIndices = g_pakGlobals->pakTracker->loadedAssetIndices;
-                        uint32_t count = 0;
-
-                        while (*trackerIndices != assetIndex)
+                        if (!trackedSet.insert(assetIndex).second)
+                            goto LABEL_42;
+                    }
+                    else if (pakTracker->numPaksTracked)
+                    {
+                        if (pakTracker->numPaksTracked > 64)
                         {
-                            ++count;
-                            ++trackerIndices;
-
-                            if (count >= pakTracker->numPaksTracked)
-                                goto LABEL_41;
+                            trackedSet.reserve(pakTracker->numPaksTracked + (pak->GetHeader().assetCount - i));
+                            for (uint32_t k = 0; k < pakTracker->numPaksTracked; ++k)
+                                trackedSet.insert(pakTracker->loadedAssetIndices[k]);
+                            useTrackedSet = true;
+                            if (!trackedSet.insert(assetIndex).second)
+                                goto LABEL_42;
                         }
+                        else
+                        {
+                            int* trackerIndices = g_pakGlobals->pakTracker->loadedAssetIndices;
+                            uint32_t count = 0;
 
-                        goto LABEL_42;
+                            while (*trackerIndices != assetIndex)
+                            {
+                                ++count;
+                                ++trackerIndices;
+
+                                if (count >= pakTracker->numPaksTracked)
+                                    goto LABEL_41;
+                            }
+
+                            goto LABEL_42;
+                        }
                     }
                 }
                 else
