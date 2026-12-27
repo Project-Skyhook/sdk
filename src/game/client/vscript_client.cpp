@@ -1892,6 +1892,17 @@ static SQRESULT UIScript_SkyhookStats_GetLoadoutJson(HSQUIRRELVM v)
     SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
 }
 
+static SQRESULT ClientScript_SkyhookStats_GetLoadoutSlot(HSQUIRRELVM v)
+{
+    const SQChar* key = "";
+    sq_getstring(v, 2, &key);
+    const std::string value = g_StatsClient.GetPlayerLoadoutSlot(SteamPlatform::GetSteamID(), key ? key : "");
+    sq_pushstring(v, value.c_str(), static_cast<SQInteger>(value.size()));
+    SCRIPT_CHECK_AND_RETURN(v, SQ_OK);
+}
+
+static SQRESULT UIScript_SkyhookStats_GetLoadoutSlot(HSQUIRRELVM v) { return ClientScript_SkyhookStats_GetLoadoutSlot(v); }
+
 static SQRESULT UIScript_SkyhookStats_SaveLoadoutJson(HSQUIRRELVM v)
 {
     const SQChar* json = "";
@@ -2002,6 +2013,7 @@ void Script_RegisterCoreClientFunctions(CSquirrelVM* s)
     DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, GetServerID, "Gets the ID of the most recent server", "string", "", false);
     DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, SkyhookStats_RecordLastMatchJson, "Records the local player's last-match summary JSON on the client for PostGameMenu", "void", "string jsonBody", false);
     DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, SkyhookStats_GetLocalSteamID, "Gets the local player's 17-digit SteamID64", "string", "", false);
+    DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, SkyhookStats_GetLoadoutSlot, "Gets one saved loadout value for the local player", "string", "string slotKey", false);
     DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, SkyhookMigration_NotifyUserLeaveMatch, "Marks an intentional user disconnect so client-side host migration does not trigger", "void", "", false);
     DEFINE_CLIENT_SCRIPTFUNC_NAMED(s, SkyhookMigration_IsMigrating, "Returns true while zero-reload live host migration is in progress", "bool", "", false);
 
@@ -2158,6 +2170,7 @@ void Script_RegisterUIFunctions(CSquirrelVM* s)
     DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_GetRankedDamage, "Gets the local player's D1 Ranked damage", "int", "", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_GetRankedLadderPos, "Gets the local player's D1 global Ranked ladder position", "int", "", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_GetLoadoutJson, "Gets the local player's persisted cosmetic loadout JSON", "string", "", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_GetLoadoutSlot, "Gets one saved loadout value for the local player", "string", "string slotKey", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookStats_SaveLoadoutJson, "Saves the local player's cosmetic loadout JSON locally and to D1 when authorized", "bool", "string json", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookMigration_NotifyUserLeaveMatch, "Marks an intentional user disconnect so client-side host migration does not trigger", "void", "", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, SkyhookMigration_IsMigrating, "Returns true while zero-reload live host migration is in progress", "bool", "", false);
