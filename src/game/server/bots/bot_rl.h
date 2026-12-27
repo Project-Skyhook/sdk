@@ -87,6 +87,8 @@ namespace SkyhookBots
 		float lastAbilityUseTime = -10.0f;
 		float lastOrdnanceUseTime = -10.0f;
 		float modeCommitUntil = 0.0f;
+		float lastWaypointRewTime = -10.0f;
+		float lastGoalRewTime = -10.0f;
 		float lastObs[SkyhookRL::kObsDim] = {};
 
 		void Reset(bool opponentLeague, float curTime)
@@ -126,6 +128,7 @@ namespace SkyhookBots
 		void OnBotTookDamage(int victimEdict, float damage);
 		void OnBotLootEvent(int edict, float rewardBonus);
 		void OnBotTacticalEvent(int edict, float rewardDelta);
+		void OnBotWaypointCompleted(int edict, bool isFinalGoal, float curTime);
 		void OnBotUsedAbilityOrOrdnance(int edict, bool isOrdnance, bool hasEnemyNearby, float curTime);
 		void OnBotDied(int victimEdict, int placement, int totalSquads, float curTime);
 		void OnBotMatchWin(int edict, float curTime);

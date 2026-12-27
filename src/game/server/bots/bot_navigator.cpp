@@ -8,6 +8,7 @@
 //=============================================================================//
 #include "core/stdafx.h"
 #include "bot_navigator.h"
+#include "bot_combat.h"
 #include "bot_manager.h"
 #include "bot_rl.h"
 #include "game/server/player.h"
@@ -19,6 +20,7 @@
 #include "tier1/cvar.h"
 
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
@@ -42,11 +44,12 @@ namespace SkyhookBots
 		//   Bit 2 (0x04): TRAVERSE_CLIMB_OBJECT_SMALL (dist 120..160u, elev 48..96u) — Legend mantle
 		//   Bit 4 (0x10): TRAVERSE_DROP_SHORT (multi-story / balcony / Cage floor-hole drop-down)
 		//   Bit 5 (0x20): TRAVERSE_DROP_LONG  (tall roof / tower drop-down; Apex has zero fall damage!)
+		//   Bit 8 (0x100): TRAVERSE_CLIMB_WALL_MEDIUM (shipping containers, compound walls, 1-story roofs;
+		//                  validated in 3D up to 168u by ValidateClimbableLedge so >170u cliffs are still rejected!)
 		// Explicitly EXCLUDES:
 		//   Bit 3 (0x08): TF2 double-jump gap (up to 220u / 128u elev — Legends fall short!)
-		//   Bit 8 (0x100): TRAVERSE_CLIMB_WALL_MEDIUM (up to 220u wall — UNCLIMBABLE by Legends!)
 		//   Bit 19 (0x80000): Zipline off-mesh links (requires explicit zipline-mount state)
-		constexpr unsigned int kBotLegendTraverseFlags = 0x00000037u;
+		constexpr unsigned int kBotLegendTraverseFlags = 0x00000137u;
 
 		// Authentic Respawn world-unit traverse costs (Detour getCost returns m_traverseCost[type]
 		// directly in world units, NOT as a multiplier!). Setting realistic costs ensures Detour
@@ -54,7 +57,8 @@ namespace SkyhookBots
 		constexpr float kTraverseCostDrop     = 180.0f; // Fast, zero fall-damage drop-down
 		constexpr float kTraverseCostDropHigh = 220.0f; // Multi-story floor-hole / roof drop-down
 		constexpr float kTraverseCostJump     = 510.0f; // Matches Respawn ANIMTYPE_PILOT (508.383f)
-		constexpr float kTraverseCostClimb    = 780.0f; // Slightly above Respawn (677.844f) to prefer entries
+		constexpr float kTraverseCostClimb    = 740.0f; // Low/medium object mantle
+		constexpr float kTraverseCostClimbMed = 860.0f; // Taller wall/container/roof climb (validated <= 168u)
 		constexpr float kTraverseCostBanned   = 2500.0f;
 
 		bool IsPlayerEntitySafe(IHandleEntity* pEnt)
@@ -151,11 +155,12 @@ namespace SkyhookBots
 
 		struct CorridorCenterProbe_t
 		{
-			float waistDist = 120.0f;
-			float chestDist = 220.0f;
+			float waistDist = 380.0f;
+			float chestDist = 380.0f;
 			bool  hitDoorWaist = false;
 			bool  hitDoorChest = false;
 			bool  hitPropChest = false;
+			Vector3D wallNormalWaist{};
 			Vector3D wallNormalChest{};
 		};
 
@@ -214,11 +219,12 @@ namespace SkyhookBots
 			if (outHitDoor) *outHitDoor = false;
 			if (outCenter)
 			{
-				outCenter->waistDist = (std::min)(maxDist, 120.0f);
-				outCenter->chestDist = (std::min)(maxDist, 220.0f);
+				outCenter->waistDist = maxDist;
+				outCenter->chestDist = maxDist;
 				outCenter->hitDoorWaist = false;
 				outCenter->hitDoorChest = false;
 				outCenter->hitPropChest = false;
+				outCenter->wallNormalWaist = Vector3D(0.0f, 0.0f, 0.0f);
 				outCenter->wallNormalChest = Vector3D(0.0f, 0.0f, 0.0f);
 			}
 			if (!g_pEngineTraceServer)
@@ -268,21 +274,16 @@ namespace SkyhookBots
 						{
 							if (hi == 0)
 							{
-								if (d < 120.0f)
-								{
-									outCenter->waistDist = d;
-									outCenter->hitDoorWaist = isDoor;
-								}
+								outCenter->waistDist = d;
+								outCenter->hitDoorWaist = isDoor;
+								outCenter->wallNormalWaist = tr.plane.normal;
 							}
 							else
 							{
-								if (d < 220.0f)
-								{
-									outCenter->chestDist = d;
-									outCenter->hitDoorChest = isDoor;
-									outCenter->hitPropChest = (tr.hit_entity != nullptr);
-									outCenter->wallNormalChest = tr.plane.normal;
-								}
+								outCenter->chestDist = d;
+								outCenter->hitDoorChest = isDoor;
+								outCenter->hitPropChest = (tr.hit_entity != nullptr);
+								outCenter->wallNormalChest = tr.plane.normal;
 							}
 						}
 
@@ -313,21 +314,27 @@ namespace SkyhookBots
 		//   3. Exact ledge height is within Legend mantle reach [26u .. 102u]
 		//   4. Standing headroom (>= 74u) and lateral shoulders are clear above the ledge top
 		//   5. Approach lip at (ledgeTop.z + 24u) is clear from bot position
-		bool ValidateClimbableLedge(const CPlayer* pBot, const Vector3D& origin, float yawDeg, float& outLedgeHeight)
+		bool ValidateClimbableLedge(const CPlayer* pBot, const Vector3D& origin, float yawDeg, float& outLedgeHeight, float* outWallYaw = nullptr)
 		{
 			outLedgeHeight = 0.0f;
+			if (outWallYaw) *outWallYaw = yawDeg;
 			if (!g_pEngineTraceServer)
 				return false;
 
 			bool hitDoor = false;
 			Vector3D wallHit{};
 			Vector3D wallNormal{};
-			const float wallDist = TraceGeoForward(pBot, origin, yawDeg, 78.0f, 50.0f, nullptr, &wallHit, &hitDoor, &wallNormal);
-			if (hitDoor || wallDist >= 74.0f)
-				return false;
+			float wallDist = TraceGeoForward(pBot, origin, yawDeg, 132.0f, 52.0f, nullptr, &wallHit, &hitDoor, &wallNormal);
+			if (hitDoor || wallDist >= 126.0f)
+			{
+				// Fallback waist probe for low half-walls/crates/railings
+				wallDist = TraceGeoForward(pBot, origin, yawDeg, 118.0f, 32.0f, nullptr, &wallHit, &hitDoor, &wallNormal);
+				if (hitDoor || wallDist >= 112.0f)
+					return false;
+			}
 
-			// Reject overhangs (wallNormal.z < -0.15) and steep sloped rocks/ramps (wallNormal.z > 0.45)
-			if (wallNormal.z < -0.15f || wallNormal.z > 0.45f)
+			// Reject overhangs (wallNormal.z < -0.18) and shallow walkable ramps (wallNormal.z > 0.50)
+			if (wallNormal.z < -0.18f || wallNormal.z > 0.50f)
 				return false;
 
 			Vector3D intoWall(-wallNormal.x, -wallNormal.y, 0.0f);
@@ -345,43 +352,59 @@ namespace SkyhookBots
 
 			CBotGeoTraceFilter filter(pBot);
 
-			// Probe straight DOWN onto the ledge top 28u past the wall face
-			const Vector3D topProbeStart(wallHit.x + intoWall.x * 28.0f, wallHit.y + intoWall.y * 28.0f, origin.z + 114.0f);
-			const Vector3D topProbeEnd(topProbeStart.x, topProbeStart.y, origin.z + 18.0f);
-			Ray_t downRay(topProbeStart, topProbeEnd);
-			trace_t trTop{};
-			g_pEngineTraceServer->TraceRayFiltered(downRay, TRACE_MASK_PLAYERSOLID, &filter, &trTop);
+			// Probe straight DOWN onto the ledge top at both 14u (thin compound walls/fences/parapets)
+			// and 30u (thick containers/ledges/roofs) past the wall face, up to Apex's ~168u climb limit!
+			bool foundTop = false;
+			float ledgeZ = 0.0f;
+			float ledgeH = 0.0f;
+			Vector3D ledgeTop{};
+			for (float depth : { 14.0f, 30.0f })
+			{
+				const Vector3D topProbeStart(wallHit.x + intoWall.x * depth, wallHit.y + intoWall.y * depth, origin.z + 186.0f);
+				const Vector3D topProbeEnd(topProbeStart.x, topProbeStart.y, origin.z + 18.0f);
+				Ray_t downRay(topProbeStart, topProbeEnd);
+				trace_t trTop{};
+				g_pEngineTraceServer->TraceRayFiltered(downRay, TRACE_MASK_PLAYERSOLID, &filter, &trTop);
 
-			if (trTop.startsolid || trTop.allsolid || trTop.fraction >= 0.98f)
+				if (trTop.startsolid || trTop.allsolid || trTop.fraction >= 0.98f)
+					continue;
+
+				const float candZ = topProbeStart.z + (topProbeEnd.z - topProbeStart.z) * trTop.fraction;
+				const float candH = candZ - origin.z;
+
+				// True Apex Legend wall-climb height envelope (crates, containers, compound walls, 1-story roofs)
+				if (candH < 26.0f || candH > 168.0f)
+					continue;
+
+				// Must have a standable top surface (rejects jagged spires & steep unclimbable boulders)
+				if (trTop.plane.normal.z < 0.66f)
+					continue;
+
+				foundTop = true;
+				ledgeZ = candZ;
+				ledgeH = candH;
+				ledgeTop = Vector3D(topProbeStart.x, topProbeStart.y, candZ);
+				break;
+			}
+
+			if (!foundTop)
 				return false;
 
-			const float ledgeZ = topProbeStart.z + (topProbeEnd.z - topProbeStart.z) * trTop.fraction;
-			const float ledgeH = ledgeZ - origin.z;
-
-			// True Apex Legend mantle height envelope
-			if (ledgeH < 26.0f || ledgeH > 102.0f)
-				return false;
-
-			// Must have a walkable, standable top surface (<= 44 deg slope; rejects rounded boulders & jagged rock tips!)
-			if (trTop.plane.normal.z < 0.72f)
-				return false;
-
-			const Vector3D ledgeTop(topProbeStart.x, topProbeStart.y, ledgeZ);
-
-			// Verify full standing headroom (74u) directly above ledge top
-			Ray_t headRay(ledgeTop + Vector3D(0.0f, 0.0f, 8.0f), ledgeTop + Vector3D(0.0f, 0.0f, 76.0f));
+			// Verify full standing headroom (72u) directly above ledge top
+			Ray_t headRay(ledgeTop + Vector3D(0.0f, 0.0f, 8.0f), ledgeTop + Vector3D(0.0f, 0.0f, 74.0f));
 			trace_t trHead{};
 			g_pEngineTraceServer->TraceRayFiltered(headRay, TRACE_MASK_PLAYERSOLID, &filter, &trHead);
-			if (trHead.startsolid || trHead.fraction < 0.96f)
+			if (trHead.startsolid || trHead.fraction < 0.95f)
 				return false;
 
-			// Verify unobstructed mantle entry from bot up & over the lip (chest + head clearance)
-			const Vector3D lipStart(origin.x, origin.y, ledgeZ + 24.0f);
+			// Verify unobstructed mantle entry from 24u in front of wall face up & over the lip
+			// (starting at origin when 110u back can clip overhangs/ceilings behind the bot!)
+			const Vector3D lipStart(wallHit.x - intoWall.x * 24.0f, wallHit.y - intoWall.y * 24.0f, ledgeZ + 24.0f);
 			const Vector3D lipEnd(ledgeTop.x, ledgeTop.y, ledgeZ + 24.0f);
 			Ray_t lipRay(lipStart, lipEnd);
 			trace_t trLip{};
 			g_pEngineTraceServer->TraceRayFiltered(lipRay, TRACE_MASK_PLAYERSOLID, &filter, &trLip);
-			if (trLip.startsolid || trLip.fraction < 0.94f)
+			if (trLip.startsolid || trLip.fraction < 0.92f)
 				return false;
 
 			// Check shoulder clearance (±14u) above the ledge so bots don't climb into narrow rock crevices
@@ -393,11 +416,13 @@ namespace SkyhookBots
 				Ray_t sRay(sA, sB);
 				trace_t sTr{};
 				g_pEngineTraceServer->TraceRayFiltered(sRay, TRACE_MASK_PLAYERSOLID, &filter, &sTr);
-				if (sTr.startsolid || sTr.fraction < 0.92f)
+				if (sTr.startsolid || sTr.fraction < 0.90f)
 					return false;
 			}
 
 			outLedgeHeight = ledgeH;
+			if (outWallYaw)
+				*outWallYaw = atan2f(intoWall.y, intoWall.x) / kDegToRad;
 			return true;
 		}
 
@@ -941,6 +966,127 @@ namespace SkyhookBots
 		return true;
 	}
 
+	bool CSharedNavGraph::SaveToFile(const char* path) const
+	{
+		if (!path || !path[0] || m_nodeCount <= 0)
+			return false;
+
+		const uint32_t magic = 0x474E5348u; // "HSNG"
+		const uint32_t version = 1u;
+		const uint32_t count = static_cast<uint32_t>((std::min)(m_nodeCount, kMaxSharedGraphNodes));
+
+		// Multi-server RL training safety: never overwrite a richer graph already on disk!
+		if (FILE* existing = std::fopen(path, "rb"))
+		{
+			uint32_t eMagic = 0, eVer = 0, eCount = 0;
+			const bool validHdr = (std::fread(&eMagic, sizeof(eMagic), 1, existing) == 1 &&
+				std::fread(&eVer, sizeof(eVer), 1, existing) == 1 &&
+				std::fread(&eCount, sizeof(eCount), 1, existing) == 1 &&
+				eMagic == magic && eVer == version);
+			std::fclose(existing);
+			if (validHdr && eCount >= count)
+				return false;
+		}
+
+		char tmpPath[512];
+		V_snprintf(tmpPath, sizeof(tmpPath), "%s.%lu.tmp", path, static_cast<unsigned long>(GetCurrentProcessId()));
+		FILE* f = std::fopen(tmpPath, "wb");
+		if (!f)
+			return false;
+
+		std::fwrite(&magic, sizeof(magic), 1, f);
+		std::fwrite(&version, sizeof(version), 1, f);
+		std::fwrite(&count, sizeof(count), 1, f);
+
+		for (uint32_t i = 0; i < count; ++i)
+		{
+			const SharedNavNode_t& n = m_nodes[i];
+			float xyz[3] = { n.pos.x, n.pos.y, n.pos.z };
+			uint8_t flags = n.isPortal ? 1u : 0u;
+			uint8_t nCnt = static_cast<uint8_t>((std::min)(n.neighborCount, kMaxSharedGraphEdges));
+			std::fwrite(xyz, sizeof(xyz), 1, f);
+			std::fwrite(&flags, sizeof(flags), 1, f);
+			std::fwrite(&nCnt, sizeof(nCnt), 1, f);
+			for (int e = 0; e < nCnt; ++e)
+			{
+				const int32_t nei = n.neighbors[e];
+				const float d = n.edgeDist[e];
+				std::fwrite(&nei, sizeof(nei), 1, f);
+				std::fwrite(&d, sizeof(d), 1, f);
+			}
+		}
+		std::fclose(f);
+		if (!MoveFileExA(tmpPath, path, MOVEFILE_REPLACE_EXISTING))
+		{
+			std::remove(tmpPath);
+			return false;
+		}
+		return true;
+	}
+
+	bool CSharedNavGraph::LoadFromFile(const char* path)
+	{
+		if (!path || !path[0])
+			return false;
+		FILE* f = std::fopen(path, "rb");
+		if (!f)
+			return false;
+
+		uint32_t magic = 0, version = 0, count = 0;
+		if (std::fread(&magic, sizeof(magic), 1, f) != 1 ||
+			std::fread(&version, sizeof(version), 1, f) != 1 ||
+			std::fread(&count, sizeof(count), 1, f) != 1 ||
+			magic != 0x474E5348u || version != 1u || count == 0 || count > static_cast<uint32_t>(kMaxSharedGraphNodes))
+		{
+			std::fclose(f);
+			return false;
+		}
+
+		Reset();
+		for (uint32_t i = 0; i < count; ++i)
+		{
+			float xyz[3] = {};
+			uint8_t flags = 0, nCnt = 0;
+			if (std::fread(xyz, sizeof(xyz), 1, f) != 1 ||
+				std::fread(&flags, sizeof(flags), 1, f) != 1 ||
+				std::fread(&nCnt, sizeof(nCnt), 1, f) != 1)
+			{
+				Reset();
+				std::fclose(f);
+				return false;
+			}
+			SharedNavNode_t& n = m_nodes[i];
+			n.pos = Vector3D(xyz[0], xyz[1], xyz[2]);
+			n.isPortal = (flags & 1u) != 0;
+			n.neighborCount = 0;
+			const int maxRead = (std::min)(static_cast<int>(nCnt), kMaxSharedGraphEdges);
+			for (int e = 0; e < nCnt; ++e)
+			{
+				int32_t nei = -1;
+				float d = 0.0f;
+				if (std::fread(&nei, sizeof(nei), 1, f) != 1 || std::fread(&d, sizeof(d), 1, f) != 1)
+				{
+					Reset();
+					std::fclose(f);
+					return false;
+				}
+				if (e < maxRead && nei >= 0 && nei < static_cast<int>(count) && nei != static_cast<int>(i) && d > 1.0f && d < 2000.0f)
+				{
+					n.neighbors[n.neighborCount] = nei;
+					n.edgeDist[n.neighborCount] = d;
+					n.edgePenalty[n.neighborCount] = 0.0f;
+					n.edgePenaltyExpire[n.neighborCount] = 0.0f;
+					++n.neighborCount;
+					++m_totalEdges;
+				}
+			}
+		}
+		m_nodeCount = static_cast<int>(count);
+		m_totalEdges /= 2;
+		std::fclose(f);
+		return true;
+	}
+
 	//=========================================================================
 	// CBotNavigator — Google-Maps Predictive NavMesh + Geo Controller
 	//=========================================================================
@@ -948,6 +1094,9 @@ namespace SkyhookBots
 		: m_attachedNavMesh(nullptr)
 		, m_queryInitialized(false)
 		, m_globalStuckCursor(0)
+		, m_nextMapCacheSaveTime(35.0f)
+		, m_lastSavedGraphNodes(0)
+		, m_lastSavedStuckZones(0)
 	{
 		m_navFilter.setIncludeFlags(DT_POLYFLAGS_ALL ^ DT_POLYFLAGS_DISABLED);
 		m_navFilter.setExcludeFlags(0);
@@ -962,6 +1111,7 @@ namespace SkyhookBots
 		m_navFilter.setTraverseCost(2, kTraverseCostClimb);
 		m_navFilter.setTraverseCost(4, kTraverseCostDrop);
 		m_navFilter.setTraverseCost(5, kTraverseCostDropHigh);
+		m_navFilter.setTraverseCost(8, kTraverseCostClimbMed);
 	}
 
 	CBotNavigator::~CBotNavigator()
@@ -977,7 +1127,129 @@ namespace SkyhookBots
 		for (int i = 0; i < kMaxGlobalStuckZones; ++i)
 			m_globalStuckZones[i] = GlobalStuckZone_t{};
 		m_globalStuckCursor = 0;
+		m_nextMapCacheSaveTime = 35.0f;
+		m_lastSavedGraphNodes = 0;
+		m_lastSavedStuckZones = 0;
 		m_metrics.Reset(gpGlobals ? gpGlobals->curTime : 0.0f);
+	}
+
+	void CBotNavigator::LoadMapCache(const char* mapName)
+	{
+		if (!mapName || !mapName[0])
+			return;
+		char path[256];
+		V_snprintf(path, sizeof(path), "platform/cfg/navcache_%s.bin", mapName);
+		if (m_sharedGraph.LoadFromFile(path))
+		{
+			m_lastSavedGraphNodes = m_sharedGraph.GetNodeCount();
+			Msg(eDLL_T::SERVER, "[BotNav] Loaded persistent road graph '%s' (%d nodes, %d edges)\n",
+				path, m_sharedGraph.GetNodeCount(), m_sharedGraph.GetEdgeCount());
+		}
+
+		// Also load persistent bad-geo blacklist (rocks/crevices with repeated stuck hits)
+		char stuckPath[256];
+		V_snprintf(stuckPath, sizeof(stuckPath), "platform/cfg/navbad_%s.bin", mapName);
+		FILE* f = std::fopen(stuckPath, "rb");
+		if (f)
+		{
+			uint32_t magic = 0, cnt = 0;
+			if (std::fread(&magic, sizeof(magic), 1, f) == 1 && std::fread(&cnt, sizeof(cnt), 1, f) == 1 &&
+				magic == 0x4441424Eu && cnt <= static_cast<uint32_t>(kMaxGlobalStuckZones))
+			{
+				for (uint32_t i = 0; i < cnt; ++i)
+				{
+					float vals[4] = {};
+					if (std::fread(vals, sizeof(vals), 1, f) != 1)
+						break;
+					GlobalStuckZone_t& z = m_globalStuckZones[i];
+					z.active = true;
+					z.pos = Vector3D(vals[0], vals[1], vals[2]);
+					z.radius = Clamp(vals[3], 90.0f, 220.0f);
+					z.expireTime = 999999.0f;
+					z.hitCount = 3;
+					m_globalStuckCursor = static_cast<int>((i + 1) % kMaxGlobalStuckZones);
+				}
+				m_lastSavedStuckZones = static_cast<int>(cnt);
+			}
+			std::fclose(f);
+		}
+	}
+
+	void CBotNavigator::SaveMapCache(const char* mapName, float curTime)
+	{
+		if (!mapName || !mapName[0])
+			return;
+		if (m_sharedGraph.GetNodeCount() >= 20 && m_sharedGraph.GetNodeCount() >= m_lastSavedGraphNodes + 15)
+		{
+			char path[256];
+			V_snprintf(path, sizeof(path), "platform/cfg/navcache_%s.bin", mapName);
+			if (m_sharedGraph.SaveToFile(path))
+			{
+				m_lastSavedGraphNodes = m_sharedGraph.GetNodeCount();
+				Msg(eDLL_T::SERVER, "[BotNav] Saved persistent road graph '%s' (%d nodes, %d edges)\n",
+					path, m_sharedGraph.GetNodeCount(), m_sharedGraph.GetEdgeCount());
+			}
+		}
+
+		int persistCount = 0;
+		for (int i = 0; i < kMaxGlobalStuckZones; ++i)
+		{
+			if (m_globalStuckZones[i].active && m_globalStuckZones[i].hitCount >= 3 && curTime < m_globalStuckZones[i].expireTime)
+				++persistCount;
+		}
+		if (persistCount > 0 && persistCount != m_lastSavedStuckZones)
+		{
+			char stuckPath[256], tmpPath[288];
+			V_snprintf(stuckPath, sizeof(stuckPath), "platform/cfg/navbad_%s.bin", mapName);
+			const uint32_t magic = 0x4441424Eu; // "NBAD"
+			const uint32_t cnt = static_cast<uint32_t>(persistCount);
+
+			bool skipOverwrite = false;
+			if (FILE* existing = std::fopen(stuckPath, "rb"))
+			{
+				uint32_t eMagic = 0, eCnt = 0;
+				if (std::fread(&eMagic, sizeof(eMagic), 1, existing) == 1 &&
+					std::fread(&eCnt, sizeof(eCnt), 1, existing) == 1 &&
+					eMagic == magic && eCnt >= cnt)
+				{
+					skipOverwrite = true;
+				}
+				std::fclose(existing);
+			}
+
+			if (!skipOverwrite)
+			{
+				V_snprintf(tmpPath, sizeof(tmpPath), "%s.%lu.tmp", stuckPath, static_cast<unsigned long>(GetCurrentProcessId()));
+				FILE* f = std::fopen(tmpPath, "wb");
+				if (f)
+				{
+					std::fwrite(&magic, sizeof(magic), 1, f);
+					std::fwrite(&cnt, sizeof(cnt), 1, f);
+					for (int i = 0; i < kMaxGlobalStuckZones; ++i)
+					{
+						const GlobalStuckZone_t& z = m_globalStuckZones[i];
+						if (z.active && z.hitCount >= 3 && curTime < z.expireTime)
+						{
+							float vals[4] = { z.pos.x, z.pos.y, z.pos.z, z.radius };
+							std::fwrite(vals, sizeof(vals), 1, f);
+						}
+					}
+					std::fclose(f);
+					if (MoveFileExA(tmpPath, stuckPath, MOVEFILE_REPLACE_EXISTING))
+						m_lastSavedStuckZones = persistCount;
+					else
+						std::remove(tmpPath);
+				}
+			}
+		}
+	}
+
+	void CBotNavigator::MaybeAutoSaveMapCache(const char* mapName, float curTime)
+	{
+		if (curTime < m_nextMapCacheSaveTime)
+			return;
+		m_nextMapCacheSaveTime = curTime + 75.0f;
+		SaveMapCache(mapName, curTime);
 	}
 
 	bool CBotNavigator::EnsureNavMeshReady()
@@ -1192,7 +1464,8 @@ namespace SkyhookBots
 
 	bool CBotNavigator::FindPath(const Vector3D& start, const Vector3D& end,
 		Vector3D* outWaypoints, bool* outIsJump, int maxWaypoints, int& outCount,
-		bool* outPartial, const CPlayer* pBot, float curTime, const BotState_t* pState)
+		bool* outPartial, const CPlayer* pBot, float curTime, const BotState_t* pState,
+		const Vector3D* pThreatPos)
 	{
 		outCount = 0;
 		if (outPartial) *outPartial = false;
@@ -1201,8 +1474,8 @@ namespace SkyhookBots
 
 		++m_metrics.pathRequests;
 
-		// Feed live stuck-rock & failed-climb zones + directional climb limits into thread-local
-		// Detour cost context (zero ABI change to dtQueryFilter/CAI_Pathfinder!) via RAII scope guard.
+		// Feed live stuck-rock & failed-climb zones + directional climb limits + Daniel Brewer's
+		// Game AI Pro Ch. 25 tactical threat exposure zones into thread-local Detour cost context!
 		struct ScopedBotCostContext
 		{
 			dtBotCostContext& ctx;
@@ -1212,9 +1485,9 @@ namespace SkyhookBots
 		dtBotCostContext& costCtx = dtGetThreadBotCostContext();
 		costCtx.clear();
 		costCtx.active = true;
-		costCtx.maxClimbHeight = 96.0f;
+		costCtx.maxClimbHeight = 168.0f; // True Apex Legend 1-story container/wall/roof climb envelope!
 		costCtx.dropDownCost = kTraverseCostDrop;
-		costCtx.upwardClimbCost = 1400.0f;
+		costCtx.upwardClimbCost = 620.0f; // Realistic climb cost so Detour routes over climbable walls/crates
 		if (curTime > 0.0f)
 		{
 			if (pState)
@@ -1235,15 +1508,21 @@ namespace SkyhookBots
 					costCtx.addPenaltyZone(z.pos.x, z.pos.y, z.pos.z, z.radius + 45.0f, 12000.0f);
 			}
 		}
+		if (pThreatPos)
+		{
+			// Tactical threat zone: penalizes low-ground exposed polygons near the threat and gently
+			// favors elevated high-ground polygons (+48u) so bots naturally flank via cover & ridges!
+			costCtx.addThreatZone(pThreatPos->x, pThreatPos->y, pThreatPos->z, 1150.0f, 1650.0f, 0.22f);
+		}
 		ScopedBotCostContext costGuard(costCtx);
 
 		// Same-floor tight vertical search FIRST so bots inside multi-story buildings
 		// snap to their ACTUAL floor polygon rather than the roof or floor below!
 		static const rdVec3D kStartExtents[4] = {
-			rdVec3D(110.0f, 110.0f,  72.0f),
-			rdVec3D(240.0f, 240.0f, 160.0f),
-			rdVec3D(520.0f, 520.0f, 360.0f),
-			rdVec3D(800.0f, 800.0f, 800.0f),
+			rdVec3D(110.0f,  110.0f,   72.0f),
+			rdVec3D(260.0f,  260.0f,  180.0f),
+			rdVec3D(580.0f,  580.0f,  420.0f),
+			rdVec3D(1200.0f, 1200.0f, 1200.0f),
 		};
 		static const rdVec3D kEndExtents[4] = {
 			rdVec3D(140.0f,  140.0f,   96.0f),
@@ -1573,7 +1852,67 @@ namespace SkyhookBots
 			}
 		}
 
-		return FindPath(start, end, outWaypoints, outIsJump, maxWaypoints, outCount, outPartial, pBot, curTime, pState);
+		return FindPath(start, end, outWaypoints, outIsJump, maxWaypoints, outCount, outPartial, pBot, curTime, pState, pAvoidThreatPos);
+	}
+
+	bool CBotNavigator::FindCombatHighGroundLedge(const CPlayer* pBot, const Vector3D& threatPos,
+		Vector3D& outApproachPos, Vector3D& outLedgeTop, float& outWallYaw) const
+	{
+		if (!pBot || !g_pEngineTraceServer)
+			return false;
+
+		const Vector3D origin = pBot->GetAbsOrigin();
+		const Vector3D threatEye = threatPos + Vector3D(0.0f, 0.0f, 56.0f);
+		const float toThreatYaw = VectorToAngles(threatPos - origin).y;
+
+		// Scan 6 radial sectors around the bot for climbable shipping containers, crates, or 1-story roofs
+		// that elevate the bot by +42..+168u AND grant verified firing LOS onto the threat!
+		static const float kScanRelDegs[6] = { 0.0f, 55.0f, -55.0f, 115.0f, -115.0f, 180.0f };
+		float bestScore = -1e9f;
+		bool found = false;
+
+		for (int i = 0; i < 6; ++i)
+		{
+			const float scanYaw = NormalizeAngle(toThreatYaw + kScanRelDegs[i]);
+			const float rad = scanYaw * kDegToRad;
+			const Vector3D dir(cosf(rad), sinf(rad), 0.0f);
+
+			bool hitDoor = false;
+			Vector3D wallHit{};
+			Vector3D wallNormal{};
+			const float wallDist = TraceGeoForward(pBot, origin, scanYaw, 210.0f, 52.0f, nullptr, &wallHit, &hitDoor, &wallNormal);
+			if (hitDoor || wallDist < 22.0f || wallDist >= 200.0f)
+				continue;
+
+			// Approach spot 46u in front of the wall face
+			const Vector3D approachPos = wallHit - dir * 46.0f;
+			const Vector3D probeOrg(approachPos.x, approachPos.y, origin.z);
+			float ledgeH = 0.0f;
+			float wallYaw = scanYaw;
+			if (!ValidateClimbableLedge(pBot, probeOrg, scanYaw, ledgeH, &wallYaw))
+				continue;
+			if (ledgeH < 42.0f || ledgeH > 168.0f)
+				continue;
+
+			const float wRad = wallYaw * kDegToRad;
+			const Vector3D ledgeTop(wallHit.x + cosf(wRad) * 28.0f, wallHit.y + sinf(wRad) * 28.0f, origin.z + ledgeH);
+			// Verify the high ground actually gives clear LOS onto the enemy!
+			if (!CBotCombat::HasLineOfSight(ledgeTop + Vector3D(0.0f, 0.0f, 58.0f), threatEye))
+				continue;
+
+			const float elevOverThreat = ledgeTop.z - threatPos.z;
+			const float score = ledgeH * 1.25f + Clamp(elevOverThreat, -80.0f, 180.0f) * 0.75f - wallDist * 0.35f;
+			if (score > bestScore)
+			{
+				bestScore = score;
+				outApproachPos = Vector3D(approachPos.x, approachPos.y, origin.z);
+				outLedgeTop = ledgeTop;
+				outWallYaw = wallYaw;
+				found = true;
+			}
+		}
+
+		return found;
 	}
 
 	bool CBotNavigator::FindRandomReachablePoint(const Vector3D& origin, float minDist, float maxDist, Vector3D& outPoint)
@@ -1684,6 +2023,8 @@ namespace SkyhookBots
 			state.wpNoProgressSince = -1.0f;
 			state.hasLookaheadCarrot = false;
 			state.lookaheadObstacleAhead = false;
+			state.goalCommitUntil = curTime;
+			g_BotRLBridge.OnBotWaypointCompleted(pPlayer->GetEdict(), true, curTime);
 			return true;
 		}
 
@@ -1767,14 +2108,16 @@ namespace SkyhookBots
 		//    OR Shared Dynamic 3D Road Graph (Olympus & off-mesh fallback)
 		// ---------------------------------------------------------------------
 		const float goalMovedSqr = (effGoalPos - state.pathGoal).LengthSqr();
+		const float goalReplanThresh = (finalDist2D < 360.0f) ? 160.0f : 360.0f;
 		const bool needRepath = !state.inStuckEscape && (
 			forceCorridorRepath ||
 			(state.waypointCount <= 0) ||
 			(state.currentWaypoint >= state.waypointCount) ||
 			(curTime >= state.nextRepathTime) ||
-			(goalMovedSqr > (200.0f * 200.0f)));
+			(goalMovedSqr > (goalReplanThresh * goalReplanThresh)));
 
-		if (needRepath && (canRepathThisTick || state.waypointCount <= 0 || forceCorridorRepath))
+		const bool airborneFalling = (!onGround && fabsf(vel.z) > 140.0f);
+		if (!airborneFalling && needRepath && (canRepathThisTick || state.waypointCount <= 0 || forceCorridorRepath))
 		{
 			state.outsideCorridorSince = -1.0f;
 			state.lastPathFailed = false;
@@ -1877,8 +2220,10 @@ namespace SkyhookBots
 
 			state.lastWpDist2D = (state.waypoints[state.currentWaypoint] - origin).Length2D();
 			state.wpNoProgressSince = curTime;
-			const float repathBase = ((state.navMeshActive || state.usingGraphPath) && state.waypointCount > 2 && !state.lastPathFailed) ? 2.25f : 1.15f;
-			state.nextRepathTime = curTime + repathBase + state.rngSeed * 0.45f;
+			// Don't discard healthy Detour/Graph routes every 2s — let bots follow their planned
+			// waypoints cleanly for 5.5s unless blocked, off-corridor, or the goal moves significantly!
+			const float repathBase = ((state.navMeshActive || state.usingGraphPath) && state.waypointCount > 1 && !state.lastPathFailed && state.consecutiveStuckCount == 0) ? 5.5f : 1.5f;
+			state.nextRepathTime = curTime + repathBase + state.rngSeed * 0.65f;
 		}
 
 		// Advance waypoints cleanly as we reach them
@@ -1895,6 +2240,8 @@ namespace SkyhookBots
 				{
 					state.prevWaypointPos = state.waypoints[state.currentWaypoint];
 					++state.currentWaypoint;
+					if (state.waypointCount > 1)
+						g_BotRLBridge.OnBotWaypointCompleted(pPlayer->GetEdict(), false, curTime);
 					if (state.currentWaypoint < state.waypointCount)
 					{
 						state.lastWpDist2D = (state.waypoints[state.currentWaypoint] - origin).Length2D();
@@ -2085,12 +2432,16 @@ namespace SkyhookBots
 				}
 			};
 
-			// True 3D Climbability Check (ONLY when close to a wall/ledge that looks climbable!)
+			// True 3D Climbability Check (only when a real vertical wall/obstacle is within 124u,
+			// skipping walkable hills/slopes & mid-air falling!)
 			bool canClimbAhead = false;
 			float validatedLedgeH = 0.0f;
-			if (!facingDoor && !state.cachedCliffAhead && (waistDist < 68.0f || chestDist < 68.0f))
+			float validatedWallYaw = baseYaw;
+			const bool walkableUphillOnly = (chestDist >= 124.0f && waistDist < 124.0f && centerProbe.wallNormalWaist.z > 0.50f);
+			if (!facingDoor && !state.cachedCliffAhead && !airborneFalling && !walkableUphillOnly &&
+				(waistDist < 124.0f || chestDist < 124.0f))
 			{
-				if (ValidateClimbableLedge(pPlayer, probeOrigin, baseYaw, validatedLedgeH))
+				if (ValidateClimbableLedge(pPlayer, probeOrigin, baseYaw, validatedLedgeH, &validatedWallYaw))
 				{
 					canClimbAhead = true;
 					++m_metrics.climbsValidatedOk;
@@ -2101,13 +2452,11 @@ namespace SkyhookBots
 				}
 			}
 
-			// Early Unclimbable Jump-Link Rejection (260u approach window!):
-			// If Detour gave us an upward jump/climb waypoint onto a steep/tall rock face (> 42u up
-			// with blocked corridor or steep unwalkable rock slope) and ValidateClimbableLedge rejects it,
-			// immediately ban BOTH the rock top AND rock base in Detour A* so we route around the ridge
-			// instead of ping-ponging back and forth!
-			if (curWpIsJump && rawDelta.z > 42.0f && rawDelta.Length2D() < 260.0f && !canClimbAhead &&
-				(corridorClear < 145.0f || chestDist < 120.0f || steepRockSlopeAhead || rawDelta.z > 104.0f))
+			// Early Unclimbable Jump-Link Rejection:
+			// If Detour gave us an upward jump/climb waypoint onto a genuinely unclimbable cliff (> 170u
+			// or ValidateClimbableLedge rejected once within 155u), ban it in Detour A* so we route around!
+			if (curWpIsJump && rawDelta.z > 42.0f && rawDelta.Length2D() < 165.0f && !canClimbAhead &&
+				(rawDelta.z > 172.0f || (rawDelta.Length2D() < 135.0f && (corridorClear < 120.0f || chestDist < 110.0f || steepRockSlopeAhead))))
 			{
 				RecordGlobalStuckZone(moveTarget, curTime);
 				RecordGlobalStuckZone(corridorHitPos, curTime);
@@ -2255,15 +2604,25 @@ namespace SkyhookBots
 
 				fillAuxFeelers(110.0f, 110.0f, 2, false, 0.0f, false);
 			}
-			else if (canClimbAhead && (rawDelta.z > 12.0f || curWpIsJump || !state.navMeshActive || validatedLedgeH <= 64.0f))
+			else if (canClimbAhead &&
+				(rawDelta.z > 10.0f || curWpIsJump || !state.navMeshActive || validatedLedgeH <= 168.0f))
 			{
-				// VERIFIED 3D climbable ledge (flat top, <=102u, headroom clear!) -> smooth Apex mantle!
-				state.geoSteerOffsetDeg = 0.0f;
-				const float climbDur = (validatedLedgeH > 64.0f) ? 0.78f : 0.45f;
-				state.climbUntilTime = curTime + climbDur;
-				state.jumpUntilTime = curTime + climbDur;
-				state.slideUntilTime = 0.0f;
-				state.slideJumpAtTime = 0.0f;
+				// VERIFIED 3D climbable wall/container/roof (<= 168u, standable top, headroom clear!) -> smooth Apex climb!
+				state.geoSteerOffsetDeg = NormalizeAngle(validatedWallYaw - baseYaw);
+				state.climbWallYaw = validatedWallYaw;
+				state.hasClimbWallYaw = true;
+				state.climbTargetZ = probeOrigin.z + validatedLedgeH;
+				state.wallFollowActive = false;
+
+				const float minWallDist = (std::min)(waistDist, chestDist);
+				if (minWallDist < 92.0f)
+				{
+					const float climbDur = Clamp(0.55f + (validatedLedgeH / 110.0f) * 1.15f, 0.65f, 2.25f);
+					state.climbUntilTime = (std::max)(state.climbUntilTime, curTime + climbDur);
+					state.jumpUntilTime = (std::max)(state.jumpUntilTime, curTime + climbDur);
+					state.slideUntilTime = 0.0f;
+					state.slideJumpAtTime = 0.0f;
+				}
 
 				fillAuxFeelers(100.0f, 100.0f, 2, false, 0.0f, false);
 			}
@@ -2282,16 +2641,15 @@ namespace SkyhookBots
 			else
 			{
 				state.debugFeelerCount = kMaxDebugFeelers;
-				// Google-Maps 2-Step Predictive Lookahead Steering Fan:
-				// Sweeps 12 directions up to 280u with full player-width clearance AND checks
-				// 2nd-step continuation toward the route ahead so bots curve gracefully around rocks
-				// and boulders LONG BEFORE touching them!
+				// Andrew Fray Context Steering (Game AI Pro 2) + 2-Step Predictive Lookahead:
+				// Separates Interest Map from Danger Map, bleeds obstacle danger into adjacent angular
+				// slots for smooth shoulder clearance, blends temporally to kill corner twitching,
+				// and interpolates smoothly around the winning slot!
 				if (state.lookaheadObstacleAhead)
 					++m_metrics.lookaheadDetours;
 
-				float bestScore = -1e9f;
-				float bestOffsetDeg = 0.0f;
-				int bestRayIdx = 0;
+				float interestMap[kMaxDebugFeelers] = {};
+				float rawDanger[kMaxDebugFeelers]   = {};
 				float maxForwardClear = 0.0f;
 				constexpr float kProbeRange = 280.0f;
 
@@ -2304,7 +2662,6 @@ namespace SkyhookBots
 
 					bool rayHitDoor = false;
 					Vector3D hitPt{};
-					// Use full 3-beam player-width sweep on forward hemisphere (±65°), fast dual-height elsewhere
 					float clearDist = kProbeRange;
 					if (fabsf(relDeg) <= 66.0f)
 					{
@@ -2331,8 +2688,7 @@ namespace SkyhookBots
 						(safeFloorDrop && !wantDescend && raySlopeZ < -240.0f);
 					const bool steepRock = (groundOk && rayNormZ < 0.64f && raySlopeZ > 32.0f);
 
-					// 2-Step Lookahead Bonus: from the midpoint of a clear detour arc (±18..±65°),
-					// check if we can see back toward our planned route beyond the rock/obstacle!
+					// 2-Step Lookahead continuation bonus
 					float step2Bonus = 0.0f;
 					if (fabsf(relDeg) >= 15.0f && fabsf(relDeg) <= 70.0f && clearDist > 135.0f && !cliffDrop)
 					{
@@ -2342,20 +2698,43 @@ namespace SkyhookBots
 						step2Bonus = (step2Clear / 180.0f) * 0.65f;
 					}
 
-					const float goalInterest = cosf(relDeg * kDegToRad);
+					const float goalInterest = 0.5f + 0.5f * cosf(relDeg * kDegToRad);
 					const float clearNorm = Clamp(clearDist / kProbeRange, 0.0f, 1.0f);
 
 					float commitBonus = 0.0f;
 					if (curTime < state.geoSteerCommitUntil && state.geoSteerCommitDir != 0.0f)
 					{
 						if ((relDeg * state.geoSteerCommitDir) > 0.0f)
-							commitBonus = 0.40f;
+							commitBonus = 0.42f;
 						else if ((relDeg * state.geoSteerCommitDir) < -10.0f)
-							commitBonus = -0.32f;
+							commitBonus = -0.34f;
 					}
 
-					// Local + Global Stuck-Zone Repulsion ("Google Maps Live Traffic Avoidance")
-					float stuckPenalty = 0.0f;
+					float sepBonus = 0.0f;
+					if (sepLen > 0.01f)
+						sepBonus = (rayDir.x * teamSep.x + rayDir.y * teamSep.y) * 0.45f;
+
+					const float doorBonus = rayHitDoor ? (state.cachedIndoors ? 0.95f : (fabsf(relDeg) <= 45.0f ? 0.65f : 0.25f)) : 0.0f;
+
+					// Interest Map: where the bot WANTS to go
+					float intr = goalInterest * 1.35f + clearNorm * 1.45f + step2Bonus + commitBonus + sepBonus + doorBonus;
+					if (wantDescend && safeFloorDrop && fabsf(relDeg) <= 65.0f)
+						intr += 0.65f;
+					interestMap[i] = intr;
+
+					// Danger Map: obstacles, cliffs, steep rocks, and stuck-zones
+					float dng = 0.0f;
+					if (clearDist < 95.0f)
+						dng += (1.0f - clearDist / 95.0f) * 1.35f;
+					if (clearDist < 54.0f)
+						dng += 0.90f;
+					if (cliffDrop)
+						dng += 2.10f;
+					if (steepRock)
+						dng += 0.95f;
+					if (raySlopeZ > 54.0f)
+						dng += 0.45f;
+
 					for (int s = 0; s < kMaxStuckAvoidPoints; ++s)
 					{
 						if (curTime >= state.stuckAvoidExpires[s])
@@ -2366,7 +2745,7 @@ namespace SkyhookBots
 						{
 							const float align = (toAvoid.x * rayDir.x + toAvoid.y * rayDir.y) / aDist;
 							if (align > 0.28f)
-								stuckPenalty += align * (1.0f - aDist / 340.0f) * 1.65f;
+								dng += align * (1.0f - aDist / 340.0f) * 0.95f;
 						}
 					}
 					for (int gz = 0; gz < kMaxGlobalStuckZones; ++gz)
@@ -2380,39 +2759,66 @@ namespace SkyhookBots
 						{
 							const float align = (toZ.x * rayDir.x + toZ.y * rayDir.y) / zDist;
 							if (align > 0.35f)
-								stuckPenalty += align * (1.0f - zDist / (z.radius + 180.0f)) * 1.15f;
+								dng += align * (1.0f - zDist / (z.radius + 180.0f)) * 0.70f;
 						}
 					}
-
-					float sepBonus = 0.0f;
-					if (sepLen > 0.01f)
-						sepBonus = (rayDir.x * teamSep.x + rayDir.y * teamSep.y) * 0.45f;
-
-					const float doorBonus = rayHitDoor ? (state.cachedIndoors ? 0.95f : (fabsf(relDeg) <= 45.0f ? 0.65f : 0.25f)) : 0.0f;
-
-					float score = goalInterest * 1.20f + clearNorm * 1.55f + step2Bonus + commitBonus + sepBonus + doorBonus - stuckPenalty;
-					if (wantDescend && safeFloorDrop && fabsf(relDeg) <= 65.0f)
-						score += 0.55f; // Encourage stepping through open floor holes when goal is below!
-					if (clearDist < 64.0f)
-						score -= 2.4f;
-					if (cliffDrop)
-						score -= 3.8f;
-					if (steepRock)
-						score -= 1.65f;
-					if (raySlopeZ > 54.0f)
-						score -= 0.80f;
+					rawDanger[i] = Clamp(dng, 0.0f, 3.0f);
 
 					state.debugFeelers[i].start = probeOrigin + Vector3D(0.0f, 0.0f, 52.0f);
 					state.debugFeelers[i].end = hitPt;
 					state.debugFeelers[i].status = cliffDrop ? 3 : (rayHitDoor ? 2 : ((clearDist < 75.0f || steepRock) ? 1 : 0));
+				}
 
-					if (score > bestScore)
+				// Danger bleed into angularly adjacent slots (<= 36 deg) + temporal smoothing
+				float smoothDanger[kMaxDebugFeelers] = {};
+				for (int i = 0; i < kMaxDebugFeelers; ++i)
+				{
+					float bled = rawDanger[i];
+					for (int j = 0; j < kMaxDebugFeelers; ++j)
 					{
-						bestScore = score;
-						bestOffsetDeg = relDeg;
+						if (j == i) continue;
+						const float angDiff = fabsf(NormalizeAngle(kRayAngles[j] - kRayAngles[i]));
+						if (angDiff <= 36.0f && rawDanger[j] > 0.45f)
+							bled = (std::max)(bled, rawDanger[j] * 0.34f);
+					}
+					if (state.hasPrevSteerDanger)
+						smoothDanger[i] = state.prevSteerDanger[i] * 0.35f + bled * 0.65f;
+					else
+						smoothDanger[i] = bled;
+					state.prevSteerDanger[i] = smoothDanger[i];
+				}
+				state.hasPrevSteerDanger = true;
+
+				// Evaluate combined Context Steering score + continuous weighted sub-slot interpolation
+				float netScores[kMaxDebugFeelers] = {};
+				float bestScore = -1e9f;
+				int bestRayIdx = 0;
+				for (int i = 0; i < kMaxDebugFeelers; ++i)
+				{
+					netScores[i] = interestMap[i] - smoothDanger[i] * 1.85f;
+					if (netScores[i] > bestScore)
+					{
+						bestScore = netScores[i];
 						bestRayIdx = i;
 					}
 				}
+
+				float bestOffsetDeg = kRayAngles[bestRayIdx];
+				// Smoothly blend toward strong adjacent clear slots within 36 deg so cornering is fluid
+				float wSum = 1.0f;
+				float degAccum = bestOffsetDeg;
+				for (int j = 0; j < kMaxDebugFeelers; ++j)
+				{
+					if (j == bestRayIdx) continue;
+					const float angDiff = fabsf(NormalizeAngle(kRayAngles[j] - bestOffsetDeg));
+					if (angDiff <= 36.0f && smoothDanger[j] < 0.65f && netScores[j] > bestScore - 0.38f)
+					{
+						const float w = Clamp(0.35f * (1.0f - (bestScore - netScores[j]) / 0.38f), 0.0f, 0.35f);
+						degAccum += NormalizeAngle(kRayAngles[j] - bestOffsetDeg) * w;
+						wSum += w;
+					}
+				}
+				bestOffsetDeg = NormalizeAngle(bestOffsetDeg + (degAccum - bestOffsetDeg) / wSum);
 
 				// Proactive Google-Maps Reroute: if ALL forward rays (±65°) are dead-ended < 98u outdoors,
 				// trigger an immediate fresh Detour/Graph replan BEFORE colliding with the wall!
@@ -2468,16 +2874,20 @@ namespace SkyhookBots
 		// Execute validated Detour off-mesh jump / climb / drop-down traverse links smoothly
 		const Vector3D moveDelta = moveTarget - origin;
 		const float wpHoriz = sqrtf(moveDelta.x * moveDelta.x + moveDelta.y * moveDelta.y);
-		if (curWpIsJump && wpHoriz < 115.0f && onGround)
+		if (curWpIsJump && wpHoriz < 135.0f && onGround)
 		{
-			if (moveDelta.z > 36.0f && moveDelta.z <= 104.0f)
+			if (moveDelta.z > 32.0f && moveDelta.z <= 170.0f)
 			{
 				float lh = 0.0f;
-				const float jmpYaw = VectorToAngles(moveDelta).y;
-				if (ValidateClimbableLedge(pPlayer, origin, jmpYaw, lh))
+				float wYaw = VectorToAngles(moveDelta).y;
+				if (ValidateClimbableLedge(pPlayer, origin, wYaw, lh, &wYaw))
 				{
-					state.climbUntilTime = (std::max)(state.climbUntilTime, curTime + 0.72f);
-					state.jumpUntilTime = (std::max)(state.jumpUntilTime, curTime + 0.72f);
+					const float climbDur = Clamp(0.55f + (lh / 110.0f) * 1.15f, 0.65f, 2.25f);
+					state.climbWallYaw = wYaw;
+					state.hasClimbWallYaw = true;
+					state.climbTargetZ = origin.z + lh;
+					state.climbUntilTime = (std::max)(state.climbUntilTime, curTime + climbDur);
+					state.jumpUntilTime = (std::max)(state.jumpUntilTime, curTime + climbDur);
 				}
 			}
 			else if (moveDelta.z >= -40.0f && moveDelta.z <= 48.0f)
@@ -2485,6 +2895,19 @@ namespace SkyhookBots
 				// Horizontal gap jump (never jump on a drop-down link, or bots bonk ceiling lintels!)
 				state.jumpUntilTime = (std::max)(state.jumpUntilTime, curTime + 0.24f);
 			}
+		}
+
+		// Finish climb early the instant we land on top of the ledge so we don't keep jumping at the top
+		if (curTime < state.climbUntilTime && onGround && !pPlayer->IsWallClimbing() &&
+			state.hasClimbWallYaw && origin.z >= state.climbTargetZ - 8.0f)
+		{
+			state.climbUntilTime = 0.0f;
+			state.jumpUntilTime = 0.0f;
+			state.hasClimbWallYaw = false;
+		}
+		else if (curTime >= state.climbUntilTime && !pPlayer->IsWallClimbing())
+		{
+			state.hasClimbWallYaw = false;
 		}
 
 		const QAngle rawMoveAngles = VectorToAngles(moveDelta);
@@ -2518,12 +2941,14 @@ namespace SkyhookBots
 			state.smoothedSteerDir = targetDir;
 		}
 
-		const float lookPitch = (curTime < state.climbUntilTime)
-			? -18.0f
+		const bool isClimbing = (curTime < state.climbUntilTime) || pPlayer->IsWallClimbing();
+		const float lookPitch = isClimbing
+			? -16.0f
 			: Clamp(rawMoveAngles.x * 0.30f, -18.0f, 20.0f);
-		outMoveLookAngles = QAngle(lookPitch, steeredYaw, 0.0f);
+		const float climbLookYaw = (isClimbing && state.hasClimbWallYaw) ? state.climbWallYaw : steeredYaw;
+		outMoveLookAngles = QAngle(lookPitch, climbLookYaw, 0.0f);
 
-		const float desiredYawRad = steeredYaw * kDegToRad;
+		const float desiredYawRad = climbLookYaw * kDegToRad;
 		const float viewYawRad = state.viewAngles.y * kDegToRad;
 		const float relYaw = desiredYawRad - viewYawRad;
 
@@ -2545,7 +2970,6 @@ namespace SkyhookBots
 		// ---------------------------------------------------------------------
 		// 5. Authentic Apex Legends Movement Tech
 		// ---------------------------------------------------------------------
-		const bool isClimbing = (curTime < state.climbUntilTime) || pPlayer->IsWallClimbing();
 		const bool isSliding = (curTime < state.slideUntilTime);
 		const bool isHeadroomCrouch = (curTime < state.crouchForCeilingUntil);
 
@@ -2553,7 +2977,11 @@ namespace SkyhookBots
 		{
 			outForward = 1.0f;
 			outSide = 0.0f;
-			outButtons = (outButtons & ~BOT_IN_DUCK) | BOT_IN_FORWARD | BOT_IN_JUMP;
+			outButtons = (outButtons & ~BOT_IN_DUCK) | BOT_IN_FORWARD;
+			// Hold IN_JUMP continuously while airborne/climbing; if still grounded against the wall,
+			// release for 1 tick every 6 ticks so the engine gets a clean rising jump edge to start climbing!
+			if (!onGround || pPlayer->IsWallClimbing() || (state.commandNumber % 6) != 0)
+				outButtons |= BOT_IN_JUMP;
 		}
 		else if (isHeadroomCrouch)
 		{
@@ -2615,9 +3043,10 @@ namespace SkyhookBots
 		// ---------------------------------------------------------------------
 		const float progressDist = (origin - state.lastProgressPos).Length();
 		const float stuckThresholdSec = (state.doorDetectedTime >= 0.0f) ? 1.35f : 0.95f;
-		// Pause stuck tracking when the engine has locked/frozen player movement (Champion screen,
-		// Crypto drone, revive animation, finisher, traversal, or active combat fire)
-		const bool movementLocked = (pPlayer->GetMoveType() != MOVETYPE_WALK);
+		// Pause stuck tracking when the engine has locked/frozen player movement (TDM/BR intro cutscene
+		// FL_FROZEN|FL_ATCONTROLS = 0xC0, Champion screen, Crypto drone, revive animation, finisher, or firing)
+		const bool movementLocked = (pPlayer->GetMoveType() != MOVETYPE_WALK) ||
+			((pPlayer->GetFlags() & ((1 << 6) | (1 << 7))) != 0);
 		const bool busyWithAction = movementLocked || isClimbing || ((outButtons & BOT_IN_ATTACK) != 0);
 
 		if (progressDist > 42.0f || busyWithAction)

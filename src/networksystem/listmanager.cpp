@@ -14,6 +14,7 @@
 #include "engine/cmd.h"
 #include "engine/net.h"
 #include "engine/host_state.h"
+#include "engine/cmodel_bsp.h"
 #include "engine/server/server.h"
 #include "rtech/playlists/playlists.h"
 #include "listmanager.h"
@@ -261,6 +262,18 @@ bool ServerList_SetSteamSessionTicketCVars(uint64_t targetSteamId)
 //-----------------------------------------------------------------------------
 static void ConnectToResolvedSteamListing(const CServerListManager* self, const NetGameServer_t& server)
 {
+    if (!server.map.empty()
+        && V_stricmp(server.map.c_str(), "mp_lobby") != 0
+        && !Mod_IsMapInstalled(server.map.c_str()))
+    {
+        Warning(eDLL_T::CLIENT, "ConnectToServer: Blocked joining '%s' because map '%s' is not installed.\n",
+            server.name.c_str(), server.map.c_str());
+        ImGui::InsertNotification({ ImGuiToastType::Error, 6000,
+            "Cannot join '%s' — missing map '%s'.\nEnable it in Skyhook Launcher -> Settings -> Game Files -> Optional Maps.",
+            server.name.c_str(), server.map.c_str() });
+        return;
+    }
+
     uint64_t targetSteamId = 0;
     if (!server.steamId.empty())
     {
@@ -356,8 +369,6 @@ void CServerListManager::ConnectToSteamServer(const SteamPlatform::ServerListing
 
 void CServerListManager::ConnectToServerById(string svId) const
 {
-    ImGui::InsertNotification({ ImGuiToastType::Info, 3000, "Connecting..." });
-
     NetGameServer_t found;
     bool hasFound = false;
     {
@@ -379,6 +390,18 @@ void CServerListManager::ConnectToServerById(string svId) const
         ImGui::InsertNotification({ ImGuiToastType::Error, 5000, "Server not found; refresh the server list." });
         return;
     }
+
+    if (!found.map.empty()
+        && V_stricmp(found.map.c_str(), "mp_lobby") != 0
+        && !Mod_IsMapInstalled(found.map.c_str()))
+    {
+        ImGui::InsertNotification({ ImGuiToastType::Error, 6000,
+            "Cannot join '%s' — missing map '%s'.\nEnable it in Skyhook Launcher -> Settings -> Game Files -> Optional Maps.",
+            found.name.c_str(), found.map.c_str() });
+        return;
+    }
+
+    ImGui::InsertNotification({ ImGuiToastType::Info, 3000, "Connecting..." });
 
     if (!ThreadInMainThread())
     {

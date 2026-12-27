@@ -12,6 +12,7 @@
 #include "tier1/keyvalues.h"
 #include "tier2/fileutils.h"
 #include "engine/sys_dll2.h"
+#include "engine/host.h"
 #include "engine/host_cmd.h"
 #include "engine/host_state.h"
 #include "engine/cmodel_bsp.h"
@@ -35,6 +36,10 @@
 
 CUtlVector<CUtlString> g_InstalledMaps;
 static CustomPakData_s s_customPakData;
+#ifndef DEDICATED
+static ConVar cl_pending_missing_map("cl_pending_missing_map", "", FCVAR_RELEASE | FCVAR_HIDDEN | FCVAR_CLIENTDLL,
+    "Internal: missing map name that caused a graceful return to lobby.");
+#endif // !DEDICATED
 
 //-----------------------------------------------------------------------------
 // Purpose: load a custom pak and add it to the list
@@ -188,6 +193,72 @@ static bool Mod_PlaylistHasChanged(const char* const playlistName)
 }
 
 //-----------------------------------------------------------------------------
+// Purpose: checks if a map exists in the installed maps list
+//-----------------------------------------------------------------------------
+bool Mod_IsMapInstalled(const char* const pszMapName)
+{
+    if (!pszMapName || !pszMapName[0])
+        return false;
+
+    {
+        AUTO_LOCK(g_InstalledMapsMutex);
+        if (!g_InstalledMaps.IsEmpty())
+        {
+            FOR_EACH_VEC(g_InstalledMaps, i)
+            {
+                if (g_InstalledMaps[i].IsEqual_CaseInsensitive(pszMapName))
+                    return true;
+            }
+            return false;
+        }
+    }
+
+    // Lazily populate if queried before Playlists_SDKInit ran
+    Mod_GetAllInstalledMaps();
+
+    AUTO_LOCK(g_InstalledMapsMutex);
+    FOR_EACH_VEC(g_InstalledMaps, i)
+    {
+        if (g_InstalledMaps[i].IsEqual_CaseInsensitive(pszMapName))
+            return true;
+    }
+
+    return false;
+}
+
+static bool Mod_HasRequiredMapFiles(const std::string& mapName)
+{
+    // Verify the paired data archive and (for mp_rr_* optional map depots) the map RPak
+    // actually exist on disk so uninstalled or partial map depots never appear in lists.
+    char vpkDataPath[MAX_OSPATH];
+    char pakPath[MAX_OSPATH];
+#ifdef DEDICATED
+    V_snprintf(vpkDataPath, sizeof(vpkDataPath), "vpk/server_%s.bsp.pak000_000.vpk", mapName.c_str());
+    if (!FileSystem()->FileExists(vpkDataPath, "GAME"))
+        return false;
+
+    if (V_strnicmp(mapName.c_str(), "mp_rr_", 6) == 0)
+    {
+        V_snprintf(pakPath, sizeof(pakPath), "paks/Win64_server/%s.rpak", mapName.c_str());
+        if (!FileSystem()->FileExists(pakPath, "GAME"))
+            return false;
+    }
+#else
+    V_snprintf(vpkDataPath, sizeof(vpkDataPath), "vpk/client_%s.bsp.pak000_000.vpk", mapName.c_str());
+    if (!FileSystem()->FileExists(vpkDataPath, "GAME"))
+        return false;
+
+    if (V_strnicmp(mapName.c_str(), "mp_rr_", 6) == 0)
+    {
+        V_snprintf(pakPath, sizeof(pakPath), "paks/Win64/%s.rpak", mapName.c_str());
+        if (!FileSystem()->FileExists(pakPath, "GAME"))
+            return false;
+    }
+#endif
+    return true;
+}
+
+//-----------------------------------------------------------------------------
 // Purpose: gets all installed maps
 //-----------------------------------------------------------------------------
 void Mod_GetAllInstalledMaps()
@@ -259,6 +330,17 @@ void Mod_GetAllInstalledMaps()
         if (!result || regexMatches.empty())
             continue;
 
+        // Match only the VPK target valid for this runtime:
+        // clients/listen hosts use *client_* VPKs; dedicated servers use *server_* VPKs.
+        const std::string targetPrefix = regexMatches[1].str();
+#ifdef DEDICATED
+        if (targetPrefix.size() < 6 || V_stricmp(targetPrefix.c_str() + targetPrefix.size() - 6, "server") != 0)
+            continue;
+#else
+        if (targetPrefix.size() < 6 || V_stricmp(targetPrefix.c_str() + targetPrefix.size() - 6, "client") != 0)
+            continue;
+#endif
+
         const boost::csub_match& match = regexMatches[2];
         const std::string mapName = match.str();
 
@@ -274,13 +356,16 @@ void Mod_GetAllInstalledMaps()
         }
         else
         {
+            if (!Mod_HasRequiredMapFiles(mapName))
+                continue;
+
             bool found = false;
 
             FOR_EACH_VEC(g_InstalledMaps, j)
             {
                 const CUtlString& installedMap = g_InstalledMaps[j];
 
-                if (installedMap.IsEqual_CaseSensitive(mapName.c_str()))
+                if (installedMap.IsEqual_CaseInsensitive(mapName.c_str()))
                 {
                     found = true;
                     break;
@@ -296,6 +381,13 @@ void Mod_GetAllInstalledMaps()
             }
         }
     }
+
+    // Keep map lists deterministically sorted alphabetically
+    std::sort(g_InstalledMaps.begin(), g_InstalledMaps.end(),
+        [](const CUtlString& a, const CUtlString& b)
+        {
+            return V_stricmp(a.String(), b.String()) < 0;
+        });
 }
 
 //-----------------------------------------------------------------------------
@@ -1158,6 +1250,31 @@ static void Mod_RunPakJobFrame()
 //-----------------------------------------------------------------------------
 void Mod_PrecacheLevelAssets(const char* const fullLevelFileName, const char* const levelName, const bool allowVpkLoadFail)
 {
+#ifndef DEDICATED
+    if (levelName && levelName[0]
+        && V_stricmp(levelName, "mp_lobby") != 0
+        && V_stricmp(levelName, "mp_common") != 0
+        && V_stricmp(levelName, "frontend") != 0
+        && !Mod_IsMapInstalled(levelName))
+    {
+        if (allowVpkLoadFail)
+        {
+            DevWarning(eDLL_T::CLIENT, "%s: Skipping precache for uninstalled map '%s'\n", __FUNCTION__, levelName);
+            return;
+        }
+
+        // Server switched to (or client tried to load) an optional map not installed locally.
+        // Suppress host migration and abort cleanly back to lobby with an in-game dialog popup.
+        Warning(eDLL_T::CLIENT, "%s: Map '%s' is not installed; returning cleanly to lobby.\n", __FUNCTION__, levelName);
+        g_HostMigration.OnUserRequestedDisconnect();
+        cl_pending_missing_map.SetValue(levelName);
+        Host_Error(
+            "Missing Map: %s\n\nThis map is not installed on your system.\nEnable '%s' in the Skyhook Launcher (Settings -> Game Files -> Optional Maps) and update to play it.\n",
+            levelName, levelName);
+        return;
+    }
+#endif // !DEDICATED
+
     if (levelName)
         Mod_HandleLevelChanged(levelName);
 

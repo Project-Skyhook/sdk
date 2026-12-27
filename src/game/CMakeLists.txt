@@ -41,6 +41,7 @@ add_sources( SOURCE_GROUP "Physics"
 )
 
 add_sources( SOURCE_GROUP "Player"
+    "shared/player_hull.h"
     "shared/player_viewoffset.h"
     "shared/player_melee.h"
 )
@@ -283,6 +284,8 @@ add_sources( SOURCE_GROUP "Player"
 )
 
 add_sources( SOURCE_GROUP "Weapon"
+    "client/chain_heal.cpp"
+    "client/chain_heal.h"
     "client/r1/c_weapon_x.cpp"
     "client/r1/c_weapon_x.h"
 )

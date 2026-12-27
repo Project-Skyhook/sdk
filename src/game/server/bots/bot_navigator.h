@@ -108,6 +108,10 @@ namespace SkyhookBots
 		bool FindNextMacroPortal(const Vector3D& start, const Vector3D& end, float curTime,
 			float minPortalDist, float maxPortalDist, Vector3D& outPortal) const;
 
+		// Persist verified road graph across matches (gives Olympus & sparse 64k regions instant memory!)
+		bool SaveToFile(const char* path) const;
+		bool LoadFromFile(const char* path);
+
 	private:
 		int  FindNearestNode(const Vector3D& pos, float maxDist2D, float maxDistZ) const;
 		void AddBidirectionalEdge(int a, int b, float dist);
@@ -126,16 +130,26 @@ namespace SkyhookBots
 		void Reset();
 		bool EnsureNavMeshReady();
 
+		// Persistent per-map road graph + permanent bad-geo stuck blacklist (platform/cfg/navcache_<map>.bin)
+		void LoadMapCache(const char* mapName);
+		void SaveMapCache(const char* mapName, float curTime);
+		void MaybeAutoSaveMapCache(const char* mapName, float curTime);
+
 		bool FindPath(const Vector3D& start, const Vector3D& end,
 			Vector3D* outWaypoints, bool* outIsJump, int maxWaypoints, int& outCount,
 			bool* outPartial = nullptr, const CPlayer* pBot = nullptr, float curTime = 0.0f,
-			const BotState_t* pState = nullptr);
+			const BotState_t* pState = nullptr, const Vector3D* pThreatPos = nullptr);
 
 		bool FindSafePath(const Vector3D& start, const Vector3D& end,
 			const Vector3D* pAvoidThreatPos,
 			Vector3D* outWaypoints, bool* outIsJump, int maxWaypoints, int& outCount,
 			bool* outPartial = nullptr, const CPlayer* pBot = nullptr, float curTime = 0.0f,
 			const BotState_t* pState = nullptr);
+
+		// EQS Tactical High-Ground Climb Finder: scans nearby climbable containers/ledges/roofs (+42..+168u)
+		// that grant verified LOS onto threatPos so bots actively take high ground during fights!
+		bool FindCombatHighGroundLedge(const CPlayer* pBot, const Vector3D& threatPos,
+			Vector3D& outApproachPos, Vector3D& outLedgeTop, float& outWallYaw) const;
 
 		bool FindRandomReachablePoint(const Vector3D& origin, float minDist, float maxDist, Vector3D& outPoint);
 		bool SnapToNearestNavPoint(const Vector3D& origin, Vector3D& outPoint);
@@ -157,6 +171,10 @@ namespace SkyhookBots
 		const CSharedNavGraph& GetSharedGraph() const { return m_sharedGraph; }
 		const GlobalStuckZone_t* GetGlobalStuckZones() const { return m_globalStuckZones; }
 
+		// Persist verified road graph across matches (gives Olympus & sparse 64k regions instant memory!)
+		bool SaveToFile(const char* path) const;
+		bool LoadFromFile(const char* path);
+
 	private:
 		void RecordGlobalStuckZone(const Vector3D& pos, float curTime);
 		bool SegmentHitsGlobalStuckZone(const Vector3D& a, const Vector3D& b, float curTime, Vector3D& outZonePos) const;
@@ -172,6 +190,9 @@ namespace SkyhookBots
 		GlobalStuckZone_t m_globalStuckZones[kMaxGlobalStuckZones];
 		int               m_globalStuckCursor;
 		NavMetrics_t      m_metrics;
+		float             m_nextMapCacheSaveTime;
+		int               m_lastSavedGraphNodes;
+		int               m_lastSavedStuckZones;
 	};
 }
 

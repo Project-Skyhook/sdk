@@ -181,7 +181,7 @@ typedef union tagSQObjectValue
 	struct SQClass* pClass;
 	struct SQInstance* pInstance;
 	struct SQWeakRef* pWeakRef;
-	unsigned int raw;
+	SQHash raw; // Clear the full payload for VM equality and table keys
 } SQObjectValue;
 
 typedef struct tagSQObject

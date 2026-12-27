@@ -34,12 +34,25 @@
 /// @ingroup detour
 struct dtBotCostContext
 {
-	static const int DT_MAX_PENALTY_ZONES = 16;
+	static const int DT_MAX_PENALTY_ZONES = 32;
+	static const int DT_MAX_THREAT_ZONES  = 8;
+
 	struct PenaltyZone
 	{
 		float x, y, z;
 		float radiusSq;
 		float penalty;
+	};
+
+	// Daniel Brewer (Game AI Pro Ch. 25) tactical NavMesh threat/exposure zone:
+	// biases A* away from open kill-zones and subtly rewards elevated cover ridges.
+	struct ThreatZone
+	{
+		float x, y, z;
+		float radiusSq;
+		float invRadius;
+		float penalty;
+		float highGroundDiscount; // [0..0.30] gentle cost reduction for elevated (>48u) flank polygons
 	};
 
 	bool active = false;
@@ -48,11 +61,14 @@ struct dtBotCostContext
 	float upwardClimbCost = 0.0f;
 	PenaltyZone penaltyZones[DT_MAX_PENALTY_ZONES] = {};
 	int penaltyZoneCount = 0;
+	ThreatZone threatZones[DT_MAX_THREAT_ZONES] = {};
+	int threatZoneCount = 0;
 
 	inline void clear()
 	{
 		active = false;
 		penaltyZoneCount = 0;
+		threatZoneCount = 0;
 	}
 
 	inline void addPenaltyZone(float x, float y, float z, float radius, float penalty)
@@ -65,6 +81,20 @@ struct dtBotCostContext
 		slot.z = z;
 		slot.radiusSq = radius * radius;
 		slot.penalty = penalty;
+	}
+
+	inline void addThreatZone(float x, float y, float z, float radius, float penalty, float highGroundDiscount = 0.18f)
+	{
+		if (threatZoneCount >= DT_MAX_THREAT_ZONES || radius <= 1.0f || penalty <= 0.0f)
+			return;
+		ThreatZone& slot = threatZones[threatZoneCount++];
+		slot.x = x;
+		slot.y = y;
+		slot.z = z;
+		slot.radiusSq = radius * radius;
+		slot.invRadius = 1.0f / radius;
+		slot.penalty = penalty;
+		slot.highGroundDiscount = (highGroundDiscount > 0.30f) ? 0.30f : ((highGroundDiscount < 0.0f) ? 0.0f : highGroundDiscount);
 	}
 };
 

@@ -135,24 +135,152 @@ bool Playlists_GetQuickMatchRules(const char* pszPlaylist, int& outMinPlayers, i
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Initializes the playlist globals
+// Purpose: prunes uninstalled maps from a maps KeyValues block
+//-----------------------------------------------------------------------------
+static void Playlists_PruneMapsBlock(KeyValues* pMaps, bool& outHadAnyMaps, int& outRemainingMaps, int& outPrunedCount)
+{
+	if (!pMaps)
+		return;
+
+	std::vector<KeyValues*> toRemove;
+	for (KeyValues* pMapKey = pMaps->GetFirstValue(); pMapKey != nullptr; pMapKey = pMapKey->GetNextValue())
+	{
+		const char* mapName = pMapKey->GetName();
+		if (!mapName || !mapName[0] || pMapKey->GetInt(nullptr, 1) <= 0)
+			continue;
+
+		outHadAnyMaps = true;
+
+		if (Mod_IsMapInstalled(mapName))
+		{
+			++outRemainingMaps;
+		}
+		else
+		{
+			toRemove.push_back(pMapKey);
+		}
+	}
+
+	for (KeyValues* pDead : toRemove)
+	{
+		pMaps->RemoveSubKey(pDead);
+		pDead->DeleteThis();
+		++outPrunedCount;
+	}
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: Initializes the playlist globals and prunes uninstalled optional maps
 //-----------------------------------------------------------------------------
 void Playlists_SDKInit(void)
 {
-	if (*g_pPlaylistKeyValues)
-	{
-		KeyValues* pPlaylists = (*g_pPlaylistKeyValues)->FindKey("Playlists");
-		if (pPlaylists)
-		{
-			g_vecAllPlaylists.Purge();
+	// Scan installed maps FIRST so playlists can validate every map against disk.
+	Mod_GetAllInstalledMaps();
 
-			for (KeyValues* pSubKey = pPlaylists->GetFirstTrueSubKey(); pSubKey != nullptr; pSubKey = pSubKey->GetNextTrueSubKey())
+	if (!g_pPlaylistKeyValues || !*g_pPlaylistKeyValues)
+		return;
+
+	const bool hasInstalledMaps = !g_InstalledMaps.IsEmpty();
+	int totalPrunedMaps = 0;
+
+	// Also prune uninstalled maps from base Gamemodes/*/maps blocks if present.
+	if (hasInstalledMaps)
+	{
+		if (KeyValues* pGamemodes = (*g_pPlaylistKeyValues)->FindKey("Gamemodes"))
+		{
+			for (KeyValues* pGm = pGamemodes->GetFirstTrueSubKey(); pGm != nullptr; pGm = pGm->GetNextTrueSubKey())
 			{
-				g_vecAllPlaylists.AddToTail(pSubKey->GetName()); // Get all playlists.
+				bool hadMaps = false;
+				int remaining = 0;
+				Playlists_PruneMapsBlock(pGm->FindKey("maps"), hadMaps, remaining, totalPrunedMaps);
 			}
 		}
 	}
-	Mod_GetAllInstalledMaps(); // Parse all installed maps.
+
+	KeyValues* pPlaylists = (*g_pPlaylistKeyValues)->FindKey("Playlists");
+	if (!pPlaylists)
+		return;
+
+	// Pass 1: prune missing maps from every playlist's gamemodes/*/maps blocks and track
+	// which playlists declared maps vs. how many installed maps remain.
+	std::unordered_map<std::string, std::pair<bool, int>> playlistMapStats;
+	for (KeyValues* pSubKey = pPlaylists->GetFirstTrueSubKey(); pSubKey != nullptr; pSubKey = pSubKey->GetNextTrueSubKey())
+	{
+		bool hadMaps = false;
+		int remaining = 0;
+
+		if (KeyValues* pGamemodes = pSubKey->FindKey("gamemodes"))
+		{
+			for (KeyValues* pGm = pGamemodes->GetFirstTrueSubKey(); pGm != nullptr; pGm = pGm->GetNextTrueSubKey())
+			{
+				if (hasInstalledMaps)
+				{
+					Playlists_PruneMapsBlock(pGm->FindKey("maps"), hadMaps, remaining, totalPrunedMaps);
+				}
+				else if (KeyValues* pMaps = pGm->FindKey("maps"))
+				{
+					for (KeyValues* pMapKey = pMaps->GetFirstValue(); pMapKey != nullptr; pMapKey = pMapKey->GetNextValue())
+					{
+						if (pMapKey->GetName() && pMapKey->GetName()[0] && pMapKey->GetInt(nullptr, 1) > 0)
+						{
+							hadMaps = true;
+							++remaining;
+						}
+					}
+				}
+			}
+		}
+
+		playlistMapStats.emplace(pSubKey->GetName(), std::make_pair(hadMaps, remaining));
+	}
+
+	// Pass 2: populate g_vecAllPlaylists only with playlists that have >= 1 installed map
+	// (or don't restrict maps at all, e.g. lobby/baseline templates), and hide unplayable
+	// playlists from in-game UI selection.
+	g_vecAllPlaylists.Purge();
+	int hiddenPlaylists = 0;
+
+	for (KeyValues* pSubKey = pPlaylists->GetFirstTrueSubKey(); pSubKey != nullptr; pSubKey = pSubKey->GetNextTrueSubKey())
+	{
+		bool hadMapsInChain = false;
+		int remainingInChain = 0;
+
+		KeyValues* pCur = pSubKey;
+		for (int depth = 0; pCur != nullptr && depth < 4; ++depth)
+		{
+			auto it = playlistMapStats.find(pCur->GetName());
+			if (it != playlistMapStats.end())
+			{
+				if (it->second.first)
+					hadMapsInChain = true;
+				remainingInChain += it->second.second;
+			}
+
+			const char* inheritName = pCur->GetString("inherit", "");
+			if (!inheritName || !inheritName[0] || V_stricmp(inheritName, pCur->GetName()) == 0)
+				break;
+			pCur = pPlaylists->FindKey(inheritName);
+		}
+
+		if (hasInstalledMaps && hadMapsInChain && remainingInChain == 0)
+		{
+			if (KeyValues* pVars = pSubKey->FindKey("vars"))
+			{
+				if (pVars->GetInt("visible", 0) != 0)
+					pVars->SetInt("visible", 0);
+			}
+			++hiddenPlaylists;
+			continue;
+		}
+
+		g_vecAllPlaylists.AddToTail(pSubKey->GetName());
+	}
+
+	if (totalPrunedMaps > 0 || hiddenPlaylists > 0)
+	{
+		Msg(eDLL_T::RTECH, "%s: pruned %d uninstalled map ref(s) and hid %d playlist(s) with no installed maps (%d installed maps)\n",
+			__FUNCTION__, totalPrunedMaps, hiddenPlaylists, g_InstalledMaps.Count());
+	}
 }
 
 //-----------------------------------------------------------------------------

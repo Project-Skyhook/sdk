@@ -28,6 +28,17 @@ extern ConVar bot_debug_draw_brain;
 
 namespace SkyhookBots
 {
+	// Virtual Squad Leader Blackboard (Killzone / Halo GDC architecture):
+	// Coordinates focus-fire, cracked-shield 3-man swings, and crossfire roles per squad!
+	struct BotSquadBrain_t
+	{
+		int      focusTargetEdict   = -1;
+		int      crackedTargetEdict = -1;
+		float    crackedExpireTime  = 0.0f;
+		Vector3D focusPos           = Vector3D(0.0f, 0.0f, 0.0f);
+		float    lastUpdateTime     = -10.0f;
+	};
+
 	class CBotManager
 	{
 	public:
@@ -46,9 +57,10 @@ namespace SkyhookBots
 		bool KickOneBotForHuman();
 		void TriggerImmediateAutofill() { m_nextAutofillTime = 0.0f; }
 
-		// Navigation KPI telemetry
+		// Navigation KPI telemetry & persistent map road-graph cache
 		void PrintNavMetrics() const;
 		void ResetNavMetrics();
+		void SaveNavCache();
 
 		// Squirrel bridge API
 		int  GetBotGoal(const CPlayer* pPlayer) const;
@@ -89,6 +101,7 @@ namespace SkyhookBots
 	private:
 		CBotNavigator    m_navigator;
 		BotState_t       m_states[kMaxBotSlots];
+		BotSquadBrain_t  m_squadBrains[64];
 		BotRingState_t   m_ring;
 		BotArenaBounds_t m_arena;
 		BotHazardZone_t  m_hazardZones[kMaxHazardZones];
@@ -100,6 +113,7 @@ namespace SkyhookBots
 		int   m_nameCursor;
 		float m_nextAutofillTime;
 		float m_levelStartTime;
+		char  m_activeMapName[64];
 	};
 }
 

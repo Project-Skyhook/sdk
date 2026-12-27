@@ -18,6 +18,87 @@
 // NOTE[ AMOS ]: default tick interval (0.05) * default cvar value (10) = total time buffer of 0.5, which is the default of cvar 'sv_maxunlag'.
 static ConVar sv_maxUserCmdProcessTicks("sv_maxUserCmdProcessTicks", "10", FCVAR_NONE, "Maximum number of client-issued UserCmd ticks that can be replayed in packet loss conditions, 0 to allow no restrictions.");
 
+static PlayerHullLayout s_hullLayout;
+
+void VPlayer::GetVar(void) const
+{
+	if (CGameMovement__SetDuckedEyeOffset)
+		s_hullLayout.Resolve(CMemory(CPlayer__RefreshClassSettings), CMemory(CGameMovement__SetDuckedEyeOffset).Offset(17));
+}
+
+void CPlayer::SetDuckedEyeOffset(PlayerMovementContext<CPlayer>* movement, float fraction)
+{
+	static_assert(offsetof(CPlayer, m_pClassSettings) == 0x5F08);
+	CGameMovement__SetDuckedEyeOffset(movement, fraction);
+	CPlayer* const player = movement->player;
+	s_hullLayout.AdjustEyeHeight(player->m_pClassSettings, player->m_StandHullMax, fraction, player->m_vecViewOffset.z);
+}
+
+// Applying a class mod (jump pad double jump) rebuilds the model and collision bounds
+// Reapply only an explicit server override after the rebuild
+static void Player_RefreshClassSettings(CPlayer* player)
+{
+	CPlayer__RefreshClassSettings(player);
+	const int edict = player->GetEdict();
+	if (edict < 1 || edict > MAX_PLAYERS)
+		return;
+
+	const float scale = g_pServer->GetClientExtended(edict - 1)->GetPlayerHullScale();
+	if (scale != 1.0f)
+		player->SetHullScale(scale);
+}
+
+float CPlayer::GetHullScale() const
+{
+	return s_hullLayout.Scale(m_pClassSettings, m_StandHullMax);
+}
+
+bool CPlayer::SetHullScale(float scale)
+{
+	const int edict = GetEdict();
+	if (edict < 1 || edict > MAX_PLAYERS || !CCollisionProperty__SetCollisionBounds ||
+		!IsFinite(scale) || scale < 0.1f || scale > 4.0f || !s_hullLayout.Ready(m_pClassSettings))
+		return false;
+
+	const PlayerHullLayout& pose = s_hullLayout;
+	const Vector3D standMin = pose.Read(m_pClassSettings, pose.stand, pose.mins) * scale;
+	const Vector3D standMax = pose.Read(m_pClassSettings, pose.stand, pose.maxs) * scale;
+	const Vector3D duckMin = pose.Read(m_pClassSettings, pose.duck, pose.mins) * scale;
+	const Vector3D duckMax = pose.Read(m_pClassSettings, pose.duck, pose.maxs) * scale;
+	if (standMax.x <= 0 || standMax.z <= standMin.z || duckMax.z <= duckMin.z)
+		return false;
+
+	g_pServer->GetClientExtended(edict - 1)->SetPlayerHullScale(scale);
+	const float previous = GetHullScale();
+	if (previous == scale && m_flModelScale == scale)
+		return true;
+
+	// Keep the active stance (including a transition) and scale both cached
+	// poses from class defaults so repeated calls never compound
+	const float ratio = scale / previous;
+	CCollisionProperty* const prop = CollisionProp();
+	const bool standing = prop->OBBMins() == m_StandHullMin && prop->OBBMaxs() == m_StandHullMax;
+	const bool crouching = prop->OBBMins() == m_DuckHullMin && prop->OBBMaxs() == m_DuckHullMax;
+	const Vector3D mins = standing ? standMin : crouching ? duckMin : prop->OBBMins() * ratio;
+	const Vector3D maxs = standing ? standMax : crouching ? duckMax : prop->OBBMaxs() * ratio;
+	m_StandHullMin = standMin;
+	m_StandHullMax = standMax;
+	m_DuckHullMin = duckMin;
+	m_DuckHullMax = duckMax;
+	m_currentFramePlayer.m_flHullHeight = maxs.z - mins.z;
+	m_vecViewOffset.z *= ratio;
+	m_flModelScale = scale;
+
+	// Invalidate the current ticks bone transforms for subsequent shot traces
+	constexpr int EFL_DIRTY_BONE_CACHE = 1 << 28;
+	m_iEFlags |= EFL_DIRTY_BONE_CACHE;
+
+	// Use the engine SetSize path to update spatial queries immediately
+	CCollisionProperty__SetCollisionBounds(prop, mins, maxs);
+	_InterlockedOr16((SHORT*)gpGlobals->m_pEdicts + edict + 32, 0x200u);
+	return true;
+}
+
 //------------------------------------------------------------------------------
 // Purpose: executes a null command for this player
 //------------------------------------------------------------------------------
@@ -420,6 +501,10 @@ static ConCommand kick_all_bots("kick_all_bots", CC_KickAllBots_f, "Removes all 
 
 void VPlayer::Detour(const bool bAttach) const
 {
+	if (CPlayer__RefreshClassSettings)
+		DetourSetup(&CPlayer__RefreshClassSettings, &Player_RefreshClassSettings, bAttach);
+	if (CGameMovement__SetDuckedEyeOffset)
+		DetourSetup(&CGameMovement__SetDuckedEyeOffset, &CPlayer::SetDuckedEyeOffset, bAttach);
 	DetourSetup(&CPlayer__PhysicsSimulate, &Player_PhysicsSimulate, bAttach);
 	DetourSetup(&CPlayer__ApplyViewPunch, &Player_ApplyViewPunch, bAttach);
 }

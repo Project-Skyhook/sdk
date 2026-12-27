@@ -89,8 +89,12 @@ namespace SkyhookBots
 		static float GetBestWeaponMaxRange(const CPlayer* pPlayer, bool infiniteAmmo = false);
 		static WeaponCombatRange_t ClassifyWeapon(const char* weaponName);
 
-		// Multi-target tracker with threat memory, attacker priority, anti-thirst & pacing rules
-		static CPlayer* UpdateTargetSelection(CPlayer* pBot, BotState_t& state, bool canScanThisTick, float curTime, bool arenaMode = false);
+		// Multi-target tracker with threat memory, attacker priority, squad focus-fire, anti-thirst & pacing rules
+		static CPlayer* UpdateTargetSelection(CPlayer* pBot, BotState_t& state, bool canScanThisTick, float curTime,
+			bool arenaMode = false, int squadFocusEdict = -1);
+
+		// Compute natural human corner pre-aim point where target recently broke LOS
+		static Vector3D ComputeCornerPreAimPoint(const BotState_t& state, float curTime);
 
 		// Computes effective hit/miss gate + 2D polar aim offset + ballistic lead + Apex evasive maneuvers + trigger discipline
 		static void UpdateCombatInputs(CPlayer* pBot, CPlayer* pTarget, BotState_t& state,

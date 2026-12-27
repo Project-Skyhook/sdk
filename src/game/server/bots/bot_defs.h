@@ -219,6 +219,7 @@ namespace SkyhookBots
 		// Current Utility AI goal & score breakdown
 		BotGoalType_e currentGoal = BOT_GOAL_ROAM;
 		float goalCommitUntil = 0.0f;
+		float goalActiveSince = 0.0f; // Dave Mark IAUS momentum timer
 		Vector3D goalPos = Vector3D(0.0f, 0.0f, 0.0f);
 		bool hasGoalPos = false;
 		float lastGoalScores[BOT_GOAL_COUNT] = {};
@@ -260,7 +261,19 @@ namespace SkyhookBots
 		float lastProgressTime = 0.0f;
 		int consecutiveStuckCount = 0;
 		float jumpUntilTime = 0.0f;
+		float nextRLJumpTime = 0.0f;
 		float climbUntilTime = 0.0f;
+		float climbWallYaw = 0.0f;
+		float climbTargetZ = 0.0f;
+		bool  hasClimbWallYaw = false;
+		// Tactical high-ground climbing in combat (EQS elevation + LOS)
+		float nextHighGroundScanTime = 0.0f;
+		bool  climbingHighGround = false;
+		Vector3D highGroundGoalPos = Vector3D(0.0f, 0.0f, 0.0f);
+		float highGroundCommitUntil = 0.0f;
+		// Andrew Fray Context Steering temporal danger map (prevents frame-to-frame corner twitching)
+		float prevSteerDanger[kMaxDebugFeelers] = {};
+		bool  hasPrevSteerDanger = false;
 		float slideUntilTime = 0.0f;
 		float slideJumpAtTime = 0.0f;
 		float nextSlideTime = 0.0f;
@@ -318,9 +331,11 @@ namespace SkyhookBots
 		bool hasTargetLOS = false;
 		Vector3D lastKnownTargetPos = Vector3D(0.0f, 0.0f, 0.0f);
 		Vector3D lastKnownTargetVel = Vector3D(0.0f, 0.0f, 0.0f);
+		Vector3D lastLosCornerPos = Vector3D(0.0f, 0.0f, 0.0f);
 		float targetAcquiredTime = 0.0f;
 		float targetLastSeenTime = 0.0f;
 		float targetLostLosTime = 0.0f;
+		float lastLosBreakTime = -10.0f;
 		float nextTargetScanTime = 0.0f;
 
 		// Polar aim-offset & hit-chance controller

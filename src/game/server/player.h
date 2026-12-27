@@ -20,6 +20,7 @@
 #include "game/shared/usercmd.h"
 #include "game/shared/imovehelper.h"
 #include "game/shared/player_viewoffset.h"
+#include "game/shared/player_hull.h"
 #include "game/shared/player_melee.h"
 #include "game/shared/r1/grapple.h"
 #include "game/server/anim_recording.h"
@@ -181,6 +182,10 @@ class CPlayer : public CBaseCombatCharacter
 {
 	friend class CPlayerMove;
 public:
+	static void SetDuckedEyeOffset(PlayerMovementContext<CPlayer>* movement, float fraction);
+	bool SetHullScale(float scale);
+	float GetHullScale() const;
+
 	void RunNullCommand(void);
 	QAngle* EyeAngles(QAngle* pAngles);
 
@@ -259,7 +264,8 @@ private:
 	char gap_5ef1[7];
 	i64 m_classModsActive;
 	i64 m_classModsActiveOld;
-	char m_classSettings[32];
+	const unsigned char* m_pClassSettings;
+	char gap_5f10[24];
 	int m_classSettingsScriptRefCount;
 	char m_modInventory[128];
 	short m_consumableInventory[32];
@@ -771,16 +777,23 @@ private:
 };
 static_assert(sizeof(CPlayer) == 0x7EF0);
 
+inline void(*CCollisionProperty__SetCollisionBounds)(CCollisionProperty* prop, const Vector3D& mins, const Vector3D& maxs);
 inline QAngle*(*CPlayer__EyeAngles)(CPlayer* pPlayer, QAngle* pAngles);
 inline void(*CPlayer__PlayerRunCommand)(CPlayer* pPlayer, CUserCmd* pUserCmd, IMoveHelper* pMover);
 inline bool(*CPlayer__PhysicsSimulate)(CPlayer* pPlayer, int numPerIteration, bool adjustTimeBase);
 inline void(*CPlayer__ApplyViewPunch)(CPlayer* pPlayer, const CTakeDamageInfo* inputInfo);
+
+inline void (*CPlayer__RefreshClassSettings)(CPlayer* player);
+inline void (*CGameMovement__SetDuckedEyeOffset)(PlayerMovementContext<CPlayer>* movement, float fraction);
 
 ///////////////////////////////////////////////////////////////////////////////
 class VPlayer : public IDetour
 {
 	virtual void GetAdr(void) const
 	{
+		LogFunAdr("CPlayer::RefreshClassSettings", CPlayer__RefreshClassSettings);
+		LogFunAdr("CGameMovement::SetDuckedEyeOffset", CGameMovement__SetDuckedEyeOffset);
+		LogFunAdr("CCollisionProperty::SetCollisionBounds", CCollisionProperty__SetCollisionBounds);
 		LogFunAdr("CPlayer::EyeAngles", CPlayer__EyeAngles);
 		LogFunAdr("CPlayer::PlayerRunCommand", CPlayer__PlayerRunCommand);
 		LogFunAdr("CPlayer::PhysicsSimulate", CPlayer__PhysicsSimulate);
@@ -788,12 +801,15 @@ class VPlayer : public IDetour
 	}
 	virtual void GetFun(void) const
 	{
+		PlayerHullLayout::FindClassSettingsRefresh().GetPtr(CPlayer__RefreshClassSettings);
+		Module_FindPattern(g_GameDll, "48 89 5C 24 08 57 48 83 EC 60 4C 8B 41 08 0F 28 D9 8B 0D ?? ?? ?? ?? 8B 05 ?? ?? ?? ?? 48 03 C1 0F 29 74 24 50 49 8B 90 08 5F 00 00").GetPtr(CGameMovement__SetDuckedEyeOffset);
+		Module_FindPattern(g_GameDll, "48 89 5C 24 ?? 48 89 74 24 ?? 48 89 7C 24 ?? 41 56 48 83 EC 30 F2 0F 10 02 49 8B F8 F3 0F 10 49 10").GetPtr(CCollisionProperty__SetCollisionBounds);
 		Module_FindPattern(g_GameDll, "40 53 48 83 EC 30 F2 0F 10 05 ?? ?? ?? ??").GetPtr(CPlayer__EyeAngles);
 		Module_FindPattern(g_GameDll, "E8 ?? ?? ?? ?? 8B 03 49 81 C6 ?? ?? ?? ??").FollowNearCallSelf().GetPtr(CPlayer__PlayerRunCommand);
 		Module_FindPattern(g_GameDll, "E8 ?? ?? ?? ?? 48 8B 15 ?? ?? ?? ?? 84 C0 74 06").FollowNearCallSelf().GetPtr(CPlayer__PhysicsSimulate);
 		Module_FindPattern(g_GameDll, "4C 8B DC 49 89 5B ?? 49 89 6B ?? 49 89 7B ?? 41 54 41 56 41 57 48 81 EC").GetPtr(CPlayer__ApplyViewPunch);
 	}
-	virtual void GetVar(void) const { }
+	virtual void GetVar(void) const;
 	virtual void GetCon(void) const { }
 	virtual void Detour(const bool bAttach) const;
 };
