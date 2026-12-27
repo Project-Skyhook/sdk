@@ -13,6 +13,7 @@
 #include <vscript/languages/squirrel_re/include/sqvm.h>
 #include <vscript/languages/squirrel_re/include/sqarray.h>
 #include <vscript/languages/squirrel_re/include/sqstring.h>
+#include <vscript/languages/squirrel_re/include/sqtable.h>
 #include <vscript/languages/squirrel_re/vsquirrel.h>
 #include "cl_arenas.h"
 
@@ -159,15 +160,66 @@ static std::string_view Rui_FindPrefab(const std::string& path)
 	return text.find('\0') == text.npos ? text : std::string_view{};
 }
 
+// Copy plain data only. Bound both depth and total work for cyclic/shared VM tables.
+static bool Rui_ReadPrefabModel(const SQObject& obj, rtk::Model& out, unsigned depth, unsigned& remaining)
+{
+	if (depth >= 16 || !remaining) return false;
+	--remaining;
+	switch (sq_type(obj))
+	{
+	case OT_TABLE:
+	{
+		const auto* table = _table(obj);
+		if (table->_numofnodes > 8192) return false;
+		SQ_FOR_EACH_TABLE(table, i)
+		{
+			const auto& node = table->_nodes[i];
+			if (!sq_isstring(node.key)) continue;
+			if (_string(node.key)->_len > 256 ||
+				!Rui_ReadPrefabModel(node.val, out.fields[_stringval(node.key)], depth + 1, remaining))
+				return false;
+		}
+		break;
+	}
+	case OT_ARRAY:
+	{
+		auto* array = _array(obj);
+		if (array->Size() > 1024) return false;
+		out.array = true;
+		out.items.resize(array->Size());
+		for (SQInteger i = 0; i < array->Size(); ++i)
+			if (!Rui_ReadPrefabModel(array->_values[i], out.items[i], depth + 1, remaining))
+				return false;
+		break;
+	}
+	case OT_STRING:
+		if (_string(obj)->_len > 4096) return false;
+		out.value = _stringval(obj);
+		break;
+	case OT_BOOL: out.value = _integer(obj) ? "true" : "false"; break;
+	case OT_INTEGER: out.value = std::to_string(_integer(obj)); break;
+	case OT_FLOAT: out.value = std::to_string(_float(obj)); break;
+	case OT_NULL: break;
+	default: return false;
+	}
+	return true;
+}
+
 int Rui_LayoutPrefabFromScript(SQVM* vm)
 {
 	const SQChar* path = nullptr;
 	SQInteger width, height;
 	rtk::Document document;
+	rtk::Model model;
+	HSQOBJECT data;
+	unsigned remaining = 4096;
+	const bool bind = sq_gettop(vm) >= 5;
 	if (ThreadInMainThread() && SQ_SUCCEEDED(sq_getstring(vm, 2, &path)) && path &&
 		SQ_SUCCEEDED(sq_getinteger(vm, 3, &width)) && SQ_SUCCEEDED(sq_getinteger(vm, 4, &height)) &&
-		width > 0 && height > 0 && width <= 16384 && height <= 16384)
-		document.Load(path, Rui_FindPrefab, {0, 0, float(width), float(height)});
+		width > 0 && height > 0 && width <= 16384 && height <= 16384 &&
+		(!bind || (SQ_SUCCEEDED(sq_getstackobj(vm, 5, &data)) && sq_type(data) == OT_TABLE &&
+			Rui_ReadPrefabModel(data, model, 0, remaining))))
+		document.Load(path, Rui_FindPrefab, {0, 0, float(width), float(height)}, bind ? &model : nullptr);
 
 	sq_newtable(vm);
 	for (const auto& entry : document.panels)
@@ -180,6 +232,17 @@ int Rui_LayoutPrefabFromScript(SQVM* vm)
 			sq_pushstring(vm, field.second.c_str(), -1);
 			if (SQ_FAILED(sq_newslot(vm, -3)))
 				return SQ_ERROR;
+		}
+		if (bind)
+		{
+			sq_pushstring(vm, "layoutChildren", -1);
+			sq_newarray(vm, 0);
+			for (const auto& child : entry.second.children)
+			{
+				sq_pushstring(vm, child.c_str(), -1);
+				if (SQ_FAILED(sq_arrayappend(vm, -2))) return SQ_ERROR;
+			}
+			if (SQ_FAILED(sq_newslot(vm, -3))) return SQ_ERROR;
 		}
 		const auto dimension = [vm](const char* key, float value)
 		{

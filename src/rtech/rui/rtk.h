@@ -29,10 +29,36 @@ struct Rect
 	float x, y, width, height;
 };
 
+// Snapshot of the UI model. A list entry starts a new '*' scope.
+struct Model
+{
+	std::map<std::string, Model> fields;
+	std::vector<Model> items;
+	std::string value;
+	bool array = false;
+
+	const Model* Find(const std::string& path) const
+	{
+		if (path.empty() || path[0] != '*') return nullptr;
+		const Model* current = this;
+		for (size_t pos = 1; pos < path.size();)
+		{
+			if (path[pos] != '.') return nullptr;
+			const auto next = path.find('.', pos + 1);
+			const auto it = current->fields.find(path.substr(pos + 1, next - pos - 1));
+			if (it == current->fields.end()) return nullptr;
+			current = &it->second;
+			pos = next;
+		}
+		return current;
+	}
+};
+
 struct Panel
 {
 	std::map<std::string, std::string> fields;
 	std::vector<std::string> children;
+	std::string root;
 	Rect rect{};
 	float contentWidth = 0, contentHeight = 0, spacing = 0;
 
@@ -71,17 +97,20 @@ struct Panel
 		sscanf(Get("size").c_str(), "<%f ,%f", &w, &h);
 		sscanf(Get("width").c_str(), "%f", &w);
 		sscanf(Get("height").c_str(), "%f", &h);
+		bool fitWidth = false, fitHeight = false;
 		if (const char* container = Container())
 		{
 			const std::string prefix(container);
-			if (contentWidth > 0 && Get(prefix + "fitContentWidth") == "true") w = contentWidth;
-			if (contentHeight > 0 && Get(prefix + "fitContentHeight") == "true") h = contentHeight;
+			fitWidth = contentWidth > 0 && Get(prefix + "fitContentWidth") == "true";
+			fitHeight = contentHeight > 0 && Get(prefix + "fitContentHeight") == "true";
+			if (fitWidth) w = contentWidth;
+			if (fitHeight) h = contentHeight;
 		}
 		sscanf(Get("offsets").c_str(), "<%f ,%f ,%f ,%f", &left, &right, &top, &bottom);
 		sscanf(Get("offsetsLR").c_str(), "<%f ,%f", &left, &right);
 		sscanf(Get("offsetsTB").c_str(), "<%f ,%f", &top, &bottom);
-		const bool stretchX = has("STRETCH_WIDTH");
-		const bool stretchY = has("STRETCH_HEIGHT") || has("STRETCH_WIDTH_HEIGHT");
+		const bool stretchX = has("STRETCH_WIDTH") && !fitWidth;
+		const bool stretchY = (has("STRETCH_HEIGHT") || has("STRETCH_WIDTH_HEIGHT")) && !fitHeight;
 		rect = { parent.x + (stretchX ? left : parent.width * ax + x - px * w),
 			parent.y + (stretchY ? top : parent.height * ay + y - py * h),
 			stretchX ? parent.width - left - right : w, stretchY ? parent.height - top - bottom : h };
@@ -96,11 +125,11 @@ public:
 	using Lookup = std::string_view (*)(const std::string&);
 	std::map<std::string, Panel> panels;
 
-	bool Load(const std::string& path, Lookup lookup, Rect bounds)
+	bool Load(const std::string& path, Lookup lookup, Rect bounds, const Model* model = nullptr)
 	{
 		panels.clear();
 		budget = 1024 * 1024;
-		if (!Expand(path, "", lookup, 0))
+		if (!Expand(path, "", lookup, 0) || (model && !Bind("", *model, lookup, 0)))
 		{
 			panels.clear();
 			return false;
@@ -190,6 +219,101 @@ private:
 	static std::string Child(const std::string& parent, const std::string& name)
 	{
 		return parent.empty() ? name : parent + "/" + name;
+	}
+
+	// A missing input or unsupported mutator leaves the authored property intact.
+	bool Evaluate(const std::string& path, const Model& model, const std::string& expression, std::string& value) const
+	{
+		size_t arrow = expression.find("->");
+		const std::string key = Trim(expression.substr(0, arrow));
+		const Model* input = model.Find(key);
+		if (input)
+			value = input->value;
+		else if (!key.compare(0, 6, "@root.") || !key.compare(0, 6, "@this."))
+		{
+			const auto& fields = panels.at(key[1] == 'r' ? panels.at(path).root : path).fields;
+			const auto it = fields.find(key.substr(6));
+			if (it == fields.end()) return false;
+			value = it->second;
+		}
+		else return false;
+
+		while (arrow != expression.npos)
+		{
+			const size_t start = arrow + 2;
+			arrow = expression.find("->", start);
+			const std::string stage = Trim(expression.substr(start, arrow - start));
+			const auto open = stage.find('(');
+			if (open != stage.npos && stage.back() != ')') return false;
+			const auto op = Trim(stage.substr(0, open));
+			const auto arg = open == stage.npos ? "" : Trim(stage.substr(open + 1, stage.size() - open - 2));
+			const bool yes = value == "true" || value == "1";
+			if (op == "GetArrayCount" || op == "GetCount" || op == "HasAny")
+			{
+				if (!input || !input->array) return false;
+				value = op == "HasAny" ? (input->items.empty() ? "false" : "true") : std::to_string(input->items.size());
+			}
+			else if (op == "NOT" || op == "Not")
+				value = yes ? "false" : "true";
+			else if (op == "IsEmpty" || op == "isEmpty")
+				value = value.empty() ? "true" : "false";
+			else if (op == "IntEqual")
+				value = value == arg ? "true" : "false";
+			else if (op == "OR" || op == "Or" || op == "And" || op == "AND")
+			{
+				const auto other = model.Find(arg);
+				if (!other) return false;
+				const bool rhs = other->value == "true" || other->value == "1";
+				value = (op[0] == 'O' ? yes || rhs : yes && rhs) ? "true" : "false";
+			}
+			else if (op == "PickIntFromTwo" || op == "PickFloatFromTwo" || op == "PickAssetFromTwo" || op == "PickStringFromTwo")
+			{
+				const auto comma = arg.find(',');
+				if (comma == arg.npos || comma != arg.rfind(',')) return false;
+				value = Value(Trim(yes ? arg.substr(comma + 1) : arg.substr(0, comma)));
+			}
+			else return false;
+		}
+		return !input || !input->array || expression.find("->") != expression.npos;
+	}
+
+	bool Bind(const std::string& path, const Model& parent, Lookup lookup, unsigned depth)
+	{
+		if (depth >= 64) return false;
+		Panel& panel = panels.at(path);
+		const auto& scope = panel.Get("bind.root");
+		const Model* model = scope.empty() ? &parent : parent.Find(scope);
+		if (!model) return true;
+		// Apply model data before local references such as @this.active.
+		for (bool local : { false, true })
+		{
+			for (const auto& field : panel.fields)
+			{
+				if (field.first.compare(0, 5, "bind.") || field.first == "bind.root" ||
+					field.second.empty() || (field.second[0] == '@') != local) continue;
+				std::string value;
+				if (Evaluate(path, *model, field.second, value))
+					panel.fields[field.first.substr(5)] = value;
+			}
+		}
+		for (const auto& child : panel.children)
+			if (!Bind(child, *model, lookup, depth + 1)) return false;
+
+		const auto list = model->Find(panel.Get("ListBinder.bindingPath"));
+		const auto& prefab = panel.Get("ListBinder.prefab");
+		if (list && list->array && !prefab.empty())
+		{
+			unsigned last = 1023;
+			sscanf(panel.Get("ListBinder.rangeEnd").c_str(), "%u", &last);
+			for (size_t i = 0; i < list->items.size() && i <= last; ++i)
+			{
+				const auto child = Child(path, "#item" + std::to_string(i));
+				if (panels.count(child) || !Expand(prefab, child, lookup, 0) ||
+					!Bind(child, list->items[i], lookup, depth + 1)) return false;
+				panel.children.push_back(child);
+			}
+		}
+		return true;
 	}
 
 	// A prefab can expose a property on a descendant as a variable on the instance.
@@ -310,6 +434,7 @@ private:
 				root = true;
 				if (word == "instance" && !Expand(tail.substr(2, tail.find('"', 2) - 2), path, lookup, depth + 1))
 					return false;
+				panels[path].root = word == "instance" ? path : base;
 				panels[path].fields["name"] = name;
 				pending = {path, ""};
 				block = true;
@@ -346,18 +471,25 @@ private:
 			}
 			else if (word == "bind")
 			{
-				const auto arrow = tail.find("->");
-				if (arrow == tail.npos || arrow != tail.rfind("->")) continue;
+				const auto arrow = tail.rfind("->");
+				if (arrow == tail.npos) continue;
 				SetProperty(owner.path, Trim(tail.substr(arrow + 2)), "bind." + owner.prefix, Trim(tail.substr(0, arrow)));
 			}
+			else if (!s.compare(0, 19, "override bind root "))
+				panel.fields["bind.root"] = Value(Trim(s.substr(19)));
 			else if (word == "override")
 			{
 				const auto split = tail.find_first_of(" \t");
 				if (split != tail.npos)
 					SetProperty(owner.path, tail.substr(0, split), owner.prefix, Value(Trim(tail.substr(split))));
 			}
-			else if (const auto colon = s.find(':'); colon != s.npos)
-				panel.fields[owner.prefix + Trim(s.substr(0, colon))] = Value(Trim(s.substr(colon + 1)));
+			else
+			{
+				const auto& property = word == "dynamic" ? tail : s;
+				const auto colon = property.find(':');
+				if (colon != property.npos)
+					panel.fields[owner.prefix + Trim(property.substr(0, colon))] = Value(Trim(property.substr(colon + 1)));
+			}
 		}
 		return root && stack.empty() && !compound && !append && !comment;
 	}

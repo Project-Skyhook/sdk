@@ -341,6 +341,11 @@ static SQRESULT UIScript_RTK_Layout(HSQUIRRELVM v)
     return Rui_LayoutPrefabFromScript(v);
 }
 
+static SQRESULT UIScript_RTK_BindLayout(HSQUIRRELVM v)
+{
+    return Rui_LayoutPrefabFromScript(v);
+}
+
 static SQRESULT UIScript_Hud_GetRuiLayoutName(HSQUIRRELVM v)
 {
     return Rui_GetPanelLayoutNameFromScript(v);
@@ -365,6 +370,7 @@ void Arenas_RegisterUIFunctions(CSquirrelVM* s)
     DEFINE_UI_SCRIPTFUNC_NAMED(s, Hud_SetRuiVariant, "Sets an alternate RUI on a closed VGUI control and copies named compatible arguments", "bool", "var panel, string assetName, array< string > argsToCopy", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, Hud_ResetRuiVariant, "Restores the original RUI on a closed VGUI control", "bool", "var panel", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, RTK_Layout, "Resolves a packed RTK prefab into UI panel paths and bounds in design units", "table", "string prefab, int width, int height", false);
+    DEFINE_UI_SCRIPTFUNC_NAMED(s, RTK_BindLayout, "Binds a UI model and lays out the resulting RTK panels and list entries", "table", "string prefab, int width, int height, table model", false);
     DEFINE_UI_SCRIPTFUNC_NAMED(s, Hud_GetRuiLayoutName, "Returns the internal RUI layout name on a VGUI control", "string", "var panel", false);
 }
 
