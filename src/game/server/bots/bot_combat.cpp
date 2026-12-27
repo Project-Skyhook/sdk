@@ -1029,6 +1029,7 @@ namespace SkyhookBots
 			CPlayer* pBest = nullptr;
 			float bestScore = -1e9f;
 			bool bestLOS = false;
+			BotTrackedTarget_t bestObservation;
 
 			for (int i = 1; i <= maxClients; ++i)
 			{
@@ -1141,6 +1142,13 @@ namespace SkyhookBots
 					bestScore = score;
 					pBest = pOther;
 					bestLOS = los;
+					if (!los && !isCurrent)
+					{
+						// A later candidate can reuse this tracker slot during the same scan.
+						bestObservation.lastSeenPos = pTracked ? pTracked->lastSeenPos : otherPos;
+						bestObservation.lastSeenVel = pTracked ? pTracked->lastSeenVel : pOther->GetAbsVelocity();
+						bestObservation.lastSeenTime = pTracked ? pTracked->lastSeenTime : curTime;
+					}
 				}
 			}
 
@@ -1152,11 +1160,18 @@ namespace SkyhookBots
 					state.targetEdict = pBest->GetEdict();
 					state.targetAcquiredTime = curTime;
 					state.aim.polarInitialized = false;
-					state.aim.prevTargetVel = pBest->GetAbsVelocity();
+					state.aim.prevTargetVel = bestLOS ? pBest->GetAbsVelocity() : bestObservation.lastSeenVel;
 					state.suppressStartTime = -1.0f;
+					state.targetLostLosTime = 0.0f;
+					state.lastLosBreakTime = -10.0f;
+					if (!bestLOS)
+					{
+						state.lastKnownTargetPos = bestObservation.lastSeenPos;
+						state.lastKnownTargetVel = bestObservation.lastSeenVel;
+						state.targetLastSeenTime = bestObservation.lastSeenTime;
+					}
 				}
-
-				if (state.hasTargetLOS && !bestLOS)
+				else if (state.hasTargetLOS && !bestLOS)
 				{
 					state.targetLostLosTime = curTime;
 					state.lastLosBreakTime = curTime;
