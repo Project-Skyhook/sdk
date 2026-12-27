@@ -665,3 +665,4 @@ int currentEliteStreak
 int maxEliteStreak
 bool hasEliteAccess
 bool hasEliteForgiveness
+int melee_selection
