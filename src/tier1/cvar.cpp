@@ -161,7 +161,7 @@ void ConVar_PrintDescription(const ConCommandBase* const pVar)
 		{
 			AppendPrintf(outstr, sizeof(outstr), "\"%s\" = \"%s\"", var->GetName(), value);
 
-			if (V_stricmp(value, var->GetDefault()))
+			if (V_stricmp(value, var->GetDefault()) || !V_stricmp(var->GetName(), "sv_gravity"))
 			{
 				AppendPrintf(outstr, sizeof(outstr), " ( def. \"%s\" )", var->GetDefault());
 			}

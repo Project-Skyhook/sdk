@@ -2445,7 +2445,7 @@ void CBrowser::DrawLiveMatchSettingsPanel(void)
             if (pGravity)
             {
                 float grav = pGravity->GetFloat();
-                ImGui::TextColored(SkyhookUI::kTextMuted, "Gravity");
+                ImGui::TextColored(SkyhookUI::kTextMuted, "Gravity (default %s)", pGravity->GetDefault());
                 char gBuf[24];
                 V_snprintf(gBuf, sizeof(gBuf), "%.0f", grav);
                 const float rstW = 54.0f;
@@ -2454,8 +2454,8 @@ void CBrowser::DrawLiveMatchSettingsPanel(void)
                 ImGui::SameLine(0.0f, 8.0f);
                 if (SkyhookUI::Button("Reset##GravRst", ImVec2(rstW, 20.0f), SkyhookUI::ButtonStyle::Ghost, m_fadeAlpha, 4.0f))
                 {
-                    pGravity->SetValue(750.0f);
-                    grav = 750.0f;
+                    pGravity->Revert();
+                    grav = pGravity->GetFloat();
                 }
                 if (SkyhookUI::SliderFloat("##LiveGravSlider", &grav, 150.0f, 1500.0f, 0.0f, m_fadeAlpha))
                     pGravity->SetValue(grav);
