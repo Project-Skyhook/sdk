@@ -189,6 +189,7 @@ public:
 	void RunNullCommand(void);
 	QAngle* EyeAngles(QAngle* pAngles);
 
+	void SetGlideMeter(float seconds);
 	void SetTimeBase(float flTimeBase);
 	float GetTimeBase() const;
 

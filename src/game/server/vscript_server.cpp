@@ -379,6 +379,26 @@ static SQRESULT ServerScript_GetSessionID(HSQUIRRELVM v)
 }
 
 //-----------------------------------------------------------------------------
+// Purpose: set remaining flight time in the player's replicated glide meter
+//-----------------------------------------------------------------------------
+static SQRESULT ServerScript_SetGlideMeter(HSQUIRRELVM v)
+{
+    CPlayer* player = nullptr;
+    if (!v_sq_getentity(v, (SQEntity*)&player))
+        return SQ_ERROR;
+
+    SQFloat seconds;
+    if (SQ_FAILED(sq_getfloat(v, 2, &seconds)) || !IsFinite(seconds) || seconds < 0.0f)
+    {
+        v_SQVM_ScriptError("Glide time must be a finite, non-negative number");
+        return SQ_ERROR;
+    }
+
+    player->SetGlideMeter(seconds);
+    SCRIPT_CHECK_AND_RETURN(v, 0);
+}
+
+//-----------------------------------------------------------------------------
 // Purpose: scale a player's model and collision bounds from the server
 //-----------------------------------------------------------------------------
 static SQRESULT ServerScript_SetHullScale(HSQUIRRELVM v)
@@ -1812,6 +1832,14 @@ static void Script_RegisterServerPlayerClassFuncs()
         return;
 
     initialized = true;
+
+    g_serverScriptPlayerStruct->AddFunction("SetGlideMeter",
+        "ScriptSetGlideMeter",
+        "Set the remaining glide or jetpack time in seconds.",
+        "void",
+        "float seconds",
+        false,
+        ServerScript_SetGlideMeter);
 
     g_serverScriptPlayerStruct->AddFunction("SetHullScale",
         "ScriptSetHullScale",

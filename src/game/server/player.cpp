@@ -53,6 +53,18 @@ float CPlayer::GetHullScale() const
 	return s_hullLayout.Scale(m_pClassSettings, m_StandHullMax);
 }
 
+void CPlayer::SetGlideMeter(float seconds)
+{
+	static_assert(offsetof(CPlayer, m_glideMeter) == 0x6960);
+	if (m_glideMeter == seconds)
+		return;
+
+	const int edict = GetEdict();
+	if (edict >= 1 && edict <= MAX_PLAYERS)
+		_InterlockedOr16((SHORT*)gpGlobals->m_pEdicts + edict + 32, 0x200u);
+	m_glideMeter = seconds;
+}
+
 bool CPlayer::SetHullScale(float scale)
 {
 	const int edict = GetEdict();
