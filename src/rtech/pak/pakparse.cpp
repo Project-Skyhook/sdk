@@ -7,6 +7,7 @@
 #include "codecs/miles/rpakwav_bounds.h"
 
 #include "rtech/ipakfile.h"
+#include "rtech/rui/rtk.h"
 #include "rtech/async/asyncio.h"
 
 #include "paktools.h"
@@ -1965,10 +1966,19 @@ static PakHandle_t Pak_Initialize(const int mode)
             rpakwav::bounds::GroupedEventHeaderBytes, headerAlignment, 0, 0);
     }
 
+    if (!Pak_IsDedicatedRuntime())
+    {
+        PakAsset_s prefab{};
+        prefab.magic = rtk::Magic;
+        if (g_pakGlobals->assetBindings[prefab.HashTableIndexForAssetType()].type == PakAssetBinding_s::NONE)
+            v_Pak_RegisterAsset(rtk::Magic, 2, "RTK prefab", nullptr, nullptr, nullptr, AlignedMemAlloc(),
+                sizeof(rtk::Header), sizeof(rtk::Header), alignof(rtk::Header), 0, 0);
+    }
+
     return patchMaster;
 }
 
-static bool Pak_ValidatePackedAudioHeaders(const PakFile_s* const pak)
+static bool Pak_ValidatePackedHeaders(const PakFile_s* const pak)
 {
     constexpr uint32_t packedAudioSourceTag = ('a' | ('w' << 8) | ('s' << 16) | ('r' << 24));
     using rpakwav::bounds::Kind;
@@ -1976,11 +1986,22 @@ static bool Pak_ValidatePackedAudioHeaders(const PakFile_s* const pak)
     for (uint32_t i = 0; i < pak->GetAssetCount(); ++i)
     {
         const PakAsset_s& asset = pak->memoryData.assetEntries[i];
-        if (asset.magic != packedAudioSourceTag && asset.magic != packedAudioEventTag)
+        const bool prefab = asset.magic == rtk::Magic;
+        if (!prefab && asset.magic != packedAudioSourceTag && asset.magic != packedAudioEventTag)
             continue;
 
         const Kind kind = asset.magic == packedAudioSourceTag ? Kind::Source : Kind::Event;
-        if (kind == Kind::Event)
+        if (prefab)
+        {
+            const auto& binding = g_pakGlobals->assetBindings[asset.HashTableIndexForAssetType()];
+            if (asset.version != 2 || binding.extension != rtk::Magic || binding.type != PakAssetBinding_s::REGISTERED ||
+                binding.version != 2 || binding.structSize != sizeof(rtk::Header))
+            {
+                Warning(eDLL_T::RTECH, "Incompatible RTK prefab 0x%llX in pak '%s'.\n", asset.guid, pak->GetName());
+                return false;
+            }
+        }
+        else if (kind == Kind::Event)
         {
             const auto& binding = g_pakGlobals->assetBindings[asset.HashTableIndexForAssetType()];
             if (binding.type != PakAssetBinding_s::REGISTERED || binding.extension != packedAudioEventTag ||
@@ -1993,7 +2014,8 @@ static bool Pak_ValidatePackedAudioHeaders(const PakFile_s* const pak)
         }
 
         const auto& head = asset.headPtr;
-        if (rpakwav::bounds::DescriptorSize(kind, asset.headerSize) && head.index < pak->GetPageCount())
+        const bool validSize = prefab ? asset.headerSize == sizeof(rtk::Header) : rpakwav::bounds::DescriptorSize(kind, asset.headerSize);
+        if (validSize && head.index < pak->GetPageCount())
         {
             const PakPageHeader_s* const page = pak->GetPageHeader(head.index);
             if (page->slabIndex < pak->GetSlabCount() &&
@@ -2002,8 +2024,8 @@ static bool Pak_ValidatePackedAudioHeaders(const PakFile_s* const pak)
                 continue;
         }
 
-        Warning(eDLL_T::RTECH, "Invalid packed audio header for asset 0x%llX in pak '%s'.\n",
-            asset.guid, pak->GetName());
+        Warning(eDLL_T::RTECH, "Invalid packed %s header for asset 0x%llX in pak '%s'.\n",
+            prefab ? "RTK" : "audio", asset.guid, pak->GetName());
         return false;
     }
 
@@ -2063,7 +2085,7 @@ static bool Pak_StartLoadingPak(PakLoadedInfo_s* const loadedInfo)
     if (pakFile->memoryData.patchSrcSize && !Pak_ProcessPakFile(pakFile))
         return false;
 
-    if (!Pak_ValidatePackedAudioHeaders(pakFile))
+    if (!Pak_ValidatePackedHeaders(pakFile))
     {
         JT_EndJobGroup(pakFile->memoryData.assetLoadJobGroupId);
         loadedInfo->status = PAK_STATUS_ERROR;

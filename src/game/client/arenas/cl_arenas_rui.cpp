@@ -6,6 +6,7 @@
 #include "core/stdafx.h"
 #include "tier0/threadtools_iface.h"
 #include "rtech/rui/rui.h"
+#include "rtech/rui/rtk.h"
 #include "rtech/pak/pakstate.h"
 #include "rtech/pak/paktools.h"
 #include <vscript/languages/squirrel_re/include/squirrel.h>
@@ -107,7 +108,7 @@ static RuiScriptInstance_s* Rui_GetLiveSlot(const u32 handle)
 	return slot.instance && storedHandle == handle && slot.state <= 1 ? &slot : nullptr;
 }
 
-static RuiHeader_s* Rui_FindPanelVariantAsset(const char* name)
+static void* Rui_FindPanelAsset(const char* name, u32 assetType)
 {
 	if (!g_pakGlobals)
 		return nullptr;
@@ -123,7 +124,6 @@ static RuiHeader_s* Rui_FindPanelVariantAsset(const char* name)
 
 	// The native RUI loader reports a fatal engine error for missing assets. Read the
 	// same loaded GUID table and verify the asset binding before interpreting its header.
-	constexpr u32 uiAssetType = 'u' | ('i' << 8);
 	u32 index = static_cast<u32>(guid) & PAK_MAX_LOADED_ASSETS_MASK;
 	for (u32 checked = 0; checked < PAK_MAX_LOADED_ASSETS; ++checked)
 	{
@@ -137,14 +137,63 @@ static RuiHeader_s* Rui_FindPanelVariantAsset(const char* name)
 
 			const PakAssetTracker_s& tracker = g_pakGlobals->trackedAssets[entry.trackerIndex];
 			if (tracker.assetTypeHashIdx >= PAK_MAX_TRACKED_TYPES ||
-				g_pakGlobals->assetBindings[tracker.assetTypeHashIdx].extension != uiAssetType)
+				g_pakGlobals->assetBindings[tracker.assetTypeHashIdx].extension != assetType)
 				return nullptr;
 
-			return static_cast<RuiHeader_s*>(entry.head);
+			return entry.head;
 		}
 		index = (index + 1) & PAK_MAX_LOADED_ASSETS_MASK;
 	}
 	return nullptr;
+}
+
+static std::string_view Rui_FindPrefab(const std::string& path)
+{
+	const auto* header = static_cast<const rtk::Header*>(Rui_FindPanelAsset(path.c_str(), rtk::Magic));
+	if (!header || !header->text || !header->size || header->size > 1024 * 1024)
+		return {};
+
+	std::string_view text(header->text, header->size);
+	if (text.back() == '\0')
+		text.remove_suffix(1);
+	return text.find('\0') == text.npos ? text : std::string_view{};
+}
+
+int Rui_LayoutPrefabFromScript(SQVM* vm)
+{
+	const SQChar* path = nullptr;
+	SQInteger width, height;
+	rtk::Document document;
+	if (ThreadInMainThread() && SQ_SUCCEEDED(sq_getstring(vm, 2, &path)) && path &&
+		SQ_SUCCEEDED(sq_getinteger(vm, 3, &width)) && SQ_SUCCEEDED(sq_getinteger(vm, 4, &height)) &&
+		width > 0 && height > 0 && width <= 16384 && height <= 16384)
+		document.Load(path, Rui_FindPrefab, {0, 0, float(width), float(height)});
+
+	sq_newtable(vm);
+	for (const auto& entry : document.panels)
+	{
+		sq_pushstring(vm, entry.first.c_str(), -1);
+		sq_newtable(vm);
+		for (const auto& field : entry.second.fields)
+		{
+			sq_pushstring(vm, field.first.c_str(), -1);
+			sq_pushstring(vm, field.second.c_str(), -1);
+			if (SQ_FAILED(sq_newslot(vm, -3)))
+				return SQ_ERROR;
+		}
+		const auto dimension = [vm](const char* key, float value)
+		{
+			sq_pushstring(vm, key, -1);
+			sq_pushfloat(vm, value);
+			return SQ_SUCCEEDED(sq_newslot(vm, -3));
+		};
+		const auto& rect = entry.second.rect;
+		if (!dimension("layoutX", rect.x) || !dimension("layoutY", rect.y) ||
+			!dimension("layoutWidth", rect.width) || !dimension("layoutHeight", rect.height) ||
+			SQ_FAILED(sq_newslot(vm, -3)))
+			return SQ_ERROR;
+	}
+	return 1;
 }
 
 static const RuiArg_s* Rui_FindPanelVariantArg(const RuiHeader_s* header, const char* name)
@@ -234,7 +283,7 @@ static bool Rui_SetPanelVariant(SQVM* vm)
 	}
 
 	RuiPanelSlot replacement;
-	replacement.header = Rui_FindPanelVariantAsset(assetName);
+	replacement.header = static_cast<RuiHeader_s*>(Rui_FindPanelAsset(assetName, 'u' | ('i' << 8)));
 	if (!replacement.header || !v_Rui_LoadAssetForVGuiPanel(slot, panel))
 		return false;
 	const RuiPanelSlot originalSlot = *slot;

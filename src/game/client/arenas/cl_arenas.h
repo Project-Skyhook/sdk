@@ -25,6 +25,7 @@ bool Rui_SetLayerHidden(const char* ruiName, int transformIndex, int expectedTra
 int Rui_SetPanelVariantFromScript(SQVM* vm);
 int Rui_ResetPanelVariantFromScript(SQVM* vm);
 int Rui_GetPanelLayoutNameFromScript(SQVM* vm);
+int Rui_LayoutPrefabFromScript(SQVM* vm);
 
 class C_BaseEntity;
 class C_Player;
