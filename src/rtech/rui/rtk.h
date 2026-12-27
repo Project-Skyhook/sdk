@@ -32,13 +32,27 @@ struct Rect
 struct Panel
 {
 	std::map<std::string, std::string> fields;
+	std::vector<std::string> children;
 	Rect rect{};
+	float contentWidth = 0, contentHeight = 0, spacing = 0;
 
 	const std::string& Get(const std::string& key) const
 	{
 		static const std::string empty;
 		const auto it = fields.find(key);
 		return it == fields.end() ? empty : it->second;
+	}
+
+	const char* Container() const
+	{
+		if (Get("VerticalContainer") == "true") return "VerticalContainer.";
+		if (Get("HorizontalContainer") == "true") return "HorizontalContainer.";
+		return nullptr;
+	}
+
+	bool InFlow() const
+	{
+		return Get("visible") != "false" && Get("ContainerElement.ignoreLayout") != "true";
 	}
 
 	void Layout(const Rect& parent)
@@ -53,11 +67,18 @@ struct Panel
 		sscanf(Get("position").c_str(), "<%f ,%f", &x, &y);
 		sscanf(Get("positionX").c_str(), "%f", &x);
 		sscanf(Get("positionY").c_str(), "%f", &y);
+		sscanf(Get("Label.pixelHeight").c_str(), "%f", &h);
 		sscanf(Get("size").c_str(), "<%f ,%f", &w, &h);
 		sscanf(Get("width").c_str(), "%f", &w);
-		sscanf(Get("Label.pixelHeight").c_str(), "%f", &h);
 		sscanf(Get("height").c_str(), "%f", &h);
+		if (const char* container = Container())
+		{
+			const std::string prefix(container);
+			if (contentWidth > 0 && Get(prefix + "fitContentWidth") == "true") w = contentWidth;
+			if (contentHeight > 0 && Get(prefix + "fitContentHeight") == "true") h = contentHeight;
+		}
 		sscanf(Get("offsets").c_str(), "<%f ,%f ,%f ,%f", &left, &right, &top, &bottom);
+		sscanf(Get("offsetsLR").c_str(), "<%f ,%f", &left, &right);
 		sscanf(Get("offsetsTB").c_str(), "<%f ,%f", &top, &bottom);
 		const bool stretchX = has("STRETCH_WIDTH");
 		const bool stretchY = has("STRETCH_HEIGHT") || has("STRETCH_WIDTH_HEIGHT");
@@ -84,31 +105,74 @@ public:
 			panels.clear();
 			return false;
 		}
-		// Parents precede descendants in path order, including the unnamed root.
+		// Measure from the leaves up. A stretched axis has no intrinsic size.
+		for (auto it = panels.rbegin(); it != panels.rend(); ++it)
+		{
+			Panel& panel = it->second;
+			if (panel.Container())
+				Flow(panel, true);
+			panel.Layout({});
+		}
+
+		// Arrange from the root down, keeping declaration order within a stack.
+		panels.at("").Layout(bounds);
 		for (auto& entry : panels)
 		{
-			const auto& key = entry.first;
-			const auto split = key.rfind('/');
-			const auto parent = panels.find(split == std::string::npos ? "" : key.substr(0, split));
-			if (parent == panels.end())
-			{
-				panels.clear();
-				return false;
-			}
-			entry.second.Layout(key.empty() ? bounds : parent->second.rect);
-			const Rect& r = entry.second.rect;
-			for (float value : { r.x, r.y, r.width, r.height })
+			Panel& panel = entry.second;
+			const Rect& r = panel.rect;
+			for (float value : { r.x, r.y, r.width, r.height, panel.spacing, panel.contentWidth, panel.contentHeight })
 				if (!std::isfinite(value) || std::abs(value) > 65536)
 				{
 					panels.clear();
 					return false;
 				}
+			for (const auto& child : panel.children)
+				panels.at(child).Layout(r);
+			if (panel.Container())
+				Flow(panel, false);
 		}
 		return true;
 	}
 
 private:
 	size_t budget = 0;
+
+	void Flow(Panel& panel, bool measure)
+	{
+		const std::string prefix = panel.Container();
+		const bool vertical = prefix == "VerticalContainer.";
+		const auto& alignment = panel.Get(prefix + "alignment");
+		const auto has = [&](const char* word) { return alignment.find(word) != std::string::npos; };
+		const float ax = has("RIGHT") ? 1 : has("LEFT") || alignment.empty() ? 0 : 0.5f;
+		const float ay = has("BOTTOM") ? 1 : has("TOP") || alignment.empty() ? 0 : 0.5f;
+		if (measure)
+			sscanf(panel.Get(prefix + "spacing").c_str(), "%f", &panel.spacing);
+		float pos = 0;
+		bool first = true;
+		for (const auto& path : panel.children)
+		{
+			Panel& child = panels.at(path);
+			if (!child.InFlow()) continue;
+			Rect& r = child.rect;
+			if (!first) pos += panel.spacing;
+			first = false;
+			if (!measure)
+			{
+				const Rect& box = panel.rect;
+				r.x = box.x + (box.width - (vertical ? r.width : panel.contentWidth)) * ax + (vertical ? 0 : pos);
+				r.y = box.y + (box.height - (vertical ? panel.contentHeight : r.height)) * ay + (vertical ? pos : 0);
+			}
+			const float size = vertical ? r.height : r.width;
+			if (size > 0) pos += size;
+			if (measure)
+			{
+				float& cross = vertical ? panel.contentWidth : panel.contentHeight;
+				const float extent = vertical ? r.width : r.height;
+				if (extent > cross) cross = extent;
+				(vertical ? panel.contentHeight : panel.contentWidth) = pos;
+			}
+		}
+	}
 
 	static std::string Trim(std::string_view s)
 	{
@@ -126,6 +190,20 @@ private:
 	static std::string Child(const std::string& parent, const std::string& name)
 	{
 		return parent.empty() ? name : parent + "/" + name;
+	}
+
+	// A prefab can expose a property on a descendant as a variable on the instance.
+	void SetProperty(const std::string& path, std::string target, const std::string& prefix, const std::string& value)
+	{
+		if (target.compare(0, 5, "@var(") == 0 && target.back() == ')')
+			target = panels.at(path).Get("var." + Trim(target.substr(5, target.size() - 6)));
+		if (target.compare(0, 5, "@this") || target.size() <= 6) return;
+		const auto split = target.find_first_of(":.", 5);
+		if (split == target.npos || split + 1 == target.size()) return;
+		if (split > 5 && target[5] != '/') return;
+		const auto node = panels.find(split == 5 ? path : Child(path, target.substr(6, split - 6)));
+		if (node != panels.end())
+			node->second.fields[prefix + target.substr(split + 1)] = value;
 	}
 
 	bool Expand(const std::string& asset, const std::string& base, Lookup lookup, unsigned depth)
@@ -227,6 +305,8 @@ private:
 				if (name.find('/') != name.npos || (stack.empty() && root)) return false;
 				const std::string path = root ? Child(owner.path, name) : base;
 				if (panels.size() >= 1024 || path.size() > 1024) return false;
+				if (root && !panels.count(path))
+					panels.at(owner.path).children.push_back(path);
 				root = true;
 				if (word == "instance" && !Expand(tail.substr(2, tail.find('"', 2) - 2), path, lookup, depth + 1))
 					return false;
@@ -268,14 +348,13 @@ private:
 			{
 				const auto arrow = tail.find("->");
 				if (arrow == tail.npos || arrow != tail.rfind("->")) continue;
-				const std::string target = Trim(tail.substr(arrow + 2));
-				if (target.compare(0, 6, "@this.") && target.compare(0, 6, "@this:")) continue;
-				panel.fields["bind." + owner.prefix + target.substr(6)] = Trim(tail.substr(0, arrow));
+				SetProperty(owner.path, Trim(tail.substr(arrow + 2)), "bind." + owner.prefix, Trim(tail.substr(0, arrow)));
 			}
 			else if (word == "override")
 			{
-				if (!tail.compare(0, 6, "@this:") && tail.find(' ') != tail.npos)
-					panel.fields[tail.substr(6, tail.find(' ') - 6)] = Value(Trim(tail.substr(tail.find(' '))));
+				const auto split = tail.find_first_of(" \t");
+				if (split != tail.npos)
+					SetProperty(owner.path, tail.substr(0, split), owner.prefix, Value(Trim(tail.substr(split))));
 			}
 			else if (const auto colon = s.find(':'); colon != s.npos)
 				panel.fields[owner.prefix + Trim(s.substr(0, colon))] = Value(Trim(s.substr(colon + 1)));
