@@ -217,7 +217,7 @@ int Rui_LayoutPrefabFromScript(SQVM* vm)
 	if (ThreadInMainThread() && SQ_SUCCEEDED(sq_getstring(vm, 2, &path)) && path &&
 		SQ_SUCCEEDED(sq_getinteger(vm, 3, &width)) && SQ_SUCCEEDED(sq_getinteger(vm, 4, &height)) &&
 		width > 0 && height > 0 && width <= 16384 && height <= 16384 &&
-		(!bind || (SQ_SUCCEEDED(sq_getstackobj(vm, 5, &data)) && sq_type(data) == OT_TABLE &&
+		(!bind || (SQ_SUCCEEDED(sq_getstackobj(vm, 5, &data)) && (sq_type(data) == OT_TABLE || sq_type(data) == OT_ARRAY) &&
 			Rui_ReadPrefabModel(data, model, 0, remaining))))
 		document.Load(path, Rui_FindPrefab, {0, 0, float(width), float(height)}, bind ? &model : nullptr);
 

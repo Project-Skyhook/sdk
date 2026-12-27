@@ -58,6 +58,7 @@ struct Panel
 {
 	std::map<std::string, std::string> fields;
 	std::vector<std::string> children;
+	std::vector<std::pair<std::string, std::string>> childBindings;
 	std::string root;
 	Rect rect{};
 	float contentWidth = 0, contentHeight = 0, spacing = 0;
@@ -85,7 +86,7 @@ struct Panel
 	{
 		const auto& anchor = Get("anchor");
 		auto has = [&](const char* word) { return anchor.find(word) != std::string::npos; };
-		const float ax = anchor.empty() || has("LEFT") ? 0 : has("RIGHT") ? 1 : 0.5f;
+		const float ax = anchor.empty() || has("LEFT") || anchor == "0" ? 0 : has("RIGHT") || anchor == "2" ? 1 : 0.5f;
 		const float ay = anchor.empty() || has("TOP") ? 0 : has("BOTTOM") ? 1 : 0.5f;
 		float px = ax, py = ay, x = 0, y = 0, w = 0, h = 0;
 		float left = 0, right = 0, top = 0, bottom = 0;
@@ -97,6 +98,11 @@ struct Panel
 		sscanf(Get("size").c_str(), "<%f ,%f", &w, &h);
 		sscanf(Get("width").c_str(), "%f", &w);
 		sscanf(Get("height").c_str(), "%f", &h);
+		if (Get("FitToContent") == "true")
+		{
+			w = contentWidth;
+			h = contentHeight;
+		}
 		bool fitWidth = false, fitHeight = false;
 		if (const char* container = Container())
 		{
@@ -140,6 +146,20 @@ public:
 			Panel& panel = it->second;
 			if (panel.Container())
 				Flow(panel, true);
+			else if (panel.Get("FitToContent") == "true")
+			{
+				for (const auto& child : panel.children)
+				{
+					const Panel& item = panels.at(child);
+					if (!item.InFlow()) continue;
+					const auto& anchor = item.Get("anchor");
+					if (anchor.find("STRETCH_WIDTH") == anchor.npos && item.rect.width > panel.contentWidth)
+						panel.contentWidth = item.rect.width;
+					if (anchor.find("STRETCH_HEIGHT") == anchor.npos && anchor.find("STRETCH_WIDTH_HEIGHT") == anchor.npos &&
+						item.rect.height > panel.contentHeight)
+						panel.contentHeight = item.rect.height;
+				}
+			}
 			panel.Layout({});
 		}
 
@@ -178,8 +198,10 @@ private:
 			sscanf(panel.Get(prefix + "spacing").c_str(), "%f", &panel.spacing);
 		float pos = 0;
 		bool first = true;
-		for (const auto& path : panel.children)
+		const bool reverse = panel.Get(prefix + "reverseOrder") == "true";
+		for (size_t i = 0; i < panel.children.size(); ++i)
 		{
+			const auto& path = panel.children[reverse ? panel.children.size() - 1 - i : i];
 			Panel& child = panels.at(path);
 			if (!child.InFlow()) continue;
 			Rect& r = child.rect;
@@ -201,6 +223,12 @@ private:
 				(vertical ? panel.contentHeight : panel.contentWidth) = pos;
 			}
 		}
+		if (measure)
+		{
+			float padding = 0;
+			sscanf(panel.Get(prefix + (vertical ? "paddingBottom" : "paddingRight")).c_str(), "%f", &padding);
+			(vertical ? panel.contentHeight : panel.contentWidth) += padding;
+		}
 	}
 
 	static std::string Trim(std::string_view s)
@@ -221,6 +249,19 @@ private:
 		return parent.empty() ? name : parent + "/" + name;
 	}
 
+	const std::string* Reference(const std::string& path, const std::string& key) const
+	{
+		if (key.compare(0, 5, "@root") && key.compare(0, 5, "@this")) return nullptr;
+		const auto split = key.find_first_of(":.", 5);
+		if (split == key.npos || (split > 5 && key[5] != '/')) return nullptr;
+		const auto& base = key[1] == 'r' ? panels.at(path).root : path;
+		const auto node = panels.find(split == 5 ? base : Child(base, key.substr(6, split - 6)));
+		if (node == panels.end()) return nullptr;
+		const auto& fields = node->second.fields;
+		const auto it = fields.find(key.substr(split + 1));
+		return it == fields.end() ? nullptr : &it->second;
+	}
+
 	// A missing input or unsupported mutator leaves the authored property intact.
 	bool Evaluate(const std::string& path, const Model& model, const std::string& expression, std::string& value) const
 	{
@@ -229,13 +270,8 @@ private:
 		const Model* input = model.Find(key);
 		if (input)
 			value = input->value;
-		else if (!key.compare(0, 6, "@root.") || !key.compare(0, 6, "@this."))
-		{
-			const auto& fields = panels.at(key[1] == 'r' ? panels.at(path).root : path).fields;
-			const auto it = fields.find(key.substr(6));
-			if (it == fields.end()) return false;
-			value = it->second;
-		}
+		else if (const auto* source = Reference(path, key))
+			value = *source;
 		else return false;
 
 		while (arrow != expression.npos)
@@ -262,8 +298,9 @@ private:
 			else if (op == "OR" || op == "Or" || op == "And" || op == "AND")
 			{
 				const auto other = model.Find(arg);
-				if (!other) return false;
-				const bool rhs = other->value == "true" || other->value == "1";
+				const auto* source = other ? &other->value : Reference(path, arg);
+				if (!source) return false;
+				const bool rhs = *source == "true" || *source == "1";
 				value = (op[0] == 'O' ? yes || rhs : yes && rhs) ? "true" : "false";
 			}
 			else if (op == "PickIntFromTwo" || op == "PickFloatFromTwo" || op == "PickAssetFromTwo" || op == "PickStringFromTwo")
@@ -284,6 +321,14 @@ private:
 		const auto& scope = panel.Get("bind.root");
 		const Model* model = scope.empty() ? &parent : parent.Find(scope);
 		if (!model) return true;
+		// Multi-target bindings run in the declaring scope, before a child
+		// replaces '*' with its own model.
+		for (const auto& binding : panel.childBindings)
+		{
+			std::string value;
+			if (Evaluate(path, *model, binding.first, value))
+				SetProperty(path, binding.second, "", value);
+		}
 		// Apply model data before local references such as @this.active.
 		for (bool local : { false, true })
 		{
@@ -349,6 +394,7 @@ private:
 		bool root = false, block = false, append = false, comment = false;
 		int compound = 0;
 		unsigned anonymous = 0;
+		std::string binding;
 		while (!source.empty())
 		{
 			const auto end = source.find('\n');
@@ -389,8 +435,17 @@ private:
 					clean += line[++i];
 			}
 			if (quoted) return false;
-			if (skipping || compound) continue;
 			const std::string s = Trim(clean);
+			if (!skipping && compound == 1 && !s.compare(0, 5, "bind ") && s.size() > 9 &&
+				!s.compare(s.size() - 4, 4, "-> [") && !stack.empty())
+				binding = Trim(s.substr(5, s.size() - 9));
+			else if (!binding.empty())
+			{
+				if (!compound) binding.clear();
+				else if (!s.empty() && s.front() == '@')
+					panels.at(stack.back().path).childBindings.emplace_back(binding, Trim(s.back() == ',' ? s.substr(0, s.size() - 1) : s));
+			}
+			if (skipping || compound) continue;
 			if (s.empty()) continue;
 			if (s == "{")
 			{
@@ -461,6 +516,8 @@ private:
 			{
 				pending = {owner.path, tail + "."};
 				panel.fields[tail] = "true";
+				if (tail == "HorizontalContainer" || tail == "VerticalContainer")
+					panel.fields.emplace(tail + ".reverseOrder", "false");
 				block = true;
 			}
 			else if (word == "var")
