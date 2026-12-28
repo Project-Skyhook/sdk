@@ -652,6 +652,10 @@ void ConCommand_InitShipped(void)
 //-----------------------------------------------------------------------------
 void ConCommand_PurgeShipped(void)
 {
+	// Let the server script handle the active weapon pool and backpack capacity.
+	if (ConCommand* giveCurrentAmmo = g_pCVar->FindCommand("givecurrentammo"))
+		g_pCVar->UnregisterConCommand(giveCurrentAmmo);
+
 #ifdef DEDICATED
 	const char* pszCommandToRemove[] =
 	{
