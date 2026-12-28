@@ -1154,6 +1154,15 @@ void CConsole::CreateSuggestionsFromPartial(void)
         }
     }
 
+    // Keep the server script command discoverable without intercepting its dispatch.
+    const char* const ammoCommand = "givecurrentammo";
+    const char* const ammoMatch = V_stristr(ammoCommand, m_inputTextBuf);
+    if (ammoMatch && !g_pCVar->FindCommandBase(ammoCommand))
+    {
+        const char* const help = con_suggest_helptext.GetBool() ? "Give reserve ammo for the active gun." : "";
+        m_vecSuggest.emplace_back(ammoCommand, ammoCommand, "", help, FCVAR_CHEAT, true, ammoMatch == ammoCommand);
+    }
+
     std::sort(m_vecSuggest.begin(), m_vecSuggest.end());
     if (m_vecSuggest.size() > maxSuggest)
         m_vecSuggest.erase(m_vecSuggest.begin() + maxSuggest, m_vecSuggest.end());
