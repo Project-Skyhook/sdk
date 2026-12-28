@@ -2445,7 +2445,7 @@ void CBrowser::DrawLiveMatchSettingsPanel(void)
             if (pGravity)
             {
                 float grav = pGravity->GetFloat();
-                ImGui::TextColored(SkyhookUI::kTextMuted, "Gravity (default %s)", pGravity->GetDefault());
+                ImGui::TextColored(SkyhookUI::kTextMuted, "Player gravity (default %s)", pGravity->GetDefault());
                 char gBuf[24];
                 V_snprintf(gBuf, sizeof(gBuf), "%.0f", grav);
                 const float rstW = 54.0f;

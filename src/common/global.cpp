@@ -460,6 +460,20 @@ void ConVar_InitShipped(void)
 //-----------------------------------------------------------------------------
 void ConVar_PurgeShipped(void)
 {
+	// Engine physics holds the shipped variable. Leave it at world gravity and
+	// register the player setting under the existing console and playlist name.
+	if (ConVar* worldGravity = g_pCVar->FindVar("sv_gravity"))
+	{
+		static ConVar playerGravity("sv_gravity", worldGravity->GetDefault(), worldGravity->GetFlags(),
+			"Gravity for players. Projectiles and props keep normal world gravity.");
+		if (worldGravity != &playerGravity)
+		{
+			playerGravity.SetValue(worldGravity->GetFloat());
+			worldGravity->Revert();
+			g_pCVar->UnregisterConCommand(worldGravity);
+		}
+	}
+
 #ifdef DEDICATED
 	const char* pszToPurge[] =
 	{
