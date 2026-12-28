@@ -30,7 +30,7 @@ struct Edit
 inline constexpr std::size_t kEditCount = 12;
 using Edits = std::array<Edit, kEditCount>;
 
-inline bool VerifyImage(const unsigned char* image, std::size_t mappedSize) noexcept
+inline bool IsSupportedImage(const unsigned char* image, std::size_t mappedSize) noexcept
 {
 	if (!image || mappedSize < 0x100 || image[0] != 'M' || image[1] != 'Z')
 		return false;
@@ -54,7 +54,12 @@ inline bool VerifyImage(const unsigned char* image, std::size_t mappedSize) noex
 	for (const auto& id : kImageIds)
 		if (u32(nt + 8) == id.timestamp && u32(nt + 24 + 56) == id.size && mappedSize == id.size)
 			known = true;
-	if (!known)
+	return known;
+}
+
+inline bool VerifyImage(const unsigned char* image, std::size_t mappedSize) noexcept
+{
+	if (!IsSupportedImage(image, mappedSize))
 		return false;
 	for (const auto& pin : kPins)
 		if (pin.rva > mappedSize || pin.size > mappedSize - pin.rva ||
@@ -84,10 +89,14 @@ inline void InitializeStorage(unsigned char* storage, const unsigned char* image
 		std::memcpy(storage + i * kStride, image + kStorageRva, kStride);
 }
 
-inline bool BuildEdits(const unsigned char* image, unsigned char* storage, Edits& edits) noexcept
+template <std::size_t Capacity, std::size_t N>
+inline bool BuildPatternEdits(const unsigned char* image, unsigned char* storage,
+	std::array<Edit, N + 2>& edits, const Reference (&references)[N],
+	std::uint32_t boundRva, std::uint32_t messageRva) noexcept
 {
+	static_assert(Capacity > 0 && Capacity <= 128); // cmp ecx, sign-extended imm8
 	std::size_t n = 0;
-	for (const auto& ref : kReferences)
+	for (const auto& ref : references)
 	{
 		auto& edit = edits[n++];
 		edit.rva = ref.rva;
@@ -106,17 +115,22 @@ inline bool BuildEdits(const unsigned char* image, unsigned char* storage, Edits
 	// count > 127 rejects the 129th entry and negative/corrupt counts, while
 	// preserving every native branch and the complete native record parser.
 	auto& bound = edits[n++];
-	bound.rva = 0x8e0aa2;
+	bound.rva = boundRva;
 	bound.size = 9;
 	std::memcpy(bound.bytes.data(), image + bound.rva, bound.size);
-	bound.bytes[2] = 0x7f;
+	bound.bytes[2] = static_cast<unsigned char>(Capacity - 1);
 	bound.bytes[4] = 0x87; // cmp ecx,127; ja original_error
 	auto& message = edits[n++];
-	message.rva = 0x8e0db5;
+	message.rva = messageRva;
 	message.size = 6;
 	std::memcpy(message.bytes.data(), image + message.rva, message.size);
-	const std::uint32_t maximum = static_cast<std::uint32_t>(kCapacity);
+	const std::uint32_t maximum = static_cast<std::uint32_t>(Capacity);
 	std::memcpy(message.bytes.data() + 2, &maximum, 4);
 	return n == edits.size();
+}
+
+inline bool BuildEdits(const unsigned char* image, unsigned char* storage, Edits& edits) noexcept
+{
+	return BuildPatternEdits<kCapacity>(image, storage, edits, kReferences, 0x8e0aa2, 0x8e0db5);
 }
 }

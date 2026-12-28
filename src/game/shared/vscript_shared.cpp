@@ -164,6 +164,7 @@ void VScriptShared::Detour(const bool bAttach) const
 {
     RemoteCapacity_Detour(bAttach);
     ViewkickCapacity_Detour(bAttach);
+    BlastPatternCapacity_Detour(bAttach);
     if (bAttach)
         InventoryCapacity_Patch();
     DetourSetup(&v_Script_RegisterCommonEnums_Server, &Script_RegisterCommonEnums_Server, bAttach);
