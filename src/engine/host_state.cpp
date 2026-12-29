@@ -114,6 +114,7 @@ static void Host_UpdateSessionID()
 	host_sessionId.SetValue(g_LogSessionUUID.c_str());
 }
 
+#ifndef CLIENT_DLL
 static std::string SanitizeAdvertisedHostIp(const char* rawIp)
 {
 	if (!rawIp || !rawIp[0])
@@ -147,12 +148,11 @@ static std::string SanitizeAdvertisedHostIp(const char* rawIp)
 static int GetAdvertisedMaxPlayers()
 {
 	int cap = gpGlobals ? gpGlobals->maxClients : 60;
-#ifndef CLIENT_DLL
 	if (g_pServer && g_pServer->GetMaxPlayers() > 0)
 		cap = (cap > 0) ? (std::min)(cap, g_pServer->GetMaxPlayers()) : g_pServer->GetMaxPlayers();
-#endif
 	return cap > 0 ? cap : 60;
 }
+#endif // !CLIENT_DLL
 
 //-----------------------------------------------------------------------------
 // Purpose: state machine's main processing loop
