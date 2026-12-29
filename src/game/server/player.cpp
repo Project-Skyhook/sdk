@@ -19,9 +19,18 @@
 static ConVar sv_maxUserCmdProcessTicks("sv_maxUserCmdProcessTicks", "10", FCVAR_NONE, "Maximum number of client-issued UserCmd ticks that can be replayed in packet loss conditions, 0 to allow no restrictions.");
 
 static PlayerHullLayout s_hullLayout;
+static float* s_pSimulationFrameTime;
+static bool* s_pSimulatingPlayer;
 
 void VPlayer::GetVar(void) const
 {
+	const CMemory simulation = CMemory(CPlayer__PhysicsSimulate).FindPattern("F3 0F 11 35 ?? ?? ?? ?? C6 05 ?? ?? ?? ?? 01", CMemory::Direction::DOWN, 0x80);
+	if (simulation)
+	{
+		s_pSimulationFrameTime = simulation.ResolveRelativeAddress(4, 8).RCast<float*>();
+		s_pSimulatingPlayer = simulation.Offset(8).ResolveRelativeAddress(2, 7).RCast<bool*>();
+	}
+
 	if (CGameMovement__SetDuckedEyeOffset)
 		s_hullLayout.Resolve(CMemory(CPlayer__RefreshClassSettings), CMemory(CGameMovement__SetDuckedEyeOffset).Offset(17));
 }
@@ -288,7 +297,19 @@ void CPlayer::ProcessUserCmds(CUserCmd* cmds, int numCmds, int totalCmds,
 //------------------------------------------------------------------------------
 void CPlayer::PlayerRunCommand(CUserCmd* pUserCmd, IMoveHelper* pMover)
 {
-	CPlayer__PlayerRunCommand(this, pUserCmd, pMover);
+	// Bot commands run outside PhysicsSimulate. Match its scope so SetVelocity
+	// during movement cannot run a second move and clear m_pCurrentCommand.
+	if (s_pSimulatingPlayer && !*s_pSimulatingPlayer)
+	{
+		const float previousFrameTime = *s_pSimulationFrameTime;
+		*s_pSimulationFrameTime = gpGlobals->frameTime;
+		*s_pSimulatingPlayer = true;
+		CPlayer__PlayerRunCommand(this, pUserCmd, pMover);
+		*s_pSimulatingPlayer = false;
+		*s_pSimulationFrameTime = previousFrameTime;
+	}
+	else
+		CPlayer__PlayerRunCommand(this, pUserCmd, pMover);
 }
 
 //------------------------------------------------------------------------------
