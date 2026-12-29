@@ -185,6 +185,11 @@ $ENUM_START eWeaponFlavor
 	SAID00107352658
 	SAID00947460272
 	SAID00342631558
+	SAID01408780340
+	SAID01644528094
+	SAID01981891556
+	SAID01580685432
+	SAID02050922236
 $ENUM_END
 
 // All the weapon stats categories.
@@ -196,6 +201,7 @@ $ENUM_START eWeaponStatCategory
 	shotgun
 	ar
 	crate_unique
+	marksman
 $ENUM_END
 
 // All non-character-specific loadout fields registered by script-func RegisterLoadoutSlot.
@@ -256,6 +262,12 @@ $STRUCT_START sLoadoutsData
 	int weapon_charm_for_SAID01644528094
 	int loadscreen_selection
 	int music_pack_selection
+	int weapon_skin_for_SAID01981891556
+	int weapon_charm_for_SAID01981891556
+	int weapon_skin_for_SAID01580685432
+	int weapon_charm_for_SAID01580685432
+	int weapon_skin_for_SAID02050922236
+	int weapon_charm_for_SAID02050922236
 $STRUCT_END
 
 // All character-specific loadout fields registered by script-func RegisterLoadoutSlot.
