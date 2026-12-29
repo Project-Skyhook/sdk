@@ -358,6 +358,19 @@ namespace SkyhookBots
 		}
 	}
 
+	static int GetEffectivePlayerCap()
+	{
+		if (!g_pServer)
+			return 0;
+
+		int cap = g_pServer->GetMaxClients();
+		if (g_ServerGlobalVariables && g_ServerGlobalVariables->maxClients > 0)
+			cap = (std::min)(cap, g_ServerGlobalVariables->maxClients);
+		if (g_pServer->GetMaxPlayers() > 0)
+			cap = (std::min)(cap, g_pServer->GetMaxPlayers());
+		return cap;
+	}
+
 	int CBotManager::SpawnBots(int count, int forcedTeam, bool fromConsoleThread)
 	{
 		if (!g_pServer || !g_pServer->IsActive() || !g_pEngineServer || !g_pServerGameClients || !g_ServerGlobalVariables)
@@ -370,7 +383,7 @@ namespace SkyhookBots
 			ThreadJoinServerJob();
 
 		int spawned = 0;
-		const int maxClients = g_ServerGlobalVariables->maxClients;
+		const int maxClients = GetEffectivePlayerCap();
 
 		for (int i = 0; i < count; ++i)
 		{
@@ -432,45 +445,55 @@ namespace SkyhookBots
 			return false;
 
 		const int maxClients = g_pServer->GetMaxClients();
+		const int playerCap = GetEffectivePlayerCap();
+		if (playerCap <= 0)
+			return false;
+
 		const int autofillTarget = bot_autofill.GetInt();
-		const int effectiveCap = (autofillTarget > 0) ? (std::min)(autofillTarget, maxClients) : maxClients;
+		const int effectiveCap = (autofillTarget > 0) ? (std::min)(autofillTarget, playerCap) : playerCap;
 		if (g_pServer->GetNumClients() < effectiveCap)
 			return false;
 
-		CClient* pVictim = nullptr;
-		int bestPriority = -1;
-
-		for (int i = 0; i < maxClients; ++i)
+		bool kickedAny = false;
+		for (int attempt = 0; attempt < 4 && g_pServer->GetNumClients() >= effectiveCap; ++attempt)
 		{
-			CClient* const pClient = g_pServer->GetClient(i);
-			if (!pClient || !pClient->IsConnected() || !pClient->IsFakeClient())
-				continue;
+			CClient* pVictim = nullptr;
+			int bestPriority = -1;
 
-			int priority = 1;
-			CPlayer* pPlayer = UTIL_PlayerByIndex(pClient->GetHandle());
-			if (!pPlayer || !pPlayer->IsAlive())
-				priority = 3;
-			else if (const BotState_t* st = GetState(pPlayer); st && st->currentGoal != BOT_GOAL_COMBAT)
-				priority = 2;
-
-			if (priority > bestPriority)
+			for (int i = 0; i < maxClients; ++i)
 			{
-				bestPriority = priority;
-				pVictim = pClient;
-				if (priority == 3)
-					break;
+				CClient* const pClient = g_pServer->GetClient(i);
+				if (!pClient || !pClient->IsConnected() || !pClient->IsFakeClient())
+					continue;
+
+				int priority = 1;
+				CPlayer* pPlayer = UTIL_PlayerByIndex(pClient->GetHandle());
+				if (!pPlayer || !pPlayer->IsAlive())
+					priority = 3;
+				else if (const BotState_t* st = GetState(pPlayer); st && st->currentGoal != BOT_GOAL_COMBAT)
+					priority = 2;
+
+				if (priority > bestPriority)
+				{
+					bestPriority = priority;
+					pVictim = pClient;
+					if (priority == 3)
+						break;
+				}
 			}
+
+			if (!pVictim)
+				break;
+
+			const int edict = pVictim->GetHandle();
+			if (edict > 0 && edict < kMaxBotSlots)
+				m_states[edict].active = false;
+
+			pVictim->Disconnect(REP_REMOVE_ONLY, "Making room for human player");
+			kickedAny = true;
 		}
 
-		if (!pVictim)
-			return false;
-
-		const int edict = pVictim->GetHandle();
-		if (edict > 0 && edict < kMaxBotSlots)
-			m_states[edict].active = false;
-
-		pVictim->Disconnect(REP_REMOVE_ONLY, "Making room for human player");
-		return true;
+		return kickedAny;
 	}
 
 	void CBotManager::OnServerFrame()
@@ -489,7 +512,7 @@ namespace SkyhookBots
 		const bool isStagingMap = g_pHostState && V_stricmp(g_pHostState->m_levelName, "mp_rr_canyonlands_staging") == 0;
 		if (targetTotal > 0 && !isStagingMap && curTime >= m_nextAutofillTime)
 		{
-			const int cap = (std::min)(targetTotal, g_ServerGlobalVariables->maxClients);
+			const int cap = (std::min)(targetTotal, GetEffectivePlayerCap());
 			const int currentClients = g_pServer->GetNumClients();
 			const int currentHumans = g_pServer->GetNumHumanPlayers();
 

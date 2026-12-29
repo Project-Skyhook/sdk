@@ -1759,6 +1759,10 @@ void CBrowser::ApplyHostMatchSettings(void)
     if (hostname && !m_serverName.empty())
         hostname->SetValue(m_serverName.c_str());
 
+    // Ensure Steam SDR/P2P transport is active for public/friends Steam listen servers.
+    if (pylon_host_visibility.GetInt() > 0 && IsSteamInitialized())
+        sv_steam_transport.SetValue(1);
+
     hostdesc.SetValue(m_serverDescription.c_str());
 
     if (g_pPlaylistKeyValues && *g_pPlaylistKeyValues && !m_modeName.empty())

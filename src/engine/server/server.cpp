@@ -250,8 +250,11 @@ CClient* CServer::ConnectClient(CServer* pServer, user_creds_s* pChallenge)
 		return nullptr;
 	}
 
-	// If server is full of autofilled bots, free one slot for this human player.
-	g_BotManager.KickOneBotForHuman();
+	// If server is full of autofilled bots, free a slot for this incoming human player.
+	if (!pChallenge->netAdr.IsLoopback() && !pServer->GetClientByAdr(pChallenge->netAdr))
+	{
+		g_BotManager.KickOneBotForHuman();
+	}
 
 	CClient* const pClient = CServer__ConnectClient(pServer, pChallenge);
 

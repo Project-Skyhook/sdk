@@ -47,6 +47,7 @@ public:
 
 	inline int GetSpawnCount(void) const { return m_nSpawnCount; }
 	inline int GetMaxClients(void) const { return m_nMaxClients; }
+	inline int GetMaxPlayers(void) const { return m_nMaxPlayers; }
 
 	inline int64_t GetMaxTeams(void) const { return m_iMaxTeams; }
 	inline CClient* GetClient(const int nIndex) { Assert(nIndex >= NULL && nIndex < MAX_PLAYERS); return &m_Clients[nIndex]; }

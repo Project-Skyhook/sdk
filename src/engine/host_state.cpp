@@ -114,6 +114,46 @@ static void Host_UpdateSessionID()
 	host_sessionId.SetValue(g_LogSessionUUID.c_str());
 }
 
+static std::string SanitizeAdvertisedHostIp(const char* rawIp)
+{
+	if (!rawIp || !rawIp[0])
+		return std::string();
+
+	std::string ip(rawIp);
+	while (!ip.empty() && (ip.front() == '[' || ip.front() == ' '))
+		ip.erase(ip.begin());
+	while (!ip.empty() && (ip.back() == ']' || ip.back() == ' '))
+		ip.pop_back();
+
+	if (ip.empty())
+		return std::string();
+
+	// Never advertise link-local IPv6 (fe80::), link-local IPv4 (169.254.),
+	// loopback (127., ::1, localhost), or unspecified (0.0.0.0, ::) addresses.
+	if (V_strnicmp(ip.c_str(), "fe80:", 5) == 0 ||
+		V_strnicmp(ip.c_str(), "169.254.", 8) == 0 ||
+		V_strnicmp(ip.c_str(), "127.", 4) == 0 ||
+		V_stricmp(ip.c_str(), "::1") == 0 ||
+		V_stricmp(ip.c_str(), "::") == 0 ||
+		V_stricmp(ip.c_str(), "0.0.0.0") == 0 ||
+		V_stricmp(ip.c_str(), "localhost") == 0)
+	{
+		return std::string();
+	}
+
+	return ip;
+}
+
+static int GetAdvertisedMaxPlayers()
+{
+	int cap = gpGlobals ? gpGlobals->maxClients : 60;
+#ifndef CLIENT_DLL
+	if (g_pServer && g_pServer->GetMaxPlayers() > 0)
+		cap = (cap > 0) ? (std::min)(cap, g_pServer->GetMaxPlayers()) : g_pServer->GetMaxPlayers();
+#endif
+	return cap > 0 ? cap : 60;
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: state machine's main processing loop
 //-----------------------------------------------------------------------------
@@ -191,11 +231,11 @@ void CHostState::FrameUpdate(CHostState* pHostState, double flCurrentTime, float
 				adv.version = SDK_VERSION;
 				adv.transport = (sv_steam_transport.GetBool() && SteamPlatform::IsGameServerLoggedOn()) ? "steam" : "udp";
 				adv.netKey = g_pNetKey ? g_pNetKey->GetBase64NetKey() : "";
-				adv.ip = hostip ? hostip->GetString() : "";
+				adv.ip = SanitizeAdvertisedHostIp(hostip ? hostip->GetString() : "");
 				adv.port = static_cast<uint16_t>(hostport ? hostport->GetInt() : 37015);
 				adv.checksum = g_nServerRemoteChecksum ? *g_nServerRemoteChecksum : 0;
 				adv.numPlayers = g_pServer->GetNumClients();
-				adv.maxPlayers = gpGlobals ? gpGlobals->maxClients : 60;
+				adv.maxPlayers = GetAdvertisedMaxPlayers();
 				adv.visibility = (isRealMap && (sv_steam_advertise.GetBool() || pylon_host_visibility.GetInt() == 2)) ? 2 : 0;
 				adv.pingLocation = SteamPlatform::GetLocalPingLocationString();
 				adv.region = SteamPlatform::GetLocalRegionTag();
@@ -256,12 +296,12 @@ void CHostState::FrameUpdate(CHostState* pHostState, double flCurrentTime, float
 				adv.version = SDK_VERSION;
 				adv.transport = sv_steam_transport.GetBool() ? "steam" : "udp";
 				adv.netKey = g_pNetKey ? g_pNetKey->GetBase64NetKey() : "";
-				adv.ip = hostip ? hostip->GetString() : "";
+				adv.ip = SanitizeAdvertisedHostIp(hostip ? hostip->GetString() : "");
 				adv.port = static_cast<uint16_t>(hostport ? hostport->GetInt() : 37015);
 				adv.checksum = g_nServerRemoteChecksum ? *g_nServerRemoteChecksum : 0;
 				adv.numPlayers = g_pServer->GetNumClients();
 				adv.numBots = g_pServer->GetNumFakeClients();
-				adv.maxPlayers = gpGlobals ? gpGlobals->maxClients : 60;
+				adv.maxPlayers = GetAdvertisedMaxPlayers();
 				adv.visibility = vis;
 				adv.joinLocked = sv_match_join_locked.GetBool();
 				adv.pingLocation = SteamPlatform::GetLocalPingLocationString();
@@ -354,12 +394,12 @@ void CHostState::FrameUpdate(CHostState* pHostState, double flCurrentTime, float
 					readyListing.version = SDK_VERSION;
 					readyListing.transport = sv_steam_transport.GetBool() ? "steam" : "udp";
 					readyListing.steamId = std::to_string(hostSteamId);
-					readyListing.address = hostip ? hostip->GetString() : "";
+					readyListing.address = SanitizeAdvertisedHostIp(hostip ? hostip->GetString() : "");
 					readyListing.port = static_cast<uint16_t>(hostport ? hostport->GetInt() : 37015);
 					readyListing.netKey = g_pNetKey ? g_pNetKey->GetBase64NetKey() : "";
 					readyListing.checksum = g_nServerRemoteChecksum ? *g_nServerRemoteChecksum : 0;
 					readyListing.numPlayers = g_pServer->GetNumClients();
-					readyListing.maxPlayers = gpGlobals ? gpGlobals->maxClients : 60;
+					readyListing.maxPlayers = GetAdvertisedMaxPlayers();
 					SteamPlatform::NotifyQuickMatchHostReady(readyListing);
 				}
 			}
@@ -424,7 +464,7 @@ void CHostState::FrameUpdate(CHostState* pHostState, double flCurrentTime, float
 						? ("steam_lobby:" + std::to_string(lobbyId))
 						: (mySteamId != 0 ? ("steam_gs:" + rp.hostSteamId) : std::string());
 					rp.transport = sv_steam_transport.GetBool() ? "steam" : "udp";
-					rp.address = hostip ? hostip->GetString() : "";
+					rp.address = SanitizeAdvertisedHostIp(hostip ? hostip->GetString() : "");
 					rp.port = hostport ? hostport->GetInt() : 37015;
 					rp.netKey = g_pNetKey ? g_pNetKey->GetBase64NetKey() : "";
 				}

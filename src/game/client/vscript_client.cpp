@@ -1229,6 +1229,14 @@ static SQRESULT UIScript_CreateServer(HSQUIRRELVM v)
 
     pylon_host_visibility.SetValue((int)serverVisibility);
 
+    // Ensure Steam SDR/P2P transport is active whenever hosting a joinable listen server over Steam,
+    // so an archived sv_steam_transport 0 in config never forces remote clients onto unroutable UDP.
+    if (serverVisibility > 0 && IsSteamInitialized())
+    {
+        if (ConVar* pSteamTransport = g_pCVar ? g_pCVar->FindVar("sv_steam_transport") : nullptr)
+            pSteamTransport->SetValue(1);
+    }
+
     // Launch server.
     g_ServerHostManager.LaunchServer(serverMapName, serverPlaylist);
 

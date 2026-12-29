@@ -666,9 +666,14 @@ namespace SteamPlatform
 			if (out.transport == "steam" && out.steamId.empty())
 			{
 				const CSteamID owner = pMM->GetLobbyOwner(lobbyId);
-				if (owner.IsValid())
+				if (owner.IsValid() && owner.ConvertToUint64() != 0)
 					out.steamId = std::to_string(owner.ConvertToUint64());
 			}
+
+			// Do not return an incomplete Steam SDR lobby before hostSteamId metadata has arrived,
+			// otherwise PumpBrowserQuery caches it with an empty steamId and clients fall back to UDP.
+			if (out.transport == "steam" && out.steamId.empty())
+				return false;
 
 			return true;
 		}
@@ -702,7 +707,8 @@ namespace SteamPlatform
 			setIfChanged("bots", std::to_string(info.numBots));
 			setIfChanged("maxPlayers", std::to_string(info.maxPlayers));
 			setIfChanged("transport", info.transport.empty() ? std::string("steam") : info.transport);
-			setIfChanged("hostSteamId", hostId ? std::to_string(hostId) : std::string());
+			if (hostId != 0)
+				setIfChanged("hostSteamId", std::to_string(hostId));
 			setIfChanged("netKey", info.netKey);
 			setIfChanged("ip", info.ip);
 			setIfChanged("port", std::to_string(info.port));

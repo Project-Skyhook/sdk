@@ -260,6 +260,26 @@ bool ServerList_SetSteamSessionTicketCVars(uint64_t targetSteamId)
 //-----------------------------------------------------------------------------
 // Purpose: connects to a Steam-discovered server (Lobby or Dedicated) directly
 //-----------------------------------------------------------------------------
+static bool IsUnroutableDirectAddress(const string& rawAddr)
+{
+    if (rawAddr.empty())
+        return true;
+
+    string ip = rawAddr;
+    while (!ip.empty() && (ip.front() == '[' || ip.front() == ' '))
+        ip.erase(ip.begin());
+    while (!ip.empty() && (ip.back() == ']' || ip.back() == ' '))
+        ip.pop_back();
+
+    if (ip.empty())
+        return true;
+
+    return V_strnicmp(ip.c_str(), "fe80:", 5) == 0 ||
+        V_strnicmp(ip.c_str(), "169.254.", 8) == 0 ||
+        V_stricmp(ip.c_str(), "0.0.0.0") == 0 ||
+        V_stricmp(ip.c_str(), "::") == 0;
+}
+
 static void ConnectToResolvedSteamListing(const CServerListManager* self, const NetGameServer_t& server)
 {
     if (!server.map.empty()
@@ -274,14 +294,33 @@ static void ConnectToResolvedSteamListing(const CServerListManager* self, const 
         return;
     }
 
+    uint64_t matchLobbyId = 0;
+    if (server.serverId.rfind("steam_lobby:", 0) == 0)
+    {
+        matchLobbyId = strtoull(server.serverId.c_str() + 12, nullptr, 10);
+    }
+
     uint64_t targetSteamId = 0;
     if (!server.steamId.empty())
     {
         targetSteamId = strtoull(server.steamId.c_str(), nullptr, 10);
     }
 
+    const bool hasRoutableDirectAddr = !IsUnroutableDirectAddress(server.address) && server.port > 0;
+
+    // If this is a Steam Match Lobby whose hostSteamId wasn't resolved yet, fetch fresh lobby metadata
+    // instead of falling back to an unroutable direct UDP address.
+    if (targetSteamId == 0 && matchLobbyId != 0 && cl_steam_transport.GetBool() && IsSteamInitialized() && !hasRoutableDirectAddr)
+    {
+        Msg(eDLL_T::CLIENT, "ConnectToServer: Resolving Steam Match Lobby %llu metadata before connecting...\n",
+            static_cast<unsigned long long>(matchLobbyId));
+        SteamPlatform::JoinLobbyById(matchLobbyId);
+        return;
+    }
+
+    const bool preferSteamForUnroutableLobby = (matchLobbyId != 0 && !hasRoutableDirectAddr);
     const bool useSteamTransport =
-        (server.transport == "steam" || server.transport.empty()) &&
+        (server.transport == "steam" || server.transport.empty() || preferSteamForUnroutableLobby) &&
         cl_steam_transport.GetBool() &&
         targetSteamId != 0;
 
@@ -299,15 +338,16 @@ static void ConnectToResolvedSteamListing(const CServerListManager* self, const 
         targetAddr = SteamPlatform::FormatSteamVirtualIPv6(targetSteamId);
         targetPort = SteamPlatform::kSteamVirtualServerPort;
     }
-    else if (!server.address.empty() && server.port > 0)
+    else if (hasRoutableDirectAddr)
     {
         targetAddr = server.address;
         targetPort = server.port;
     }
     else
     {
-        Error(eDLL_T::CLIENT, NO_ERROR, "ConnectToServer: Server '%s' has no reachable address for current transport settings\n", server.name.c_str());
-        ImGui::InsertNotification({ ImGuiToastType::Error, 5000, "Failed to connect!\nEnable cl_steam_transport 1 for Steam-hosted servers." });
+        Error(eDLL_T::CLIENT, NO_ERROR, "ConnectToServer: Server '%s' has no reachable address (transport='%s', steamId='%s', addr='%s:%i')\n",
+            server.name.c_str(), server.transport.c_str(), server.steamId.c_str(), server.address.c_str(), server.port);
+        ImGui::InsertNotification({ ImGuiToastType::Error, 5000, "Failed to connect!\nHost has no reachable Steam SDR or public IP address." });
         return;
     }
 
@@ -333,20 +373,26 @@ static void ConnectToResolvedSteamListing(const CServerListManager* self, const 
         }
     }
 
-    Msg(eDLL_T::CLIENT, "Connecting to '%s' via %s ([%s]:%i)...\n",
-        server.name.c_str(),
-        useSteamTransport ? "Steam SDR" : "Direct UDP",
-        targetAddr.c_str(),
-        targetPort);
+    if (useSteamTransport)
+    {
+        Msg(eDLL_T::CLIENT, "Connecting to '%s' via Steam SDR ([%s]:%i)...\n",
+            server.name.c_str(),
+            targetAddr.c_str(),
+            targetPort);
+    }
+    else
+    {
+        Msg(eDLL_T::CLIENT, "Connecting to '%s' via Direct UDP ([%s]:%i, transport='%s', steamId='%s')...\n",
+            server.name.c_str(),
+            targetAddr.c_str(),
+            targetPort,
+            server.transport.c_str(),
+            server.steamId.c_str());
+    }
 
     self->SetJoinedServerPresence(server);
 
     // Track listen-hosted Steam matches & auto-join the Match Lobby for Live Host Migration.
-    uint64_t matchLobbyId = 0;
-    if (server.serverId.rfind("steam_lobby:", 0) == 0)
-    {
-        matchLobbyId = strtoull(server.serverId.c_str() + 12, nullptr, 10);
-    }
     const bool isDedicated = (server.serverId.rfind("steam_gs:", 0) == 0) || (server.serverId.rfind("steam_udp:", 0) == 0);
     g_HostMigration.OnClientJoinedMatch(server.map, server.playlist, targetSteamId, matchLobbyId, server.netKey, server.name, isDedicated);
 
