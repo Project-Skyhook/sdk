@@ -658,7 +658,8 @@ namespace SkyhookBots
 				if (i == myEdict)
 					continue;
 				CPlayer* pMate = UTIL_PlayerByIndex(i);
-				if (!pMate || !pMate->IsConnected() || !pMate->IsAlive() || pMate->GetTeamNum() != myTeam)
+				if (!pMate || !pMate->IsConnected() || !pMate->IsAlive() ||
+					pMate->GetTeamNum() != myTeam || !pBot->DoesShareRealms(*pMate))
 					continue;
 
 				const Vector3D diff = myPos - pMate->GetAbsOrigin();

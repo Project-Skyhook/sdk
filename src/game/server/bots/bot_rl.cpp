@@ -792,7 +792,7 @@ namespace SkyhookBots
 		if (state.lastAttackerEdict > 0 && state.lastAttackerEdict < kMaxBotSlots && dmgDt < 6.0f)
 		{
 			CPlayer* pAttPl = UTIL_PlayerByIndex(state.lastAttackerEdict);
-			if (pAttPl)
+			if (pAttPl && pBot->DoesShareRealms(*pAttPl))
 				relDirSinCos(pAttPl->GetAbsOrigin(), obs[30], obs[31]);
 		}
 
@@ -851,7 +851,8 @@ namespace SkyhookBots
 			CClient* pCl = g_pServer->GetClient(i);
 			if (!pCl || !pCl->IsActive()) continue;
 			CPlayer* pOther = UTIL_PlayerByIndex(pCl->GetHandle());
-			if (!pOther || pOther == pBot || !pOther->IsAlive() || pOther->GetTeamNum() != myTeam || myTeam <= 0)
+			if (!pOther || pOther == pBot || !pOther->IsAlive() || pOther->GetTeamNum() != myTeam ||
+				myTeam <= 0 || !pBot->DoesShareRealms(*pOther))
 				continue;
 			++aliveMates;
 			const float d = (pOther->GetAbsOrigin() - myPos).Length();
@@ -1003,7 +1004,8 @@ namespace SkyhookBots
 					{
 						if (m == pBot->GetEdict()) continue;
 						CPlayer* pMate = UTIL_PlayerByIndex(m);
-						if (!pMate || !pMate->IsConnected() || !pMate->IsAlive() || pMate->GetTeamNum() != myTeam)
+						if (!pMate || !pMate->IsConnected() || !pMate->IsAlive() ||
+							pMate->GetTeamNum() != myTeam || !pBot->DoesShareRealms(*pMate))
 							continue;
 						Vector3D mateDir = tgtOrg - pMate->GetAbsOrigin();
 						mateDir.z = 0.0f;

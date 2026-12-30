@@ -141,6 +141,7 @@ public:
 	inline int		GetShieldHealth(void) const { return m_shieldHealth; }
 	inline int		GetShieldHealthMax(void) const { return m_shieldHealthMax; }
 	inline int		GetTeamNumber(void) const { return m_iTeamNum; }
+	inline bool		DoesShareRealms(const CBaseEntity& other) const { return (m_realmsBitMask & other.m_realmsBitMask) != 0; }
 	inline bool		IsAlive(void) const { return m_lifeState == 0 && m_iHealth > 0; }
 
 	const HSCRIPT GetScriptInstance();

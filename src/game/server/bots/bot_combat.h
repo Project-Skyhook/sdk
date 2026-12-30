@@ -79,6 +79,7 @@ namespace SkyhookBots
 		static Vector3D GetEyePosition(const CPlayer* pPlayer);
 		static Vector3D GetAimPoint(const CPlayer* pTarget, float headBias);
 		static bool HasLineOfSight(const Vector3D& fromPos, const Vector3D& toPos);
+		static bool IsValidEnemy(const CPlayer* pBot, const CPlayer* pOther);
 		static bool HasClearCombatLOS(const CPlayer* pBot, const CPlayer* pTarget, bool allowTightPeek = false);
 
 		static CWeaponX* GetActiveWeapon(const CPlayer* pPlayer);

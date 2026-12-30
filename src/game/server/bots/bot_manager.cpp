@@ -609,7 +609,7 @@ namespace SkyhookBots
 
 	void CBotManager::ShareThreatWithSquad(CPlayer* pSpotter, CPlayer* pEnemy, float curTime)
 	{
-		if (!pSpotter || !pEnemy || !g_ServerGlobalVariables)
+		if (!pSpotter || !pEnemy || !g_ServerGlobalVariables || !pSpotter->DoesShareRealms(*pEnemy))
 			return;
 
 		const int myTeam = pSpotter->GetTeamNum();
@@ -646,7 +646,7 @@ namespace SkyhookBots
 			CPlayer* pMate = UTIL_PlayerByIndex(i);
 			if (!pMate || !pMate->IsConnected() || !pMate->IsAlive() || !pMate->IsBot())
 				continue;
-			if (pMate->GetTeamNum() != myTeam)
+			if (pMate->GetTeamNum() != myTeam || !pMate->DoesShareRealms(*pSpotter) || !pMate->DoesShareRealms(*pEnemy))
 				continue;
 			if ((pMate->GetAbsOrigin() - spotterPos).Length() > 2400.0f)
 				continue;
@@ -925,7 +925,7 @@ namespace SkyhookBots
 			CPlayer* pMate = UTIL_PlayerByIndex(i);
 			if (!pMate || pMate == pBot || !pMate->IsConnected() || !pMate->IsAlive() || pMate->IsDowned())
 				continue;
-			if (pMate->GetTeamNum() != myTeam || myTeam <= 0)
+			if (pMate->GetTeamNum() != myTeam || myTeam <= 0 || !pBot->DoesShareRealms(*pMate))
 				continue;
 			if (pMate->IsSkydiving())
 				continue;
@@ -2437,13 +2437,16 @@ namespace SkyhookBots
 	int CBotManager::GetTargetEntIndex(const CPlayer* pPlayer) const
 	{
 		const BotState_t* st = GetState(pPlayer);
-		return st ? st->targetEdict : -1;
+		// A script can move a player between realms before the next bot command.
+		if (!st || !gpGlobals || st->targetEdict <= 0 || st->targetEdict > gpGlobals->maxClients)
+			return -1;
+		return CBotCombat::IsValidEnemy(pPlayer, UTIL_PlayerByIndex(st->targetEdict)) ? st->targetEdict : -1;
 	}
 
 	bool CBotManager::HasTargetLOS(const CPlayer* pPlayer) const
 	{
 		const BotState_t* st = GetState(pPlayer);
-		return st ? (st->targetEdict > 0 && st->hasTargetLOS) : false;
+		return st && st->hasTargetLOS && GetTargetEntIndex(pPlayer) > 0;
 	}
 
 	bool CBotManager::DidLastPathFail(const CPlayer* pPlayer) const
@@ -2516,7 +2519,7 @@ namespace SkyhookBots
 	{
 		const float curTime = gpGlobals ? gpGlobals->curTime : 0.0f;
 		BotState_t* st = GetOrCreateState(pBot, curTime);
-		if (!st || !pAttacker || pAttacker == pBot)
+		if (!st || !pAttacker || pAttacker == pBot || !pBot->DoesShareRealms(*pAttacker))
 			return;
 
 		CBotCombat::RecordDamageFrom(*st, pAttacker, damage, curTime);

@@ -475,9 +475,16 @@ namespace SkyhookBots
 	//   1. Checks weapon muzzle/barrel clearance (prevents mag-dumping into rock lips/railings right in front of chest)
 	//   2. Beyond 950u (unless returning fire on a recent attacker), requires at least 2 of 3 target body
 	//      points (chest, head, shoulder) clearly visible so bots don't pick pointless pixel-gap fights!
+	bool CBotCombat::IsValidEnemy(const CPlayer* pBot, const CPlayer* pOther)
+	{
+		return pOther && pOther != pBot && pOther->IsConnected() && pOther->IsAlive() &&
+			pOther->GetTeamNum() > 0 && pOther->GetTeamNum() != pBot->GetTeamNum() &&
+			pBot->DoesShareRealms(*pOther);
+	}
+
 	bool CBotCombat::HasClearCombatLOS(const CPlayer* pBot, const CPlayer* pTarget, bool allowTightPeek)
 	{
-		if (!pBot || !pTarget)
+		if (!pBot || !pTarget || !pBot->DoesShareRealms(*pTarget))
 			return false;
 		if (!g_pEngineTraceServer)
 			return true;
@@ -885,7 +892,8 @@ namespace SkyhookBots
 				{
 					if (m == myEdict) continue;
 					CPlayer* pMate = UTIL_PlayerByIndex(m);
-					if (!pMate || !pMate->IsConnected() || !pMate->IsAlive() || pMate->GetTeamNum() != myTeam)
+					if (!pMate || !pMate->IsConnected() || !pMate->IsAlive() ||
+						pMate->GetTeamNum() != myTeam || !pBot->DoesShareRealms(*pMate))
 						continue;
 					const Vector3D mateOrg = pMate->GetAbsOrigin();
 					if ((mateOrg - cand).Length2D() < 115.0f)
@@ -949,7 +957,6 @@ namespace SkyhookBots
 			return nullptr;
 
 		const int botEdict = pBot->GetEdict();
-		const int botTeam = pBot->GetTeamNum();
 		const Vector3D botEye = GetEyePosition(pBot);
 		const float chaseDuration = (std::max)(1.5f, autoplayer_target_chase_duration.GetFloat());
 		const bool ignoreDowned = autoplayer_ignore_downed_players.GetBool();
@@ -957,7 +964,15 @@ namespace SkyhookBots
 		const bool suppressBotVsBot = (!arenaMode && noBotCombatLen > 0.0f && state.landedTime >= 0.0f &&
 			(curTime - state.landedTime) < noBotCombatLen);
 
-		// Expire stale entries in target tracker
+		// Recheck even on ticks without a scan. A realm change invalidates threat memory.
+		if (state.lastAttackerEdict > 0)
+		{
+			const CPlayer* attacker = state.lastAttackerEdict <= g_ServerGlobalVariables->maxClients
+				? UTIL_PlayerByIndex(state.lastAttackerEdict) : nullptr;
+			if (!attacker || !pBot->DoesShareRealms(*attacker) || curTime - state.lastDamagedTime >= 6.0f)
+				state.lastAttackerEdict = -1;
+		}
+
 		for (int i = 0; i < kMaxTrackedTargets; ++i)
 		{
 			BotTrackedTarget_t& slot = state.trackedTargets[i];
@@ -965,8 +980,7 @@ namespace SkyhookBots
 				continue;
 
 			CPlayer* pCand = UTIL_PlayerByIndex(slot.edict);
-			if (!pCand || pCand == pBot || !pCand->IsConnected() || !pCand->IsAlive() ||
-				pCand->GetTeamNum() == botTeam || (curTime - slot.lastSeenTime) > chaseDuration)
+			if (!IsValidEnemy(pBot, pCand) || (curTime - slot.lastSeenTime) > chaseDuration)
 			{
 				slot.edict = -1;
 			}
@@ -981,7 +995,7 @@ namespace SkyhookBots
 		if (state.targetEdict > 0 && state.targetEdict <= g_ServerGlobalVariables->maxClients)
 		{
 			CPlayer* pCand = UTIL_PlayerByIndex(state.targetEdict);
-			if (pCand && pCand != pBot && pCand->IsConnected() && pCand->IsAlive() && pCand->GetTeamNum() != botTeam)
+			if (IsValidEnemy(pBot, pCand))
 			{
 				if (!(ignoreDowned && pCand->IsDowned()))
 				{
@@ -1015,9 +1029,7 @@ namespace SkyhookBots
 			{
 				if (i == botEdict) continue;
 				CPlayer* pOther = UTIL_PlayerByIndex(i);
-				if (!pOther || !pOther->IsConnected() || !pOther->IsAlive() || pOther->IsDowned())
-					continue;
-				if (pOther->GetTeamNum() == botTeam || pOther->GetTeamNum() <= 0 || pOther->IsSkydiving())
+				if (!IsValidEnemy(pBot, pOther) || pOther->IsDowned() || pOther->IsSkydiving())
 					continue;
 				if ((pOther->GetAbsOrigin() - botPos).LengthSqr() < kStandingThreatRangeSq)
 				{
@@ -1037,11 +1049,7 @@ namespace SkyhookBots
 					continue;
 
 				CPlayer* pOther = UTIL_PlayerByIndex(i);
-				if (!pOther || !pOther->IsConnected() || !pOther->IsAlive())
-					continue;
-				if (pOther->GetTeamNum() == botTeam || pOther->GetTeamNum() <= 0)
-					continue;
-				if (pOther->IsSkydiving())
+				if (!IsValidEnemy(pBot, pOther) || pOther->IsSkydiving())
 					continue;
 				if (ignoreDowned && pOther->IsDowned())
 					continue;
