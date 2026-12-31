@@ -196,6 +196,8 @@ add_sources( SOURCE_GROUP "Entity"
     "server/entityoutput.h"
     "server/soundent.cpp"
     "server/soundent.h"
+    "server/triggers.cpp"
+    "server/triggers.h"
     "server/entitylist_serverbase.h"
 )
 

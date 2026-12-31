@@ -109,6 +109,12 @@ public:
 		CallVFunc<void>(index, this);
 	}
 
+	bool IsPlayer(void)
+	{
+		const int index = 93;
+		return CallVFunc<bool>(index, this);
+	}
+
 	// non-virtual methods. Don't override these!
 public:
 	CCollisionProperty* CollisionProp();

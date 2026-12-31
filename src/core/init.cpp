@@ -158,6 +158,7 @@
 #include "game/server/vscript_server.h"
 #include "game/server/entitylist.h"
 #include "game/server/baseentity.h"
+#include "game/server/triggers.h"
 #include "game/server/recipientfilter.h"
 #endif // !CLIENT_DLL
 #ifndef DEDICATED
@@ -735,6 +736,7 @@ void DetourRegister() // Register detour classes to be searched and hooked.
 	REGISTER(VPlayerMove);
 	REGISTER(VServerEntityList);
 	REGISTER(VCBaseEntity);
+	REGISTER(VTriggerHurt);
 
 	REGISTER(V_UTIL_Server);
 	REGISTER(VRecipientFilter);
